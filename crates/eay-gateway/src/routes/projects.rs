@@ -328,6 +328,26 @@ pub async fn handle_search_project_files(
     .map_err(GatewayError::BadRequest)
 }
 
+#[derive(Deserialize)]
+pub struct FileIndexQuery {
+    q: Option<String>,
+    limit: Option<usize>,
+}
+
+/// `GET /gateway/projects/:id/files/index?q=&limit=` recursively lists all relative file paths for `@file` mentions.
+pub async fn handle_project_files_index(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+    Query(q): Query<FileIndexQuery>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = project_root(&engine, &id)?;
+    tokio::task::spawn_blocking(move || eay_gateway_core::workspace::list_all_files(&root, q.q.as_deref(), q.limit))
+        .await
+        .map_err(|e| GatewayError::Internal(e.to_string()))?
+        .map(Json)
+        .map_err(GatewayError::BadRequest)
+}
+
 fn project_root(engine: &GatewayEngine, id: &str) -> Result<String, GatewayError> {
     let project = engine.store.get_project(id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
     project.root.ok_or_else(|| GatewayError::BadRequest("This project has no folder".into()))

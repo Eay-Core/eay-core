@@ -219,6 +219,41 @@ pub fn search_text(
     }))
 }
 
+/// Recursively lists all non-ignored relative file paths inside `root` (for `@file` mention indexing).
+pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize>) -> Result<Value, String> {
+    let root = Path::new(root).canonicalize().map_err(|e| format!("Project folder unavailable: {e}"))?;
+    let limit = max_results.unwrap_or(1000).clamp(1, 3000);
+    let q = query.map(|s| s.trim().to_lowercase()).unwrap_or_default();
+
+    let mut files = Vec::new();
+    let mut truncated = false;
+    let mut stack = vec![root.clone()];
+    while let Some(p) = stack.pop() {
+        if files.len() >= limit {
+            truncated = true;
+            break;
+        }
+        if p.is_dir() {
+            let Ok(rd) = std::fs::read_dir(&p) else { continue };
+            for e in rd.filter_map(Result::ok) {
+                let name = e.file_name();
+                let Ok(ft) = e.file_type() else { continue };
+                if ft.is_symlink() || (ft.is_dir() && SKIP_DIRS.iter().any(|s| name == *s)) {
+                    continue;
+                }
+                stack.push(e.path());
+            }
+        } else {
+            let rel = shown(&root, &p);
+            if q.is_empty() || rel.to_lowercase().contains(&q) {
+                files.push(rel);
+            }
+        }
+    }
+    files.sort();
+    Ok(json!({ "files": files, "truncated": truncated }))
+}
+
 fn mime_for_path(p: &Path) -> &'static str {
     match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
         "png" => "image/png",

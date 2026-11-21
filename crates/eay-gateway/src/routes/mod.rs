@@ -267,6 +267,7 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/mkdir", post(projects::handle_mkdir_project))
         .route("/gateway/projects/:id/search", get(projects::handle_search_project_files))
         .route("/gateway/projects/:id/files/raw", get(projects::handle_project_file_raw))
+        .route("/gateway/projects/:id/files/index", get(projects::handle_project_files_index))
         .route("/gateway/projects/:id/changes", get(projects::handle_project_changes))
         .route("/gateway/projects/:id/diff", get(projects::handle_project_diff))
         .route("/gateway/projects/:id/git", post(projects::handle_project_git))
