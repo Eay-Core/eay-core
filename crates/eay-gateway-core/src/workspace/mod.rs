@@ -26,7 +26,30 @@ pub(crate) const MAX_CMD_TIMEOUT_SECS: u64 = 180;
 pub(crate) const MAX_GREP_HITS: usize = 200;
 pub(crate) const MAX_LIST: usize = 500;
 /// Folders that are almost never what the model or UI search wants and can be huge.
-pub(crate) const SKIP_DIRS: &[&str] = &[".git", "node_modules", "target", "dist", "build", ".next", ".venv", "__pycache__"];
+pub(crate) const SKIP_DIRS: &[&str] = &[
+    ".git",
+    ".build",
+    ".swiftpm",
+    "DerivedData",
+    "Pods",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    "coverage",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".vercel",
+    ".turbo",
+    ".cache",
+    ".parcel-cache",
+    ".gradle",
+    ".idea",
+    ".venv",
+    "__pycache__",
+];
 
 /// Resolves `rel` inside `root`, refusing anything that ends up outside it (`..`, absolute paths
 /// elsewhere, symlinks pointing out). The target itself may not exist yet (for writes).

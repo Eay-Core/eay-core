@@ -235,7 +235,16 @@ pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize
         }
         if p.is_dir() {
             let Ok(rd) = std::fs::read_dir(&p) else { continue };
-            for e in rd.filter_map(Result::ok) {
+            let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+            // Sort so regular source folders are visited before hidden dot-folders
+            entries.sort_by(|a, b| {
+                let a_name = a.file_name().to_string_lossy().into_owned();
+                let b_name = b.file_name().to_string_lossy().into_owned();
+                let a_dot = a_name.starts_with('.');
+                let b_dot = b_name.starts_with('.');
+                b_dot.cmp(&a_dot).then_with(|| b_name.to_lowercase().cmp(&a_name.to_lowercase()))
+            });
+            for e in entries {
                 let name = e.file_name();
                 let Ok(ft) = e.file_type() else { continue };
                 if ft.is_symlink() || (ft.is_dir() && SKIP_DIRS.iter().any(|s| name == *s)) {
@@ -250,7 +259,11 @@ pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize
             }
         }
     }
-    files.sort();
+    files.sort_by(|a, b| {
+        let a_dot = a.split('/').any(|s| s.starts_with('.'));
+        let b_dot = b.split('/').any(|s| s.starts_with('.'));
+        a_dot.cmp(&b_dot).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+    });
     Ok(json!({ "files": files, "truncated": truncated }))
 }
 
