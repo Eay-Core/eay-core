@@ -219,16 +219,49 @@ pub fn search_text(
     }))
 }
 
-/// Recursively lists all non-ignored relative file paths inside `root` (for `@file` mention indexing).
+fn fuzzy_path_match(path_lower: &str, query_lower: &str) -> bool {
+    if query_lower.is_empty() {
+        return true;
+    }
+    if path_lower.contains(query_lower) {
+        return true;
+    }
+    // Separator-normalized match so `ai.f` or `ai_f` matches `ai-features-spec.md`
+    let norm = |s: &str| s.replace(['.', '-', '_'], " ");
+    let norm_path = norm(path_lower);
+    let norm_query = norm(query_lower);
+    if norm_path.contains(&norm_query) {
+        return true;
+    }
+    // Token match (all space/separator-delimited tokens present)
+    let tokens: Vec<&str> = norm_query.split_whitespace().filter(|t| !t.is_empty()).collect();
+    if !tokens.is_empty() && tokens.iter().all(|t| norm_path.contains(t)) {
+        return true;
+    }
+    // Ordered subsequence fuzzy match (e.g. `aifs` -> `ai-features-spec.md`)
+    let mut chars = query_lower.chars().filter(|c| !matches!(c, '.' | '-' | '_' | ' ' | '/'));
+    let Some(mut target) = chars.next() else { return false };
+    for ch in path_lower.chars() {
+        if ch == target {
+            match chars.next() {
+                Some(next) => target = next,
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
+/// Recursively lists non-ignored relative file paths inside `root` (BFS shallow-first, for `@file` mentions).
 pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize>) -> Result<Value, String> {
     let root = Path::new(root).canonicalize().map_err(|e| format!("Project folder unavailable: {e}"))?;
-    let limit = max_results.unwrap_or(1000).clamp(1, 3000);
+    let limit = max_results.unwrap_or(2000).clamp(1, 5000);
     let q = query.map(|s| s.trim().to_lowercase()).unwrap_or_default();
 
     let mut files = Vec::new();
     let mut truncated = false;
-    let mut stack = vec![root.clone()];
-    while let Some(p) = stack.pop() {
+    let mut queue = std::collections::VecDeque::from([root.clone()]);
+    while let Some(p) = queue.pop_front() {
         if files.len() >= limit {
             truncated = true;
             break;
@@ -236,13 +269,12 @@ pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize
         if p.is_dir() {
             let Ok(rd) = std::fs::read_dir(&p) else { continue };
             let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-            // Sort so regular source folders are visited before hidden dot-folders
             entries.sort_by(|a, b| {
                 let a_name = a.file_name().to_string_lossy().into_owned();
                 let b_name = b.file_name().to_string_lossy().into_owned();
                 let a_dot = a_name.starts_with('.');
                 let b_dot = b_name.starts_with('.');
-                b_dot.cmp(&a_dot).then_with(|| b_name.to_lowercase().cmp(&a_name.to_lowercase()))
+                a_dot.cmp(&b_dot).then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
             });
             for e in entries {
                 let name = e.file_name();
@@ -250,19 +282,22 @@ pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize
                 if ft.is_symlink() || (ft.is_dir() && SKIP_DIRS.iter().any(|s| name == *s)) {
                     continue;
                 }
-                stack.push(e.path());
+                queue.push_back(e.path());
             }
         } else {
             let rel = shown(&root, &p);
-            if q.is_empty() || rel.to_lowercase().contains(&q) {
+            if fuzzy_path_match(&rel.to_lowercase(), &q) {
                 files.push(rel);
             }
         }
     }
+    // Sort shallowest non-dot source files first so bare `@` shows root, docs/, apps/, etc.
     files.sort_by(|a, b| {
         let a_dot = a.split('/').any(|s| s.starts_with('.'));
         let b_dot = b.split('/').any(|s| s.starts_with('.'));
-        a_dot.cmp(&b_dot).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+        let a_depth = a.matches('/').count();
+        let b_depth = b.matches('/').count();
+        a_dot.cmp(&b_dot).then_with(|| a_depth.cmp(&b_depth)).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
     });
     Ok(json!({ "files": files, "truncated": truncated }))
 }
