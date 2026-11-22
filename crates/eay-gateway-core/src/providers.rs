@@ -95,7 +95,17 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://openrouter.ai/api/v1",
         needs_key: true,
-        seed_models: &["auto", "deepseek/deepseek-chat", "meta-llama/llama-3.3-70b-instruct", "anthropic/claude-3.5-sonnet"],
+        seed_models: &[
+            "auto",
+            "anthropic/claude-sonnet-4.6",
+            "anthropic/claude-opus-4.6",
+            "openai/gpt-5.4",
+            "google/gemini-2.5-pro",
+            "deepseek/deepseek-r1",
+            "deepseek/deepseek-chat",
+            "qwen/qwen3-coder",
+            "meta-llama/llama-3.3-70b-instruct",
+        ],
     },
     Provider {
         id: "groq",
@@ -104,7 +114,14 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.groq.com/openai/v1",
         needs_key: true,
-        seed_models: &["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "mixtral-8x7b-32768"],
+        seed_models: &[
+            "qwen/qwen3-32b",
+            "meta-llama/llama-4-maverick-17b-128e-instruct",
+            "meta-llama/llama-4-scout-17b-16e-instruct",
+            "deepseek-r1-distill-llama-70b",
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+        ],
     },
     Provider {
         id: "mistral",
@@ -113,7 +130,15 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.mistral.ai/v1",
         needs_key: true,
-        seed_models: &["mistral-large-latest", "mistral-small-latest", "codestral-latest"],
+        seed_models: &[
+            "mistral-large-latest",
+            "mistral-medium-latest",
+            "mistral-small-latest",
+            "devstral-medium-latest",
+            "devstral-small-latest",
+            "magistral-medium-latest",
+            "codestral-latest",
+        ],
     },
     Provider {
         id: "together",
@@ -122,7 +147,13 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.together.xyz/v1",
         needs_key: true,
-        seed_models: &["meta-llama/Llama-3.3-70B-Instruct-Turbo", "deepseek-ai/DeepSeek-V3"],
+        seed_models: &[
+            "deepseek-ai/DeepSeek-R1",
+            "deepseek-ai/DeepSeek-V3",
+            "Qwen/Qwen3-235B-A22B-fp8-tput",
+            "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+        ],
     },
     Provider {
         id: "xai",
@@ -131,7 +162,7 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.x.ai/v1",
         needs_key: true,
-        seed_models: &["grok-beta", "grok-2-1212", "grok-2-vision-1212"],
+        seed_models: &["grok-4", "grok-4-fast-reasoning", "grok-code-fast-1", "grok-3", "grok-3-mini", "grok-2-1212", "grok-2-vision-1212"],
     },
     Provider {
         id: "cohere",
@@ -140,7 +171,7 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.cohere.ai/compatibility/v1",
         needs_key: true,
-        seed_models: &["command-r-plus-08-2024", "command-r-08-2024"],
+        seed_models: &["command-a-03-2025", "command-a-reasoning-08-2025", "command-r-plus-08-2024", "command-r-08-2024"],
     },
     Provider {
         id: "fireworks",
@@ -149,7 +180,13 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.fireworks.ai/inference/v1",
         needs_key: true,
-        seed_models: &["accounts/fireworks/models/llama-v3p3-70b-instruct"],
+        seed_models: &[
+            "accounts/fireworks/models/deepseek-r1",
+            "accounts/fireworks/models/deepseek-v3",
+            "accounts/fireworks/models/qwen3-235b-a22b",
+            "accounts/fireworks/models/llama4-maverick-instruct-basic",
+            "accounts/fireworks/models/llama-v3p3-70b-instruct",
+        ],
     },
     Provider {
         id: "perplexity",
@@ -158,7 +195,7 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.perplexity.ai",
         needs_key: true,
-        seed_models: &["sonar-pro", "sonar", "sonar-reasoning"],
+        seed_models: &["sonar-pro", "sonar-reasoning-pro", "sonar-deep-research", "sonar-reasoning", "sonar"],
     },
     Provider {
         id: "cerebras",
@@ -167,7 +204,7 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.cerebras.ai/v1",
         needs_key: true,
-        seed_models: &["llama3.3-70b", "llama3.1-8b"],
+        seed_models: &["qwen-3-235b-a22b-instruct-2507", "qwen-3-32b", "llama-4-scout-17b-16e-instruct", "llama3.3-70b", "llama3.1-8b"],
     },
     Provider {
         id: "hyperbolic",
@@ -176,7 +213,7 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.hyperbolic.xyz/v1",
         needs_key: true,
-        seed_models: &["meta-llama/Llama-3.3-70B-Instruct", "deepseek-ai/DeepSeek-V3"],
+        seed_models: &["deepseek-ai/DeepSeek-R1", "deepseek-ai/DeepSeek-V3", "Qwen/Qwen3-235B-A22B", "meta-llama/Llama-3.3-70B-Instruct"],
     },
     Provider {
         id: "sambanova",
@@ -185,7 +222,13 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.sambanova.ai/v1",
         needs_key: true,
-        seed_models: &["Meta-Llama-3.3-70B-Instruct", "Qwen2.5-Coder-32B-Instruct"],
+        seed_models: &[
+            "DeepSeek-R1",
+            "DeepSeek-V3-0324",
+            "Llama-4-Maverick-17B-128E-Instruct",
+            "Meta-Llama-3.3-70B-Instruct",
+            "Qwen2.5-Coder-32B-Instruct",
+        ],
     },
     Provider {
         id: "novita",
@@ -194,7 +237,13 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.novita.ai/v3/openai",
         needs_key: true,
-        seed_models: &["meta-llama/llama-3.3-70b-instruct", "deepseek/deepseek-v3"],
+        seed_models: &[
+            "deepseek/deepseek-r1",
+            "deepseek/deepseek-v3",
+            "qwen/qwen3-235b-a22b-fp8",
+            "zai-org/glm-4.7",
+            "meta-llama/llama-3.3-70b-instruct",
+        ],
     },
     Provider {
         id: "siliconflow",
@@ -203,7 +252,13 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.siliconflow.cn/v1",
         needs_key: true,
-        seed_models: &["deepseek-ai/DeepSeek-V3", "Qwen/Qwen2.5-72B-Instruct"],
+        seed_models: &[
+            "deepseek-ai/DeepSeek-R1",
+            "deepseek-ai/DeepSeek-V3",
+            "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+            "Qwen/Qwen3-235B-A22B",
+            "Qwen/Qwen2.5-72B-Instruct",
+        ],
     },
     Provider {
         id: "github",
@@ -212,7 +267,15 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://models.inference.ai.azure.com",
         needs_key: true,
-        seed_models: &["gpt-4o", "gpt-4o-mini", "Phi-3.5-mini-instruct"],
+        seed_models: &[
+            "openai/gpt-5",
+            "openai/gpt-4.1",
+            "openai/o4-mini",
+            "deepseek/DeepSeek-R1",
+            "meta/Llama-4-Scout-17B-16E-Instruct",
+            "gpt-4o",
+            "gpt-4o-mini",
+        ],
     },
     Provider {
         id: "ollama",
@@ -221,7 +284,7 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "http://localhost:11434/v1",
         needs_key: false,
-        seed_models: &["llama3.2", "qwen2.5-coder", "mistral", "deepseek-r1"],
+        seed_models: &["qwen3", "qwen3-coder", "gemma3", "llama4", "deepseek-r1", "qwen2.5-coder", "llama3.2", "mistral"],
     },
     Provider {
         id: "azure-openai",
@@ -230,7 +293,7 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "",
         needs_key: true,
-        seed_models: &["gpt-4o", "gpt-4o-mini"],
+        seed_models: &["gpt-5.4", "gpt-5-mini", "gpt-4.1", "o4-mini", "o3", "gpt-4o", "gpt-4o-mini"],
     },
     Provider {
         id: "moonshot",
@@ -328,10 +391,11 @@ pub static PROVIDERS: &[Provider] = &[
         base_url: "https://api.deepinfra.com/v1/openai",
         needs_key: true,
         seed_models: &[
-            "meta-llama/Llama-3.3-70B-Instruct",
+            "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+            "Qwen/Qwen3-235B-A22B",
             "deepseek-ai/DeepSeek-R1",
-            "Qwen/Qwen2.5-Coder-32B-Instruct",
-            "mistralai/Mistral-Small-24B-Instruct-2501",
+            "meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8",
+            "meta-llama/Llama-3.3-70B-Instruct",
         ],
     },
     Provider {
@@ -341,7 +405,13 @@ pub static PROVIDERS: &[Provider] = &[
         family: OPENAI,
         base_url: "https://api.studio.nebius.ai/v1",
         needs_key: true,
-        seed_models: &["meta-llama/Llama-3.3-70B-Instruct"],
+        seed_models: &[
+            "deepseek-ai/DeepSeek-R1",
+            "deepseek-ai/DeepSeek-V3",
+            "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+            "Qwen/Qwen3-235B-A22B",
+            "meta-llama/Llama-3.3-70B-Instruct",
+        ],
     },
     Provider {
         id: "venice",
