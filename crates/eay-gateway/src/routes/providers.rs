@@ -150,6 +150,19 @@ pub async fn handle_add_provider_key(
     Ok(Json(json!({ "status": "added", "id": acc_id })))
 }
 
+pub async fn handle_promote_provider_key(
+    State(engine): State<GatewayEngine>,
+    Path((id, key_id)): Path<(String, String)>,
+) -> Result<Json<Value>, GatewayError> {
+    engine.store.promote_provider_key(&id, &key_id).map_err(GatewayError::BadRequest)?;
+    let providers = build_gateway_providers(&engine.store);
+    if let Some(p) = providers.into_iter().find(|p| p["id"] == id) {
+        Ok(Json(p))
+    } else {
+        Ok(Json(json!({ "status": "promoted", "id": id })))
+    }
+}
+
 pub async fn handle_disconnect_provider(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Json<Value> {
     let _ = engine.store.disconnect_provider(&id);
     let providers = build_gateway_providers(&engine.store);

@@ -69,7 +69,23 @@ pub fn build_gateway_providers(store: &GatewayStore) -> Vec<Value> {
                 })
             })
             .collect();
-        let connected = rec.map(|r| r.has_key).unwrap_or(false) || !p.needs_key || !extra_keys.is_empty();
+        let has_primary_key = rec.map(|r| r.has_key).unwrap_or(false);
+        let primary_key_hint: Option<String> = if has_primary_key {
+            store.get_provider_key(p.id).and_then(|k| {
+                let chars: Vec<char> = k.trim().chars().collect();
+                if chars.len() >= 4 {
+                    let tail: String = chars[chars.len() - 4..].iter().collect();
+                    Some(format!("…{tail}"))
+                } else if !chars.is_empty() {
+                    Some("••••".to_string())
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        let connected = has_primary_key || !p.needs_key || !extra_keys.is_empty();
         let base_url = rec.and_then(|r| r.base_url.clone());
         let verified_at = rec.and_then(|r| r.verified_at);
         let latency_ms = rec.and_then(|r| r.latency_ms);
@@ -87,6 +103,8 @@ pub fn build_gateway_providers(store: &GatewayStore) -> Vec<Value> {
             "needs_key": p.needs_key,
             "enabled": enabled,
             "connected": connected,
+            "has_primary_key": has_primary_key,
+            "primary_key_hint": primary_key_hint,
             "extra_keys": extra_keys,
             "base_url": base_url,
             "api_key": if connected && p.needs_key { Some("••••••••") } else { None },

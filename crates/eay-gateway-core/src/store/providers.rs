@@ -212,4 +212,75 @@ impl GatewayStore {
         current.retain(|m| m != target);
         self.set_provider_models(provider_id, &current)
     }
+
+    /// Promotes an extra API key (stored in `accounts`) to be the provider's primary key.
+    /// If a primary key already exists, it is swapped into that extra-key slot so no key is lost.
+    pub fn promote_provider_key(&self, provider_id: &str, account_id: &str) -> Result<(), String> {
+        let accounts = self.list_accounts();
+        let target = accounts
+            .iter()
+            .find(|a| a.provider == provider_id && a.id == account_id)
+            .ok_or_else(|| format!("Extra key '{account_id}' not found for provider '{provider_id}'"))?;
+        let new_primary = target
+            .cred
+            .get("api_key")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "Selected account does not contain an API key".to_string())?
+            .to_string();
+
+        let old_primary = self.get_provider_key(provider_id).map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+
+        let enc_new_primary = self.cipher.encrypt(&new_primary)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            r#"
+            INSERT INTO providers (id, api_key, enabled) VALUES (?1, ?2, 1)
+            ON CONFLICT(id) DO UPDATE SET api_key = ?2, enabled = 1
+            "#,
+            params![provider_id, enc_new_primary],
+        )
+        .map_err(|e| e.to_string())?;
+
+        if let Some(old_key) = old_primary {
+            let chars: Vec<char> = old_key.chars().collect();
+            let tail: String = chars[chars.len().saturating_sub(4)..].iter().collect();
+            let old_label = format!("Key …{tail}");
+            let old_cred = serde_json::json!({ "api_key": old_key }).to_string();
+            let enc_old_cred = self.cipher.encrypt(&old_cred)?;
+            conn.execute(
+                "UPDATE accounts SET secret = ?1, label = ?2, sort_order = -1, enabled = 1, last_error = NULL, refreshed_at = ?3 WHERE provider = ?4 AND id = ?5",
+                params![enc_old_cred, old_label, now(), provider_id, account_id],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            conn.execute("DELETE FROM accounts WHERE provider = ?1 AND id = ?2", params![provider_id, account_id])
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GatewayStore;
+    use serde_json::json;
+
+    #[test]
+    fn promote_provider_key_swaps_primary_and_extra_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = GatewayStore::new(dir.path()).unwrap();
+        store.connect_provider("nvidia", "nvapi-primary-1111", None).unwrap();
+        let extra_id = store.save_account("nvidia", &json!({ "api_key": "nvapi-backup-2222" }), Some("backup"), None).unwrap();
+
+        store.promote_provider_key("nvidia", &extra_id).unwrap();
+
+        assert_eq!(store.get_provider_key("nvidia").as_deref(), Some("nvapi-backup-2222"));
+        let accs: Vec<_> = store.list_accounts().into_iter().filter(|a| a.provider == "nvidia").collect();
+        assert_eq!(accs.len(), 1);
+        assert_eq!(accs[0].id, extra_id);
+        assert_eq!(accs[0].cred["api_key"].as_str(), Some("nvapi-primary-1111"));
+        assert_eq!(accs[0].label.as_deref(), Some("Key …1111"));
+    }
 }
