@@ -86,6 +86,8 @@ pub struct SaveSkillPayload {
 #[derive(Deserialize)]
 pub struct MarketplaceSearchQuery {
     q: Option<String>,
+    view: Option<String>,
+    official: Option<bool>,
     limit: Option<usize>,
     offset: Option<usize>,
 }
@@ -158,36 +160,79 @@ pub async fn handle_marketplace_search(
     State(engine): State<GatewayEngine>,
     Query(query): Query<MarketplaceSearchQuery>,
 ) -> Result<Json<Value>, GatewayError> {
-    let q = query.q.as_deref().unwrap_or("best").trim();
-    let q = if q.is_empty() { "best" } else { q };
-    let limit = query.limit.unwrap_or(16).clamp(1, 50);
+    let raw_q = query.q.as_deref().unwrap_or("").trim();
+    let official_only = query.official.unwrap_or(false);
+    let view = match query.view.as_deref().map(str::trim) {
+        Some("trending") => "trending",
+        Some("hot") => "hot",
+        Some("all-time") => "all-time",
+        Some("search") => "search",
+        _ if !raw_q.is_empty() => "search",
+        _ => "all-time",
+    };
+    let use_leaderboard = raw_q.is_empty() && matches!(view, "all-time" | "trending" | "hot");
+    let limit = query.limit.unwrap_or(20).clamp(1, 50);
     let offset = query.offset.unwrap_or(0);
-    let cache_key = q.to_lowercase();
+    let leaderboard_page = if use_leaderboard { offset / 200 } else { 0 };
+    let cache_key = if use_leaderboard {
+        format!("lb:{view}:{leaderboard_page}")
+    } else {
+        let effective_q = if raw_q.is_empty() { "best" } else { raw_q };
+        format!("q:{}", effective_q.to_lowercase())
+    };
 
     let cached_all = marketplace_query_cache()
         .lock()
         .ok()
         .and_then(|g| g.get(&cache_key).filter(|(ts, _)| ts.elapsed() < QUERY_CACHE_TTL).map(|(_, items)| items.clone()));
 
-    let all_skills = if let Some(items) = cached_all {
-        items
+    let (all_skills, upstream_total) = if let Some(items) = cached_all {
+        let len = items.len();
+        (items, len)
     } else {
-        let res = engine
-            .http_client
-            .get("https://skills.sh/api/search")
-            .query(&[("q", q), ("limit", "100")])
-            .header("User-Agent", "eay-gateway/0.6")
-            .timeout(std::time::Duration::from_secs(12))
-            .send()
-            .await
-            .map_err(|e| GatewayError::BadGateway(format!("Failed to reach skills.sh: {e}")))?;
+        let res = if use_leaderboard {
+            let url = format!("https://skills.sh/api/skills/{view}/{leaderboard_page}");
+            engine
+                .http_client
+                .get(&url)
+                .header("User-Agent", "eay-gateway/0.7")
+                .timeout(std::time::Duration::from_secs(12))
+                .send()
+                .await
+                .map_err(|e| GatewayError::BadGateway(format!("Failed to reach skills.sh: {e}")))?
+        } else {
+            let effective_q = if raw_q.is_empty() { "best" } else { raw_q };
+            engine
+                .http_client
+                .get("https://skills.sh/api/search")
+                .query(&[("q", effective_q), ("limit", "100")])
+                .header("User-Agent", "eay-gateway/0.7")
+                .timeout(std::time::Duration::from_secs(12))
+                .send()
+                .await
+                .map_err(|e| GatewayError::BadGateway(format!("Failed to reach skills.sh: {e}")))?
+        };
 
         if !res.status().is_success() {
             return Err(GatewayError::BadGateway(format!("skills.sh returned HTTP {}", res.status().as_u16())));
         }
         let body: Value = res.json().await.map_err(|e| GatewayError::BadGateway(format!("Invalid JSON from skills.sh: {e}")))?;
 
-        let items = body.get("skills").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut items = body.get("skills").and_then(Value::as_array).cloned().unwrap_or_default();
+        // Ensure every item has a stable `id` (`source/skillId`) for leaderboard results
+        for item in &mut items {
+            if let Some(obj) = item.as_object_mut() {
+                if obj.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
+                    let src = obj.get("source").and_then(Value::as_str).unwrap_or("");
+                    let sid = obj.get("skillId").and_then(Value::as_str).unwrap_or("");
+                    if !src.is_empty() && !sid.is_empty() {
+                        obj.insert("id".into(), Value::String(format!("{src}/{sid}")));
+                    }
+                }
+            }
+        }
+
+        let up_total = body.get("total").and_then(Value::as_u64).map(|n| n as usize).unwrap_or(items.len());
 
         if let Ok(mut guard) = marketplace_query_cache().lock() {
             if guard.len() > 100 {
@@ -195,13 +240,21 @@ pub async fn handle_marketplace_search(
             }
             guard.insert(cache_key, (Instant::now(), items.clone()));
         }
-        items
+        (items, up_total)
     };
 
-    let total = all_skills.len();
-    let end = (offset + limit).min(total);
-    let mut skills: Vec<Value> = if offset < total { all_skills[offset..end].to_vec() } else { Vec::new() };
-    let has_more = end < total;
+    let filtered: Vec<Value> = if official_only {
+        all_skills.into_iter().filter(|s| s.get("isOfficial").and_then(Value::as_bool).unwrap_or(false)).collect()
+    } else {
+        all_skills
+    };
+
+    let page_offset = if use_leaderboard { offset % 200 } else { offset };
+    let local_total = filtered.len();
+    let end = (page_offset + limit).min(local_total);
+    let mut skills: Vec<Value> = if page_offset < local_total { filtered[page_offset..end].to_vec() } else { Vec::new() };
+    let total = if official_only { local_total } else { upstream_total.max(local_total) };
+    let has_more = if use_leaderboard && !official_only { (offset + skills.len()) < total } else { end < local_total };
 
     // Concurrently enrich unique GitHub repositories in this page with cached star/fork/description stats
     let mut seen_repos = HashSet::new();
@@ -239,7 +292,9 @@ pub async fn handle_marketplace_search(
     }
 
     Ok(Json(json!({
-        "query": q,
+        "view": view,
+        "query": raw_q,
+        "official": official_only,
         "skills": skills,
         "total": total,
         "offset": offset,
