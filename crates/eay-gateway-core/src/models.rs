@@ -118,7 +118,51 @@ pub fn parse_model_ids(body: &Value) -> Vec<String> {
 }
 
 /// Re-fetches one provider's model list (API key or subscription) and stores it.
+/// For subscription (OAuth) providers with multiple linked accounts (e.g. Free + Pro),
+/// fetches from every enabled account and stores the sorted union so higher-tier models
+/// are never hidden behind a lower-tier account.
 pub async fn sync_provider_models(engine: &GatewayEngine, id: &str) -> Result<Vec<String>, String> {
+    if find_provider_by_id(id).is_none() && find_oauth_by_id(id).is_some() {
+        let accounts: Vec<_> = engine.store.list_accounts().into_iter().filter(|a| a.provider == id && a.enabled).collect();
+        if accounts.is_empty() {
+            return Err(format!("No enabled {id} account"));
+        }
+        let mut merged: Vec<String> = Vec::new();
+        let mut last_err: Option<String> = None;
+        let mut had_endpoint = false;
+        for acc in accounts {
+            let cred = match crate::oauth::fresh_credential(&engine.http_client, &engine.store, &acc, false).await {
+                Ok(c) => c,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let Some(req) = crate::oauth::subscription_models_request(&engine.http_client, id, &cred) else {
+                continue;
+            };
+            had_endpoint = true;
+            match req.timeout(std::time::Duration::from_secs(15)).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.json::<Value>().await {
+                    Ok(body) => merged.extend(parse_model_ids(&body)),
+                    Err(e) => last_err = Some(e.to_string()),
+                },
+                Ok(resp) => last_err = Some(format!("HTTP {}", resp.status())),
+                Err(e) => last_err = Some(e.to_string()),
+            }
+        }
+        if !had_endpoint {
+            return Err(format!("{id} has no model list; using built-in models"));
+        }
+        merged.sort();
+        merged.dedup();
+        if merged.is_empty() {
+            return Err(last_err.unwrap_or_else(|| "Provider returned no models".into()));
+        }
+        engine.store.set_synced_models(id, &merged)?;
+        return Ok(merged);
+    }
+
     let req = if let Some(p) = find_provider_by_id(id) {
         let rec = engine.store.get_provider_record(id);
         let base = rec.and_then(|r| r.base_url).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| p.base_url.to_string());
@@ -139,16 +183,6 @@ pub async fn sync_provider_models(engine: &GatewayEngine, id: &str) -> Result<Ve
         } else {
             models_request(&engine.http_client, id, &key, base)
         }
-    } else if find_oauth_by_id(id).is_some() {
-        let acc = engine
-            .store
-            .list_accounts()
-            .into_iter()
-            .find(|a| a.provider == id && a.enabled)
-            .ok_or_else(|| format!("No enabled {id} account"))?;
-        let cred = crate::oauth::fresh_credential(&engine.http_client, &engine.store, &acc, false).await?;
-        crate::oauth::subscription_models_request(&engine.http_client, id, &cred)
-            .ok_or_else(|| format!("{id} has no model list; using built-in models"))?
     } else {
         return Err(format!("Unknown provider {id}"));
     };
