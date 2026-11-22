@@ -1565,9 +1565,17 @@ impl GatewayEngine {
     fn inject_skills(&self, body: &mut Value, skill_names: &[String]) {
         let mut seen = std::collections::HashSet::new();
         let mut blocks = Vec::new();
+        let include_all = skill_names.iter().any(|raw| raw.trim() == "*");
+        if include_all {
+            for skill in self.store.list_skills() {
+                if skill.enabled && seen.insert(skill.name.clone()) {
+                    blocks.push(format!("[Gateway Skill: {}]\n{}", skill.name, skill.prompt));
+                }
+            }
+        }
         for raw in skill_names {
             let name = raw.trim();
-            if name.is_empty() || !seen.insert(name.to_string()) {
+            if name.is_empty() || name == "*" || !seen.insert(name.to_string()) {
                 continue;
             }
             if let Some(skill) = self.store.get_skill(name).filter(|s| s.enabled) {
