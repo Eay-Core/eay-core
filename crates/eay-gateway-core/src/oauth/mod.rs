@@ -1143,14 +1143,15 @@ pub fn ag_upstream_model(model: &str) -> String {
             if tiered.contains(&base) {
                 return format!("{base}-tiered({lvl})");
             }
-            if base.starts_with("gpt-oss") {
+            if base.starts_with("gpt-oss") || base == "gemini-3.8-flash" {
                 return model.into();
             }
             return format!("{model}({lvl})");
         }
     }
     match model {
-        "gemini-4-carbon" | "gemini-3.8-flash" => format!("{model}-medium(medium)"),
+        "gemini-3.8-flash" => "gemini-3.8-flash-medium".into(),
+        "gemini-4-carbon" => format!("{model}-medium(medium)"),
         "claude-sonnet-5-5" | "claude-opus-5-5" => format!("{model}-high(high)"),
         _ => model.into(),
     }
@@ -2454,6 +2455,12 @@ mod tests {
         #[test]
         fn gpt_oss_keeps_its_suffix() {
             assert_eq!(ag_upstream_model("gpt-oss-120b-medium"), "gpt-oss-120b-medium");
+        }
+
+        #[test]
+        fn gemini_3_8_flash_medium_keeps_its_exact_name() {
+            assert_eq!(ag_upstream_model("gemini-3.8-flash-medium"), "gemini-3.8-flash-medium");
+            assert_eq!(ag_upstream_model("gemini-3.8-flash"), "gemini-3.8-flash-medium");
         }
 
         #[test]
