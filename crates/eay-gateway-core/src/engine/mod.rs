@@ -850,7 +850,12 @@ impl GatewayEngine {
                     "You work in the project folder {root}. Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, and run terminal commands (run_command) to verify builds and tests.",
                     crate::workspace::SERVER
                 );
-                text = if text.is_empty() { note } else { format!("{note}\n\n{text}") };
+                let local_rules = crate::workspace::load_project_rules(std::path::Path::new(root));
+                let combined_note = match local_rules {
+                    Some(rules) => format!("{note}\n\n[Project Rules (.eay/rules.md)]\n{rules}"),
+                    None => note,
+                };
+                text = if text.is_empty() { combined_note } else { format!("{combined_note}\n\n{text}") };
             }
             text
         });
@@ -1228,6 +1233,39 @@ impl GatewayEngine {
             hist.push(m);
         }
         let _ = self.store.save_session_messages(sid, &hist);
+        // Hybrid Dual-Store: auto-flush turn transcript to <project.root>/.eay/sessions/<session_id>.md/.json
+        if let Some(project_id) = self.store.session_project(sid) {
+            if let Some(project) = self.store.get_project(&project_id) {
+                if let Some(root_str) = project.root {
+                    let root_path = std::path::Path::new(&root_str);
+                    if root_path.is_dir() {
+                        let title = self.store.session_title(sid);
+                        let team = self.store.session_team(sid);
+                        let _ = crate::workspace::flush_session_to_disk(root_path, sid, title.as_deref(), team.as_deref(), &hist);
+                    }
+                }
+            }
+        }
+        // Hybrid Dual-Store: auto-flush turn transcript to <project.root>/.eay/sessions/<session_id>.md/.json
+        if let Some(project_id) = self.store.session_project(sid) {
+            if let Some(project) = self.store.get_project(&project_id) {
+                if let Some(root_str) = project.root {
+                    let root_path = std::path::Path::new(&root_str);
+                    if root_path.is_dir() {
+                        let _ = crate::workspace::ensure_project_footprint(root_path, &project.name);
+                        let title = self.store.session_title(sid);
+                        let team = self.store.session_team(sid);
+                        let _ = crate::workspace::flush_session_to_disk(
+                            root_path,
+                            sid,
+                            title.as_deref(),
+                            team.as_deref(),
+                            &hist,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

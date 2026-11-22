@@ -1,11 +1,16 @@
 //! Project workspace engine: path-confined filesystem browsing/editing/search,
 //! real Git operations, interactive terminal execution, and built-in `eay_project` agent tools.
 
+mod footprint;
 mod fs;
 mod git;
 mod terminal;
 mod tools;
 
+pub use footprint::{
+    ensure_project_footprint, flush_session_to_disk, get_footprint_info, list_disk_sessions, load_project_rules, DiskSessionSummary,
+    FootprintInfo, ProjectFootprintConfig, EAY_DIR, RULES_FILE, SESSIONS_SUBDIR,
+};
 pub use fs::{
     browse, create_dir, delete_entry, list_all_files, list_dirs, prepare_root, read_raw_file, rename_entry, search_text, write_text_file,
 };

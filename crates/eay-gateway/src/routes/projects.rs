@@ -75,7 +75,8 @@ pub async fn handle_get_project(State(engine): State<GatewayEngine>, Path(id): P
     let teams: Vec<_> = engine.store.list_teams().into_iter().filter(|t| t.project.as_deref() == Some(id.as_str())).collect();
     let sessions: Vec<Value> =
         engine.store.list_sessions(1000).into_iter().filter(|s| s["project"].as_str() == Some(id.as_str())).collect();
-    Ok(Json(json!({ "project": project, "keys": keys, "teams": teams, "sessions": sessions })))
+    let footprint = project.root.as_ref().map(|r| eay_gateway_core::workspace::get_footprint_info(std::path::Path::new(r)));
+    Ok(Json(json!({ "project": project, "keys": keys, "teams": teams, "sessions": sessions, "footprint": footprint })))
 }
 
 /// Deleting a project keeps its keys, teams, sessions and usage; they just stop belonging to it.
@@ -404,4 +405,51 @@ fn link(engine: &GatewayEngine, kind: &str, id: &str, project: Option<&str>) -> 
         }
     })?;
     Ok(Json(json!({ "id": id, "project": project })))
+}
+
+/// `GET /gateway/projects/:id/footprint` returns local `.eay/` footprint info.
+pub async fn handle_get_project_footprint(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = project_root(&engine, &id)?;
+    let info = eay_gateway_core::workspace::get_footprint_info(std::path::Path::new(&root));
+    Ok(Json(serde_json::to_value(info).map_err(|e| GatewayError::Internal(e.to_string()))?))
+}
+
+/// `POST /gateway/projects/:id/footprint/sync` flushes all sessions belonging to this project from SQLite to disk.
+pub async fn handle_sync_project_footprint(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, GatewayError> {
+    let project = engine.store.get_project(&id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
+    let root_str = project.root.ok_or_else(|| GatewayError::BadRequest("This project has no folder".into()))?;
+    let root = std::path::Path::new(&root_str);
+    if !root.is_dir() {
+        return Err(GatewayError::BadRequest(format!("Folder '{root_str}' does not exist on disk")));
+    }
+
+    let _ = eay_gateway_core::workspace::ensure_project_footprint(root, &project.name);
+
+    let sessions = engine.store.list_sessions(1000);
+    let mut synced = 0usize;
+    for sess in sessions {
+        if sess["project"].as_str() == Some(id.as_str()) {
+            if let Some(sid) = sess["id"].as_str() {
+                let msgs = engine.store.get_session_messages(sid);
+                let title = engine.store.session_title(sid);
+                let team = engine.store.session_team(sid);
+                if eay_gateway_core::workspace::flush_session_to_disk(root, sid, title.as_deref(), team.as_deref(), &msgs).is_ok() {
+                    synced += 1;
+                }
+            }
+        }
+    }
+
+    let info = eay_gateway_core::workspace::get_footprint_info(root);
+    Ok(Json(json!({
+        "status": "ok",
+        "synced_sessions": synced,
+        "footprint": info,
+    })))
 }
