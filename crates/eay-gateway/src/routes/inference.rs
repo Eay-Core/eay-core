@@ -119,27 +119,6 @@ fn chat_options_from_headers(headers: &HeaderMap) -> ChatOptions {
     } else {
         None
     };
-    let header_tool_mode = headers
-        .get("x-eay-tool-mode")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| matches!(*s, "all" | "read_only" | "none"))
-        .map(String::from);
-    let header_approval = headers
-        .get("x-eay-approval")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| matches!(*s, "auto" | "manual_for_writes" | "manual"))
-        .map(String::from);
-    let inherited_policy = if header_tool_mode.is_some() || header_approval.is_some() {
-        Some(eay_gateway_core::mcp::ToolPolicy {
-            mode: header_tool_mode,
-            approval: header_approval,
-            ..Default::default()
-        })
-    } else {
-        None
-    };
     ChatOptions {
         skills,
         session_id,
