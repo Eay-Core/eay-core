@@ -64,7 +64,9 @@ Forwards `multipart/form-data` audio uploads (`file`, `model`, …) to connected
 
 | Header | Description |
 |---|---|
-| `x-eay-skills` | Comma-separated skill names to inject into the system prompt (alternative to `model+skill` suffix) |
+| `x-eay-skills` | Comma-separated skill names (or `*` for all enabled gateway skills) to inject into the system prompt (alternative to `model+skill` suffix) |
+| `x-eay-tool-mode` | Override gateway tool execution mode for this request: `all`, `read_only`, or `none` (works on `auto`, single models, and agents) |
+| `x-eay-approval` | Override gateway tool approval policy for this request: `auto`, `manual_for_writes`, or `manual` |
 | `x-eay-session-id` | Works with streaming and non-streaming requests. Persist and replay conversation history for this session id in SQLite. Sessions are private to the caller: each virtual key (and the no-key local caller) has its own namespace, so the same id under two keys is two different sessions |
 | `x-eay-project` | Run this request in a project (`prj_…`): the project's instructions are added as a system prompt, and the request, its subagents and their usage belong to the project. With a session id, the session is bound to the project on first use; sending a different project for that session later is `409`. A key linked to a project always uses that project, and naming another one is `403` |
 | `x-eay-team` | Use this roster. Send the team id (`tm_…`), or its name when exactly one team has that name. The speaker must be one of its agents (`model: agent/<lead>`), and `eay_delegate` may name only the other members. Sent with a session id, the session stores the team id. Renaming the team does not drop the chat. A new session id starts an empty chat on the same roster. Two sessions may use one roster and do not share messages |
@@ -111,6 +113,17 @@ customer id, a tenant) and is stored as you send it.
 | `GET /gateway/projects/:id` | The project plus its `keys` (prefix only), `teams` and `sessions` |
 | `root` (in create / update) | Absolute folder the project works in; add `"create":true` to make a new folder. Requests in the project then get file tools `mcp__eay_project__list_dir`, `read_file`, `grep` (read-only) and `write_file`, `edit_file`, confined to that folder (no `..`, no symlinks out). Tool policies and approvals apply as for MCP tools, e.g. `manual_for_writes` |
 | `GET /gateway/projects/:id/files?path=` | Inside the project's `root`: a folder gives `{path, entries:[{name, dir}]}` (folders first, `node_modules`/`.git`/`target`… left out), a file gives `{path, content, size, truncated}` (first 256 KB) |
+| `PUT /gateway/projects/:id/files` | `{"path":"src/app.ts","content":"…"}`: write/save a text file inside the project's `root` |
+| `PATCH /gateway/projects/:id/files` | `{"from":"old.ts","to":"new.ts"}`: rename or move a file/folder inside the project's `root` |
+| `DELETE /gateway/projects/:id/files` | `{"path":"tmp.ts"}` (or `?path=`): delete a file or empty directory inside the project's `root` |
+| `POST /gateway/projects/:id/mkdir` | `{"path":"src/utils"}`: create a directory (including parents) inside the project's `root` |
+| `GET /gateway/projects/:id/files/raw?path=` | Stream raw binary/image file contents with MIME type (confined to `root`) |
+| `GET /gateway/projects/:id/files/index?q=&limit=` | Recursive BFS shallow-first file index with fuzzy matching for `@file` mentions (skips build/vendor directories) |
+| `GET /gateway/projects/:id/search?q=` | Project-wide text search returning matching file paths, line numbers, and snippets |
+| `GET /gateway/projects/:id/changes` | Git working tree changes (`status`, `added`, `removed`, `staged`) plus branch and ahead/behind counts |
+| `GET /gateway/projects/:id/diff?path=` | Unified Git diff for one file or the whole project |
+| `POST /gateway/projects/:id/git` | Git actions inside `root`: `stage`, `unstage`, `discard`, `commit`, `pull`, `push`, `branches`, `checkout`, `create_branch`, `log`, `show_commit`, `stash`, `stash_pop`, `stash_list`, `diff_summary` |
+| `POST /gateway/projects/:id/terminal` | `{"command":"npm test","cwd":"."}`: run a shell command confined to `root` with stateful `cd` tracking |
 | `GET /gateway/fs/dirs?path=` | Subfolders of `path` (default: home; `~` works) as `{path, parent, home, dirs}`, for picking a project folder from a browser. Hidden folders are left out |
 | `PUT /gateway/projects/:id` | Same body as create; the id and creation time stay |
 | `DELETE /gateway/projects/:id` | Deletes the project. Its keys, teams, sessions and usage are kept, unlinked |
@@ -133,14 +146,15 @@ are not counted toward it.
 
 | | |
 |---|---|
-| `GET /gateway/providers` | Every API-key provider: `connected`, `enabled`, `base_url`, `models`, `custom_models`, `seed_models`, `synced_count`, `models_synced_at`, `extra_keys`, `cooling`, `latency_ms`, `error` |
+| `GET /gateway/providers` | Every API-key provider: `connected`, `enabled`, `has_primary_key`, `primary_key_hint` (last 4 chars, never raw secret), `base_url`, `models`, `custom_models`, `seed_models`, `synced_count`, `models_synced_at`, `extra_keys`, `cooling`, `latency_ms`, `error` |
 | `POST /gateway/providers/:id/connect` | `{"api_key":"…","base_url":"…"}`: verifies, saves, syncs models |
 | `POST /gateway/providers/:id/disconnect` | Forget the key and its synced models |
 | `PATCH /gateway/providers/:id/toggle` | `{"enabled":false}`; keeps the key |
 | `POST /gateway/providers/:id/keys` | `{"api_key":"…","label":"…"}`: add another key (verified first) |
+| `POST /gateway/providers/:id/keys/:key_id/promote` | Promote an extra key to `#1 Primary` and swap the previous primary key into the fallback list |
 | `POST /gateway/providers/:id/key` | Save a key without verifying |
 | `POST /gateway/providers/:id/import` | Import a saved login: `commandcode`, `xiaomi-mimo`, `codex`, `kiro` |
-| `POST /gateway/providers/:id/models/sync` | Re-fetch the provider's model list now |
+| `POST /gateway/providers/:id/models/sync` | Re-fetch the provider's model list now (for OAuth providers, merges models across all enabled accounts) |
 | `GET /gateway/providers/:id/models` | `models`, `custom_models`, `seed_models`, `synced_models`, `models_synced_at` |
 | `POST /gateway/providers/:id/models` | `{"model":"…"}`: add a custom model |
 | `PUT /gateway/providers/:id/models` | `{"models":[…]}`: replace custom models |
@@ -240,6 +254,8 @@ Without a token, those management routes and the `x-eay-mcp` header only work wh
 | | |
 |---|---|
 | `GET /gateway/skills` | List saved Context/Skill presets |
+| `GET /gateway/skills/marketplace` | Browse `skills.sh` leaderboards (`?view=all-time\|trending\|hot\|search&official=true&q=&limit=20&offset=0`) with cached GitHub repo stats |
+| `POST /gateway/skills/marketplace/fetch` | `{"source":"owner/repo","skillId":"…"}`: fetch and parse a remote `SKILL.md` ready for install |
 | `POST /gateway/skills` | `{"name":"rust","description":"…","prompt":"…"}` |
 | `PUT /gateway/skills/:name` | Create or update skill by name |
 | `PATCH /gateway/skills/:name/toggle` | Enable / disable a skill |

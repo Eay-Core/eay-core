@@ -2,6 +2,43 @@
 
 All notable changes to `eay-gateway` are documented in this file.
 
+## [0.8.0] - 2026-11-22
+
+### Added
+- **Full Project Workspace API (Files CRUD, Global Search & Binary Preview):**
+  - `PUT /gateway/projects/:id/files` saves text files inside the project root.
+  - `GET /gateway/projects/:id/files/raw?path=` streams raw binary/image assets with proper MIME types.
+  - `POST /gateway/projects/:id/mkdir`, `PATCH /gateway/projects/:id/files` (rename/move), and `DELETE /gateway/projects/:id/files` for full file-tree management confined to the project root.
+  - `GET /gateway/projects/:id/search?q=` performs fast project-wide text search skipping build/dependency folders.
+  - `GET /gateway/projects/:id/files/index?q=&limit=` provides a BFS shallow-first recursive file index with fuzzy/separator-tolerant matching for `@file` mentions, skipping `.build`, `.swiftpm`, `DerivedData`, `.vercel`, `.turbo`, `Pods`, `node_modules`, and `target`.
+- **Project Git Integration:**
+  - `GET /gateway/projects/:id/changes` (working tree status + ahead/behind counts) and `GET /gateway/projects/:id/diff?path=`.
+  - `POST /gateway/projects/:id/git` supporting `stage`, `unstage`, `discard`, `commit`, `pull`, `push`, `branches`, `checkout`, `create_branch`, `log`, `show_commit`, `stash`, `stash_pop`, `stash_list`, and `diff_summary`.
+- **Interactive Project Terminal:**
+  - `POST /gateway/projects/:id/terminal` executes commands confined to the project root with stateful `cd` tracking and ANSI color output.
+- **Per-Request Execution & Approval Modes:**
+  - `x-eay-tool-mode` (`all`, `read_only`, `none`) and `x-eay-approval` (`auto`, `manual_for_writes`, `manual`) headers work on any request (`auto`, single models, or agents), not just saved agent profiles.
+- **Wildcard Skills (`x-eay-skills: *`):**
+  - Passing `*` in `x-eay-skills` automatically injects all enabled gateway skills into the system prompt for any model or agent.
+- **`skills.sh` Marketplace Leaderboard & Official Filter:**
+  - `GET /gateway/skills/marketplace` now supports `view=all-time|trending|hot|search` and `official=true` backed by live `skills.sh` leaderboard endpoints (including `weeklyInstalls`, `isOfficial`, `change`, and cached GitHub repo stats).
+- **API-Key Priority & Masked Key Hints:**
+  - `GET /gateway/providers` now exposes `has_primary_key` and UTF-8-safe `primary_key_hint` (last 4 characters, never the raw secret).
+  - `POST /gateway/providers/:id/keys/:key_id/promote` promotes an extra API key to `#1 Primary` and swaps the previous primary key into the fallback list without losing it.
+- **Multi-Account OAuth Model Sync:**
+  - `POST /gateway/providers/:id/models/sync` for subscription providers now queries **all enabled accounts** and stores the merged union, so Pro/higher-tier models are never hidden behind a Free account.
+- **Updated Provider Seed Model Catalogs:**
+  - Refreshed built-in seed models across OpenRouter, xAI, Groq, Mistral, Together, Cohere, Fireworks, Perplexity, Cerebras, Hyperbolic, SambaNova, Novita, SiliconFlow, GitHub Models, Ollama, Azure OpenAI, DeepInfra, and Nebius (Qwen3, Llama 4, DeepSeek-R1/V3, Grok 4/3, GPT-5.4/4.1, Claude 4.6, Devstral/Magistral, Command A, etc.).
+
+### Changed
+- Refactored `eay-gateway-core/src/workspace.rs` into modular submodules (`workspace/{mod,fs,git,terminal,tools}.rs`).
+
+## [0.7.0] - 2026-11-21
+
+### Added
+- **Expanded Built-in Project Tools (`eay_project`):** added `find_files`, `git_status`, `move_file`, `delete_file`, and `run_command` alongside `list_dir`, `read_file`, `grep`, `write_file`, and `edit_file`.
+- **Skills Marketplace Proxy:** added `GET /gateway/skills/marketplace` and `POST /gateway/skills/marketplace/fetch` to search and import `SKILL.md` skills from `skills.sh` and GitHub.
+
 ## [0.6.0] - 2026-11-21
 
 ### Added

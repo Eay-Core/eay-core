@@ -2,6 +2,20 @@
 
 All notable changes to **eay-gateway** are listed below.
 
+## v0.8.0 — 2026-11-22
+
+- **Full Project Workspaces:** save files (`PUT /gateway/projects/:id/files`), stream raw binary/images (`/files/raw`), create/rename/delete files & folders (`/mkdir`, `PATCH`/`DELETE /files`), search across files (`/search`), and fast BFS `@file` indexing (`/files/index`).
+- **Source Control & Integrated Terminal:** Git status, diffs, stage/unstage/discard, commit, pull/push, branches, log, and stash (`/changes`, `/diff`, `/git`), plus a project-confined terminal (`/terminal`) with stateful `cd`.
+- **Per-Request Execution & Approval Modes:** `x-eay-tool-mode` and `x-eay-approval` headers let `auto` and single models use Full Auto, Ask on Writes, Manual, Read-Only, or Chat-Only modes.
+- **Wildcard Skills & `skills.sh` Leaderboards:** `x-eay-skills: *` injects all enabled gateway skills; `GET /gateway/skills/marketplace` now supports `view=all-time|trending|hot|search` and `official=true`.
+- **API-Key Ordering & Multi-Account OAuth Sync:** `POST /gateway/providers/:id/keys/:key_id/promote` swaps any extra key to `#1 Primary` (with safe masked `primary_key_hint`), and OAuth model sync now merges models across **all enabled accounts** (e.g. Free + Pro).
+- **Updated Seed Model Catalogs:** refreshed built-in models across 18 providers (Qwen3, Llama 4, DeepSeek-R1/V3, Grok 4/3, GPT-5.4/4.1, Claude 4.6, Devstral, Command A, etc.).
+
+## v0.7.0 — 2026-11-21
+
+- **Expanded Project Tools (`eay_project`):** added `find_files`, `git_status`, `move_file`, `delete_file`, and `run_command`.
+- **Skills Marketplace:** search and import `SKILL.md` skills from `skills.sh` (`/gateway/skills/marketplace`).
+
 ## v0.6.0 — 2026-11-21
 
 - **Project folders:** point a project at a folder and its agents can list, read, search and edit
