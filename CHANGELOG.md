@@ -2,6 +2,19 @@
 
 All notable changes to `eay-gateway` are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **20 new OpenAI-compatible API-key providers:** `alicode`, `alicode-intl`, `alims-intl`, `alitp-intl`, `api-airforce`, `bai`, `baidu`, `bazaarlink`, `bluesminds`, `deeprelay`, `kilo-gateway`, `llm7`, `morph`, `opendesign-go`, `qwencloud`, `sensenova`, `sensenova-intl`, `synthetic`, `tencent`, `tokenrouter`. See `docs/providers.md`.
+- **`POST /v1/search` and `POST /v1/fetch`:** web search and page reading over 14 new providers (Tavily, Exa, Brave Search, Serper, SearchAPI, Google PSE, Linkup, You.com, SearXNG, TinyFish, Ollama Web Search, Xquik, Jina Reader, Firecrawl), normalized results and failover.
+- **Native TTS / STT / image adapters:** ElevenLabs, Cartesia, PlayHT, Fish Audio, Inworld, Deepgram, AssemblyAI, Coqui, Tortoise, Black Forest Labs, Stability AI, fal.ai, Runway, SD WebUI, NanoBanana, plus Recraft. Requests and replies stay in the OpenAI shape.
+- **Trae SOLO (experimental):** browser login with token refresh; text-only chat through Trae's remote agent sessions.
+- **Provider roadmap** (`docs/roadmap.md`): providers not supported yet, and why.
+- **Zed (experimental):** sign in with a Zed account and use its hosted Claude / GPT / Gemini / Grok models.
+- **Subscription logins:** CodeBuddy China and CodeBuddy (Tencent, experimental) and Z.ai GLM Coding Plan, with token refresh for CodeBuddy.
+- **AWS Bedrock** through its OpenAI-compatible endpoint with a Bedrock API key.
+- **Embedding/audio-only providers:** Voyage AI, Jina AI, and self-hosted embedding / STT / TTS servers, served by `/v1/embeddings` and `/v1/audio/*`. Chat and `auto` never route to them.
+
 ## [0.8.0] - 2026-11-22
 
 ### Added

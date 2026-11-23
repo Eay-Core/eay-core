@@ -60,6 +60,27 @@ Forwards OpenAI-compatible Text-to-Speech requests (`model`, `input`, `voice`, `
 
 Forwards `multipart/form-data` audio uploads (`file`, `model`, …) to connected OpenAI-compatible providers. The `model` can be specified in the multipart form or via `?model=` query parameter. Also served under `/gateway/v1/audio/*`.
 
+### `POST /v1/search`
+
+Web search across connected search providers, with failover. Also served at `/gateway/v1/search`.
+
+```json
+{ "query": "rust async traits", "max_results": 5, "search_type": "web", "provider": "tavily" }
+```
+
+`provider` (id or alias) and `search_type` (`web` or `news`) are optional; `max_results` is 1–20 (default 5).
+Without `provider`, every connected search provider is tried in turn. The answer is the same shape for all of them:
+
+```json
+{ "provider": "tavily", "query": "…", "results": [{ "title": "…", "url": "…", "snippet": "…", "published_at": null, "score": 0.9 }] }
+```
+
+### `POST /v1/fetch`
+
+Reads one web page through a connected fetch provider (Jina Reader, Firecrawl, Tavily, Exa, TinyFish).
+Body: `{ "url": "https://…", "format": "markdown" }` (`markdown`, `text` or `html`; `provider` optional).
+Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/gateway/v1/fetch`.
+
 ### Request Headers (Skills, Memory & Guardrails)
 
 | Header | Description |

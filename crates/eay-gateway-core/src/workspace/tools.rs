@@ -87,6 +87,25 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
                 "timeout_secs": { "type": "integer", "description": "Command timeout in seconds (default 60, max 180)" }
             }),
         ),
+        (
+            "update_steps",
+            true,
+            "Show or update a live checklist of 2-12 ordered steps for multi-step tasks so the user can track progress in real time. Always send the full list with each step status ('pending', 'in_progress', 'done', 'skipped', 'failed').",
+            json!({
+                "steps": {
+                    "type": "array",
+                    "description": "Ordered checklist of steps",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": { "type": "string", "description": "Short imperative title (2-8 words)" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "done", "skipped", "failed"] }
+                        },
+                        "required": ["title", "status"]
+                    }
+                }
+            }),
+        ),
     ];
     let tools = defs
         .into_iter()
@@ -98,6 +117,7 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
                 "edit_file" => vec!["path", "old_string", "new_string"],
                 "move_file" => vec!["from", "to"],
                 "run_command" => vec!["command"],
+                "update_steps" => vec!["steps"],
                 _ => vec!["path"],
             };
             json!({
@@ -294,6 +314,10 @@ pub(crate) fn run(root: &Path, tool: &str, args: &Value) -> Result<String, Strin
             }
             std::fs::rename(&from, &to).map_err(|e| e.to_string())?;
             Ok(format!("Moved {} -> {}", shown(&root, &from), shown(&root, &to)))
+        }
+        "update_steps" => {
+            let count = args["steps"].as_array().map(|a| a.len()).unwrap_or(0);
+            Ok(format!("Updated checklist ({count} steps)."))
         }
         other => Err(format!("Unknown tool {other}")),
     }

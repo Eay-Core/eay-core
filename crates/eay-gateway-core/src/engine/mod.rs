@@ -576,7 +576,7 @@ impl GatewayEngine {
                 continue;
             }
             let Some(p) = find_provider_by_id(&target.provider) else { continue };
-            if p.family != crate::providers::OPENAI {
+            if p.family != crate::providers::OPENAI && p.family != crate::providers::MEDIA {
                 continue;
             }
             let Some((api_key, base)) = self.resolve_apikey_and_base(&target, acc.as_ref(), p) else {
@@ -585,6 +585,37 @@ impl GatewayEngine {
 
             let cool = cool_key(&target, acc.as_ref());
             let t0 = std::time::Instant::now();
+            if crate::media::is_native(p.id) {
+                let k = api_key.unwrap_or_default();
+                match crate::media::call(&self.http_client, p.id, path, &k, &base, &target.model, &payload).await {
+                    Ok((content_type, body)) => {
+                        self.store.clear_cooldown(&cool);
+                        self.store.record_usage(&UsageEntry {
+                            key_id: key.as_ref().map(|k| k.id.as_str()),
+                            key_name: Some(&key_name),
+                            provider: Some(&target.provider),
+                            model: Some(&target.model),
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            cached_tokens: 0,
+                            duration_ms: t0.elapsed().as_millis() as i64,
+                            status: "ok",
+                            status_code: 200,
+                            error: None,
+                            streaming: false,
+                            agent: None,
+                            team: None,
+                            project: passthrough_tags.project.as_deref(),
+                            source: None,
+                        });
+                        return Ok(PassthroughReply { status: 200, content_type, body });
+                    }
+                    Err(e) => {
+                        last_error = format!("{}: {e}", target.public());
+                        continue;
+                    }
+                }
+            }
             let mut req = self.http_client.post(format!("{base}/{path}"));
             if let Some(k) = api_key {
                 req = if p.id == "azure-openai" { req.header("api-key", k) } else { req.bearer_auth(k) };
@@ -847,7 +878,7 @@ impl GatewayEngine {
             let mut text = p.instructions.trim().to_string();
             if let Some(root) = &project_root {
                 let note = format!(
-                    "You work in the project folder {root}. Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, and run terminal commands (run_command) to verify builds and tests.",
+                    "You work in the project folder {root}. Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, and run terminal commands (run_command) to verify builds and tests. For multi-step tasks (3+ steps), call update_steps to show and update your live progress checklist.",
                     crate::workspace::SERVER
                 );
                 let local_rules = crate::workspace::load_project_rules(std::path::Path::new(root));
@@ -948,7 +979,7 @@ impl GatewayEngine {
             if !merged_tools.is_empty() {
                 body["tools"] = Value::Array(merged_tools);
                 body["stream"] = json!(false);
-                const MAX_MCP_ROUNDS: usize = 8;
+                const MAX_MCP_ROUNDS: usize = 12;
                 for _ in 0..MAX_MCP_ROUNDS {
                     let ChatReply::Json(reply) = self
                         .execute_chat_turn(
@@ -1088,7 +1119,18 @@ impl GatewayEngine {
                                     "The user did not approve running `{full_name}`. Do not retry it; continue without it or ask the user."
                                 )
                             } else if let Some((srv_name, tool_name)) = mcp_index.resolve(full_name) {
-                                let (mut meta, msg_label) = build_tool_activity_meta(full_name, &args);
+                                let (mut meta, mut msg_label) = build_tool_activity_meta(full_name, &args);
+                                // Distinguish overwriting an existing file ("Edited") vs creating a new file ("Created")
+                                if srv_name == crate::workspace::SERVER && tool_name == "write_file" {
+                                    if let (Some(root), Some(rel)) = (&project_root, args["path"].as_str()) {
+                                        if std::path::Path::new(root).join(rel).exists() {
+                                            meta.action = Some("Edited".to_string());
+                                            if msg_label.starts_with("Created ") {
+                                                msg_label = msg_label.replacen("Created ", "Edited ", 1);
+                                            }
+                                        }
+                                    }
+                                }
                                 let t_tool = std::time::Instant::now();
                                 let res = match mcp_records.iter().find(|s| s.name == srv_name) {
                                     _ if srv_name == crate::workspace::SERVER => match &project_root {
@@ -1109,11 +1151,16 @@ impl GatewayEngine {
                                     None => format!("MCP server '{srv_name}' not active"),
                                 };
                                 meta.duration_ms = Some(t_tool.elapsed().as_millis() as i64);
+                                if tool_name != "update_steps" && !res.trim().is_empty() {
+                                    let preview: String = res.chars().take(600).collect();
+                                    meta.output_preview = Some(if res.chars().count() > 600 { format!("{preview}…") } else { preview });
+                                }
+                                let phase = if tool_name == "update_steps" { "plan_steps" } else { "calling_tool" };
                                 self.activity.emit_with_meta(
                                     &run_id,
                                     parent_id.as_deref(),
                                     agent_label.as_deref(),
-                                    "calling_tool",
+                                    phase,
                                     msg_label,
                                     None,
                                     Some(full_name),
@@ -1132,8 +1179,15 @@ impl GatewayEngine {
                         }
                     }
                 }
-                // Exhausted MAX_MCP_ROUNDS without a final text reply: strip tools & restore caller_stream
-                // so the wrap-up turn below summarizes findings instead of emitting another unexecuted tool_call.
+                // Exhausted MAX_MCP_ROUNDS without a final text reply: strip tools, inject a wrap-up
+                // directive so open-weights models (Nemotron/Qwen/DeepSeek) don't emit raw `<tool_call>`
+                // XML, and restore caller_stream so the wrap-up turn summarizes findings cleanly.
+                if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                    msgs.push(json!({
+                        "role": "user",
+                        "content": "[System: Maximum tool rounds reached. Tools are now disabled. Do NOT output <tool_call> tags or call any more tools. Using only the information already gathered above, write your complete final answer now.]"
+                    }));
+                }
                 if let Some(obj) = body.as_object_mut() {
                     obj.remove("tools");
                     obj.remove("tool_choice");
@@ -1325,6 +1379,14 @@ impl GatewayEngine {
                             last_error = format!("{}: 401", target.provider);
                             continue;
                         }
+                        // Trae: the first call creates a session; the reply streams from a second one.
+                        Ok(r) if kind == "trae" && r.status().is_success() => {
+                            match crate::oauth::trae::open_events(&self.http_client, &cred, r).await {
+                                Ok(ev) => resp = Some((ev, kind)),
+                                Err(e) => last_error = e,
+                            }
+                            break;
+                        }
                         Ok(r) => {
                             resp = Some((r, kind));
                             break;
@@ -1336,7 +1398,7 @@ impl GatewayEngine {
                     }
                 }
             } else {
-                let Some(p) = find_provider_by_id(&target.provider) else { continue };
+                let Some(p) = find_provider_by_id(&target.provider).filter(|p| p.serves_chat()) else { continue };
                 let Some((api_key, base)) = self.resolve_apikey_and_base(&target, acc.as_ref(), p) else {
                     continue;
                 };
@@ -1651,6 +1713,13 @@ fn json_reply_to_sse(reply: &Value) -> ChatReply {
     let msg = &reply["choices"][0]["message"];
     let finish = reply["choices"][0]["finish_reason"].clone();
     let mut delta = json!({ "role": "assistant" });
+    if let Some(r) = msg
+        .get("reasoning_content")
+        .or_else(|| msg.get("reasoning"))
+        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+    {
+        delta["reasoning_content"] = r.clone();
+    }
     if let Some(c) = msg.get("content").filter(|v| !v.is_null()) {
         delta["content"] = c.clone();
     }
@@ -1661,10 +1730,11 @@ fn json_reply_to_sse(reply: &Value) -> ChatReply {
         "data: {}\n\n",
         json!({ "id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [{ "index": 0, "delta": delta, "finish_reason": null }] })
     );
-    let chunk2 = format!(
-        "data: {}\n\ndata: [DONE]\n\n",
-        json!({ "id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [{ "index": 0, "delta": {}, "finish_reason": finish }] })
-    );
+    let mut final_chunk = json!({ "id": id, "object": "chat.completion.chunk", "created": created, "model": model, "choices": [{ "index": 0, "delta": {}, "finish_reason": finish }] });
+    if let Some(usage) = reply.get("usage").filter(|v| !v.is_null()) {
+        final_chunk["usage"] = usage.clone();
+    }
+    let chunk2 = format!("data: {final_chunk}\n\ndata: [DONE]\n\n");
     ChatReply::Stream(futures::stream::iter(vec![Ok(Bytes::from(chunk1)), Ok(Bytes::from(chunk2))]).boxed())
 }
 
@@ -2032,6 +2102,15 @@ mod tests {
             e.store.set_setting("provider_priority", r#"["deepseek","openai"]"#).unwrap();
             let order = ids(&e.resolve_targets("auto"));
             assert!(order[0].starts_with("ds/") && order[2].starts_with("oa/"), "{order:?}");
+        }
+
+        #[test]
+        fn auto_skips_embedding_and_search_providers() {
+            let (e, _d) = two_apikey_providers();
+            e.store.save_provider_key("voyage-ai", "k").unwrap();
+            e.store.save_provider_key("tavily", "k").unwrap();
+            let t = ids(&e.resolve_targets("auto"));
+            assert!(t.iter().all(|m| m.starts_with("oa/") || m.starts_with("ds/")), "{t:?}");
         }
 
         #[test]

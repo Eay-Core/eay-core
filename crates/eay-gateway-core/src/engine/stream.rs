@@ -98,7 +98,12 @@ fn emit_stream_activity(frames: &[String], last_phase: &mut String, guard: &Usag
                 }
             }
         }
-        if delta["reasoning_content"].as_str().is_some_and(|s| !s.is_empty()) && *last_phase != "thinking" {
+        if delta["reasoning_content"]
+            .as_str()
+            .or_else(|| delta["reasoning"].as_str())
+            .is_some_and(|s| !s.is_empty())
+            && *last_phase != "thinking"
+        {
             *last_phase = "thinking".into();
             guard.activity.emit_phase(
                 &guard.run_id,
@@ -172,8 +177,18 @@ pub(super) fn sse_frames(upstream: reqwest::Response, tr: Arc<parking_lot::Mutex
         // SSE events can span network chunks: only consume complete lines.
         while let Some(i) = buf.find('\n') {
             let line: String = buf.drain(..=i).collect();
-            if let Some(data) = line.trim().strip_prefix("data:") {
-                if let Ok(ev) = serde_json::from_str::<Value>(data.trim()) {
+            let l = line.trim();
+            if let Some(name) = l.strip_prefix("event:") {
+                t.sse_event = Some(name.trim().to_string());
+            } else if l.is_empty() {
+                t.sse_event = None;
+            }
+            if let Some(data) = l.strip_prefix("data:").or_else(|| t.is_ndjson().then_some(l)) {
+                if let Ok(mut ev) = serde_json::from_str::<Value>(data.trim()) {
+                    // Trae names its events on the `event:` line, not in the JSON.
+                    if let (Some(name), Some(o)) = (t.sse_event.clone(), ev.as_object_mut()) {
+                        o.entry("_event").or_insert(json!(name));
+                    }
                     match t.feed(&ev) {
                         Ok(frames) => {
                             if let Some(g) = guard_ev.lock().as_ref() {

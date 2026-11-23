@@ -1,4 +1,6 @@
 mod html;
+pub mod trae;
+pub mod zed;
 
 pub use html::parse_callback_code_or_token;
 use html::{format_oauth_result_page, urlencoding_decode, urlencoding_encode};
@@ -380,10 +382,18 @@ pub fn spawn_callback_listener(
                                     break;
                                 }
 
+                                // Zed sends `user_id` + an encrypted `access_token`, not a code.
+                                // Trae hands back a refresh token in the query.
+                                if provider == "trae" && code.is_none() && (query.contains("efreshToken=") || query.contains("refresh_token=") || query.contains("error")) {
+                                    code = Some(query.to_string());
+                                }
+                                if provider == "zed" && code.is_none() && query.contains("access_token=") {
+                                    code = Some(query.to_string());
+                                }
                                 if let Some(auth_code) = code {
                                     let effective_session = session_id.clone();
                                     // Cline's authorize URL takes no state, so it can't echo ours back.
-                                    let exchange_res = if provider != "cline" && state.as_deref().is_some_and(|st| st != session_id) {
+                                    let exchange_res = if provider != "cline" && provider != "trae" && state.as_deref().is_some_and(|st| st != session_id) {
                                         Err("State mismatch; start the login again".to_string())
                                     } else { match provider.as_str() {
                                         "claude" => complete_claude_pkce_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
@@ -391,6 +401,8 @@ pub fn spawn_callback_listener(
                                         "gemini-cli" => complete_gemini_cli_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
                                         "antigravity" => complete_antigravity_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
                                         "cline" => complete_cline_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
+                                        "trae" => trae::complete_trae_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref(), now_ms()).await,
+                                        "zed" => zed::complete_zed_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
                                         _ => complete_generic_token_flow(&store, &provider, &auth_code, target_account_id.as_deref()).await,
                                     } };
 
@@ -1451,6 +1463,104 @@ pub async fn complete_cline_flow(
 }
 
 // ----------------------------------------------------------------------------
+// CodeBuddy (Tencent): browser login polled by `state`, OpenAI-compatible chat
+// ----------------------------------------------------------------------------
+struct CodeBuddy {
+    host: &'static str,
+    platform: &'static str,
+    ide: &'static str,
+    auth_ua: &'static str,
+    chat_ua: &'static str,
+}
+
+/// shortcut: client versions are pinned; bump them if CodeBuddy starts rejecting old clients.
+fn codebuddy(provider: &str) -> CodeBuddy {
+    if provider == "codebuddy-intl" {
+        CodeBuddy { host: "www.codebuddy.ai", platform: "ide", ide: "IDE", auth_ua: "IDE/2.63.2 CodeBuddy/2.63.2", chat_ua: "IDE/2.108.1 CodeBuddy/2.108.1" }
+    } else {
+        CodeBuddy { host: "copilot.tencent.com", platform: "CLI", ide: "CLI", auth_ua: "CLI/2.63.2 CodeBuddy/2.63.2", chat_ua: "CLI/2.108.1 CodeBuddy/2.108.1" }
+    }
+}
+
+fn codebuddy_auth(r: reqwest::RequestBuilder, cb: &CodeBuddy) -> reqwest::RequestBuilder {
+    r.header("Accept", "application/json")
+        .header("User-Agent", cb.auth_ua)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("X-Domain", cb.host)
+        .header("X-Product", "SaaS")
+}
+
+async fn json_of(r: reqwest::RequestBuilder, who: &str) -> Result<Value, String> {
+    let res = r.send().await.map_err(|e| format!("{who}: {e}"))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("{who}: HTTP {status} {}", text.chars().take(200).collect::<String>()));
+    }
+    serde_json::from_str(&text).map_err(|e| format!("{who}: {e}"))
+}
+
+// ----------------------------------------------------------------------------
+// Z.ai GLM Coding Plan (ZCode CLI login → coding-plan API key, Anthropic-compatible chat)
+// ----------------------------------------------------------------------------
+const ZCODE_INIT_URL: &str = "https://zcode.z.ai/api/v1/oauth/cli/init";
+const ZCODE_POLL_URL: &str = "https://zcode.z.ai/api/v1/oauth/cli/poll";
+const ZAI_API: &str = "https://api.z.ai";
+const ZAI_PLAN_KEY_NAME: &str = "zcode-api-key";
+
+/// Z.ai business endpoints answer `{code, msg, data}`; code 0/200 (or none) is success.
+fn zai_data(v: Value, what: &str) -> Result<Value, String> {
+    let ok = match &v["code"] {
+        Value::Null => true,
+        Value::Number(n) => matches!(n.as_i64(), Some(0 | 200)),
+        Value::String(s) => s == "0" || s == "200",
+        _ => false,
+    };
+    if !ok || v["success"] == false {
+        return Err(format!("Z.ai {what}: {}", v["msg"].as_str().unwrap_or("request failed")));
+    }
+    Ok(if v["data"].is_null() { v } else { v["data"].clone() })
+}
+
+/// Z.ai OAuth token → business JWT → the account's `zcode-api-key` (created if missing) as `<key>.<secret>`.
+async fn zai_plan_key(client: &Client, zai_token: &str) -> Result<String, String> {
+    let login = zai_data(json_of(client.post(format!("{ZAI_API}/api/auth/z/login")).json(&json!({ "token": zai_token })), "Z.ai login").await?, "login")?;
+    let biz = login["access_token"].as_str().or(login["accessToken"].as_str()).ok_or("Z.ai login returned no token")?.to_string();
+    let info = zai_data(json_of(client.get(format!("{ZAI_API}/api/biz/customer/getCustomerInfo")).bearer_auth(&biz), "Z.ai account").await?, "account")?;
+    // Personal (non-team, projectType != "2") project, preferring the default one.
+    let is_default = |n: &Value| {
+        let n = n.as_str().unwrap_or("").to_lowercase();
+        n.contains("默认") || n == "default"
+    };
+    let mut best: Option<(String, String, bool)> = None;
+    for org in info["organizations"].as_array().into_iter().flatten() {
+        let Some(oid) = org["organizationId"].as_str().map(String::from).or_else(|| org["organizationId"].as_i64().map(|i| i.to_string())) else { continue };
+        for p in org["projects"].as_array().into_iter().flatten() {
+            if p["projectType"].to_string().trim_matches('"') == "2" {
+                continue;
+            }
+            let Some(pid) = p["projectId"].as_str().map(String::from).or_else(|| p["projectId"].as_i64().map(|i| i.to_string())) else { continue };
+            let preferred = is_default(&org["organizationName"]) && is_default(&p["projectName"]);
+            if best.is_none() || (preferred && !best.as_ref().is_some_and(|b| b.2)) {
+                best = Some((oid.clone(), pid, preferred));
+            }
+        }
+    }
+    let (oid, pid, _) = best.ok_or("No Z.ai organization/project found for the coding plan")?;
+    let keys_url = format!("{ZAI_API}/api/biz/v1/organization/{oid}/projects/{pid}/api_keys");
+    let keys = zai_data(json_of(client.get(&keys_url).bearer_auth(&biz), "Z.ai keys").await?, "keys")?;
+    let existing = keys.as_array().and_then(|a| a.iter().find(|k| k["name"] == ZAI_PLAN_KEY_NAME).cloned());
+    let entry = match existing {
+        Some(e) => e,
+        None => zai_data(json_of(client.post(&keys_url).bearer_auth(&biz).json(&json!({ "name": ZAI_PLAN_KEY_NAME })), "Z.ai key create").await?, "key create")?,
+    };
+    let key = entry["apiKey"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("Z.ai returned no apiKey")?.to_string();
+    let secret = zai_data(json_of(client.get(format!("{keys_url}/copy/{}", urlencoding_encode(&key))).bearer_auth(&biz), "Z.ai key copy").await?, "key copy")?;
+    let secret = secret["secretKey"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("Z.ai returned no secretKey")?;
+    Ok(format!("{key}.{secret}"))
+}
+
+// ----------------------------------------------------------------------------
 // MiniMax Code (device code + PKCE, Anthropic-compatible chat)
 // ----------------------------------------------------------------------------
 const MINIMAX_CODE_CLIENT_ID: &str = "mcode-public";
@@ -1573,6 +1683,28 @@ pub async fn start_device_flow(client: &Client, mgr: &OAuthManager, provider: &s
         let exp = d["expires_in"].as_u64().or(d["expired_in"].as_u64()).unwrap_or(900);
         let exp = if exp > 86_400 { 900 } else { exp };
         (dc, user_code, uri, interval, exp)
+    } else if provider.starts_with("codebuddy") {
+        let cb = codebuddy(provider);
+        let r = codebuddy_auth(client.post(format!("https://{}/v2/plugin/auth/state", cb.host)), &cb)
+            .query(&[("platform", cb.platform)])
+            .header("Content-Type", "application/json")
+            .header("X-No-Authorization", "true")
+            .header("X-No-User-Id", "true")
+            .body("{}");
+        let d = json_of(r, "CodeBuddy").await?;
+        let (Some(state), Some(url)) = (d["data"]["state"].as_str(), d["data"]["authUrl"].as_str()) else {
+            return Err(format!("CodeBuddy login failed: {}", d["msg"].as_str().unwrap_or("no state")));
+        };
+        (state.to_string(), String::new(), url.to_string(), 5, 600)
+    } else if provider == "glm-coding" {
+        // A random poll token proves we started this flow; kept in the verifier slot for polling.
+        let poll_token = hex::encode(rand::random::<[u8; 32]>());
+        let d = zai_data(json_of(client.post(ZCODE_INIT_URL).bearer_auth(&poll_token).json(&json!({ "provider": "zai" })), "Z.ai").await?, "login")?;
+        let (Some(flow), Some(url)) = (d["flow_id"].as_str(), d["authorize_url"].as_str()) else {
+            return Err("Z.ai login response is missing flow_id/authorize_url".into());
+        };
+        code_verifier = Some(poll_token);
+        (flow.to_string(), String::new(), url.to_string(), d["poll_interval_sec"].as_u64().unwrap_or(3), 600)
     } else if provider == "kilocode" {
         let res = client
             .post(KILO_CODES_URL)
@@ -1736,6 +1868,57 @@ pub async fn poll_device_flow(client: &Client, mgr: &OAuthManager, store: &Gatew
             "expires_at": t["expires_in"].as_i64().map(|s| now_ms() + s * 1000),
             "email": claims["email"].as_str().or(claims["name"].as_str()),
         })
+    } else if provider.starts_with("codebuddy") {
+        let cb = codebuddy(provider);
+        let r = codebuddy_auth(client.get(format!("https://{}/v2/plugin/auth/token", cb.host)), &cb)
+            .query(&[("state", device_code.as_str())])
+            .header("X-No-Authorization", "true")
+            .header("X-No-User-Id", "true")
+            .header("X-No-Enterprise-Id", "true")
+            .header("X-No-Department-Info", "true");
+        let d = json_of(r, "CodeBuddy").await?;
+        match (d["code"].as_i64(), d["data"]["accessToken"].as_str()) {
+            (Some(0), Some(at)) => {
+                let claims = extract_jwt_claims(at).unwrap_or(json!({}));
+                json!({
+                    "access_token": at, "refresh_token": d["data"]["refreshToken"],
+                    "expires_at": now_ms() + d["data"]["expiresIn"].as_i64().unwrap_or(86_400) * 1000,
+                    "email": claims["email"].as_str().or(claims["preferred_username"].as_str()).or(claims["name"].as_str()),
+                })
+            }
+            // 11217 = the user has not finished signing in yet.
+            (Some(11217), _) | (Some(0), None) => return Ok(json!({ "status": "pending" })),
+            _ => {
+                mgr.remove_session(session_id);
+                return Err(format!("CodeBuddy: {}", d["msg"].as_str().unwrap_or("login failed")));
+            }
+        }
+    } else if provider == "glm-coding" {
+        let poll_token = session.code_verifier.clone().unwrap_or_default();
+        let d = zai_data(json_of(client.get(format!("{ZCODE_POLL_URL}/{}", urlencoding_encode(&device_code))).bearer_auth(&poll_token), "Z.ai").await?, "login")?;
+        match d["status"].as_str() {
+            Some("ready") => {}
+            Some("failed") => {
+                mgr.remove_session(session_id);
+                return Err("Z.ai login was cancelled or failed".into());
+            }
+            _ => return Ok(json!({ "status": "pending" })),
+        }
+        let zai = &d["zai"];
+        let Some(zai_token) = zai["access_token"].as_str().or(zai["accessToken"].as_str()).or(d["accessToken"].as_str()).or(d["access_token"].as_str())
+        else {
+            mgr.remove_session(session_id);
+            return Err("Z.ai login returned no access token".into());
+        };
+        let key = match zai_plan_key(client, zai_token).await {
+            Ok(k) => k,
+            Err(e) => {
+                mgr.remove_session(session_id);
+                return Err(e);
+            }
+        };
+        // The plan key is long-lived and Z.ai has no refresh grant: expiry means logging in again.
+        json!({ "access_token": key, "email": d["user"]["email"].as_str().or(d["user"]["name"].as_str()) })
     } else if provider == "kilocode" {
         // Kilo answers 202 while waiting, 403 when denied, 410 when the code expired.
         let res = client.get(format!("{KILO_CODES_URL}/{device_code}")).send().await.map_err(|e| format!("Kilo Code: {e}"))?;
@@ -1921,6 +2104,7 @@ pub async fn fresh_credential(client: &Client, store: &GatewayStore, acc: &Accou
             c = mint_muse_key(client, &meta).await?;
             true
         }
+        "zed" => zed::ensure_llm_token(client, &mut c, force, now_ms()).await?,
         "kilocode" | "muse" => false,
         p if force || expiring("expires_at", &c) || (p == "nous" && c["api_key"].is_null() && force) => {
             let Some(rt) = refresh else {
@@ -1971,6 +2155,23 @@ pub async fn fresh_credential(client: &Client, store: &GatewayStore, acc: &Accou
                     let Some(at) = d["accessToken"].as_str() else { return Err("Cline: session expired; log in again".into()) };
                     let exp_in = iso_to_ms(&d["expiresAt"]).map(|ms| (ms - now_ms()) / 1000);
                     json!({ "access_token": at, "refresh_token": d["refreshToken"], "expires_in": exp_in })
+                }
+                "codebuddy-cn" | "codebuddy-intl" => {
+                    let cb = codebuddy(p);
+                    let r = codebuddy_auth(client.post(format!("https://{}/v2/plugin/auth/token/refresh", cb.host)), &cb)
+                        .header("Content-Type", "application/json")
+                        .header("X-Refresh-Token", &rt)
+                        .header("X-Auth-Refresh-Source", "plugin")
+                        .body("{}");
+                    let d = json_of(r, "CodeBuddy refresh").await?;
+                    let Some(at) = d["data"]["accessToken"].as_str().filter(|_| d["code"] == 0) else {
+                        return Err(format!("CodeBuddy: session expired ({}); log in again", d["msg"].as_str().unwrap_or("no token")));
+                    };
+                    json!({ "access_token": at, "refresh_token": d["data"]["refreshToken"], "expires_in": d["data"]["expiresIn"] })
+                }
+                "trae" => {
+                    let (at, rt, exp) = trae::exchange(client, &rt, None, now_ms()).await?;
+                    json!({ "access_token": at, "refresh_token": rt, "expires_in": (exp - now_ms()) / 1000 })
                 }
                 "minimax-code" | "minimax-code-global" => {
                     let (acct, _) = minimax_hosts(p);
@@ -2278,6 +2479,41 @@ pub fn subscription_request(
                 "claude",
             )
         }
+        "zed" => zed::chat_request(client, cred, model, body),
+        "trae" => trae::chat_request(client, cred, model, body),
+        "codebuddy-cn" | "codebuddy-intl" => {
+            let cb = codebuddy(provider);
+            // CodeBuddy's channel check rejects requests without the plugin's conversation ids.
+            let rid = Uuid::new_v4().to_string();
+            (
+                openai(&format!("https://{}/v2/chat/completions", cb.host), tok)
+                    .header("User-Agent", cb.chat_ua)
+                    .header("X-Product", "SaaS")
+                    .header("X-IDE-Type", cb.ide)
+                    .header("X-IDE-Name", cb.ide)
+                    .header("x-requested-with", "XMLHttpRequest")
+                    .header("x-codebuddy-request", "1")
+                    .header("X-Request-ID", &rid)
+                    .header("X-Conversation-ID", Uuid::new_v4().to_string())
+                    .header("X-Conversation-Request-ID", &rid)
+                    .header("X-Conversation-Message-ID", &rid),
+                "openai",
+            )
+        }
+        "glm-coding" => {
+            let mut b = crate::translate::openai_to_anthropic(body, model);
+            b["stream"] = json!(true);
+            (
+                client
+                    .post(format!("{ZAI_API}/api/anthropic/v1/messages?beta=true"))
+                    .header("x-api-key", tok)
+                    .header("anthropic-version", "2023-06-01")
+                    .header("anthropic-beta", "claude-code-20250219,interleaved-thinking-2025-05-14")
+                    .header("Accept", "text/event-stream")
+                    .json(&b),
+                "claude",
+            )
+        }
         "nous" => {
             // Nous requires attribution tags on its inference API.
             openai_body["tags"] = json!(["product=beacon", "client=beacon"]);
@@ -2337,6 +2573,7 @@ pub fn subscription_models_request(client: &Client, provider: &str, cred: &Value
             .bearer_auth(tok)
             .header("User-Agent", AG_USER_AGENT)
             .json(&json!({ "project": cred["project_id"] })),
+        "zed" => zed::models_request(client, cred),
         "nous" => client.get("https://inference-api.nousresearch.com/v1/models").bearer_auth(cred["api_key"].as_str().unwrap_or(tok)),
         // Claude, Codex, Gemini CLI and Muse have no model list for subscription tokens.
         _ => return None,
@@ -2346,6 +2583,45 @@ pub fn subscription_models_request(client: &Client, provider: &str, cred: &Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod zai_data {
+        use super::*;
+
+        #[test]
+        fn success_codes_unwrap_data() {
+            assert_eq!(zai_data(json!({"code":0,"data":{"a":1}}), "x").unwrap()["a"], 1);
+            assert_eq!(zai_data(json!({"code":"200","data":[1]}), "x").unwrap()[0], 1);
+            assert_eq!(zai_data(json!({"access_token":"t"}), "x").unwrap()["access_token"], "t");
+        }
+
+        #[test]
+        fn business_errors_are_errors() {
+            assert!(zai_data(json!({"code":1001,"msg":"nope"}), "x").unwrap_err().contains("nope"));
+            assert!(zai_data(json!({"code":0,"success":false}), "x").is_err());
+        }
+    }
+
+    mod new_subscription_providers {
+        use super::*;
+
+        #[test]
+        fn build_chat_requests() {
+            let c = Client::new();
+            let body = json!({"messages":[{"role":"user","content":"hi"}]});
+            let cred = json!({"access_token":"t"});
+            for (p, url, kind) in [
+                ("codebuddy-cn", "https://copilot.tencent.com/v2/chat/completions", "openai"),
+                ("codebuddy-intl", "https://www.codebuddy.ai/v2/chat/completions", "openai"),
+                ("glm-coding", "https://api.z.ai/api/anthropic/v1/messages?beta=true", "claude"),
+            ] {
+                let (r, k) = subscription_request(&c, p, &cred, "glm-5.2", &body).unwrap();
+                let r = r.build().unwrap();
+                assert_eq!(r.url().as_str(), url, "{p}");
+                assert_eq!(k, kind, "{p}");
+                assert!(crate::providers::find_oauth_by_id(p).is_some(), "{p}");
+            }
+        }
+    }
 
     mod extract_jwt_claims {
         use super::*;

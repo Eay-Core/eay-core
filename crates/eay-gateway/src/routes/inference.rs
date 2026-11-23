@@ -235,6 +235,38 @@ pub async fn handle_embeddings(State(engine): State<GatewayEngine>, headers: Hea
     passthrough_response(engine.passthrough_openai_post(key, "embeddings", &req_model, PassthroughPayload::Json(payload)).await)
 }
 
+/// Web search across connected search providers (Tavily, Exa, Brave, Serper, …), normalized results.
+pub async fn handle_search(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(req): Json<eay_gateway_core::search::SearchRequest>) -> Response {
+    let key = match resolve_virtual_key(&engine, &headers) {
+        Ok(k) => k,
+        Err(e) => return e.into_response(),
+    };
+    let res = match engine.admit_rate(key.as_ref()) {
+        Ok(()) => eay_gateway_core::search::web_search(&engine, req).await,
+        Err(e) => Err(e),
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body)).into_response(),
+    }
+}
+
+/// Reads one web page as markdown/text/html through a connected fetch provider (Jina Reader, Firecrawl, …).
+pub async fn handle_fetch(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(req): Json<eay_gateway_core::search::FetchRequest>) -> Response {
+    let key = match resolve_virtual_key(&engine, &headers) {
+        Ok(k) => k,
+        Err(e) => return e.into_response(),
+    };
+    let res = match engine.admit_rate(key.as_ref()) {
+        Ok(()) => eay_gateway_core::search::web_fetch(&engine, req).await,
+        Err(e) => Err(e),
+    };
+    match res {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body)).into_response(),
+    }
+}
+
 /// Anthropic-native `/v1/messages` endpoint (used by Claude Code CLI and Anthropic SDKs).
 pub async fn handle_anthropic_messages(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
     let key = match resolve_virtual_key(&engine, &headers) {

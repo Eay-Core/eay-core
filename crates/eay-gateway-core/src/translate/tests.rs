@@ -873,3 +873,46 @@ mod thinking {
         assert_eq!(b["messages"][0]["reasoning_content"], "r", "client fields like DeepSeek's are kept");
     }
 }
+
+mod sse_zed {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unwraps_event_envelopes_into_the_inner_format() {
+        let mut t = SseToOpenAi::new("zed-claude", "zed/x".into());
+        assert!(t.is_ndjson());
+        let out = feed_all(&mut t, &[json!({"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}})]);
+        assert!(out.contains("\"content\":\"Hi\""), "{out}");
+    }
+
+    #[test]
+    fn stream_ended_status_finishes_and_failed_status_errors() {
+        let mut t = SseToOpenAi::new("zed-codex", "zed/x".into());
+        assert!(feed_all(&mut t, &[json!({"status":"stream_ended"})]).contains("[DONE]"));
+        let mut t = SseToOpenAi::new("zed-gemini", "zed/x".into());
+        assert!(t.feed(&json!({"status":{"failed":{"message":"trial blocked"}}})).unwrap_err().contains("trial blocked"));
+    }
+}
+
+mod sse_trae {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn plan_items_stream_new_text_and_done_finishes() {
+        let mut t = SseToOpenAi::new("trae", "trae/x".into());
+        let out = feed_all(
+            &mut t,
+            &[
+                json!({"_event":"plan_item","id":"p","thought":"Hi"}),
+                json!({"_event":"plan_item","id":"p","thought":"Hi there"}),
+                json!({"_event":"token_usage","prompt_tokens":3,"completion_tokens":2}),
+                json!({"_event":"done"}),
+            ],
+        );
+        assert!(out.contains("\"content\":\"Hi\"") && out.contains("\"content\":\" there\"") && out.contains("[DONE]"), "{out}");
+        assert_eq!(t.usage, (3, 2));
+        assert!(t.feed(&json!({"_event":"error","code":"4001","message":"quota"})).unwrap_err().contains("quota"));
+    }
+}

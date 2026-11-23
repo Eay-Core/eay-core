@@ -2,6 +2,18 @@
 
 All notable changes to **eay-gateway** are listed below.
 
+## Unreleased
+
+- **20 new API-key providers:** Alibaba (Coding, Model Studio, Token Plan), API.airforce, B.AI, Baidu Qianfan, Bazaarlink, BluesMinds, DeepRelay, Kilo Gateway, LLM7, Morph, OpenDesign Go, QwenCloud, SenseNova, Synthetic, Tencent Hunyuan, and TokenRouter. See [Providers](providers.md).
+- **Web search and fetch:** new `POST /v1/search` and `POST /v1/fetch` over 14 search providers (Tavily, Exa, Brave, Serper, Jina Reader, Firecrawl, …).
+- **TTS, STT and image providers:** ElevenLabs, Cartesia, PlayHT, Fish Audio, Inworld, Deepgram, AssemblyAI, Coqui, Tortoise, Black Forest Labs, Stability AI, fal.ai, Runway, SD WebUI, NanoBanana and Recraft, all through the usual OpenAI endpoints.
+- **Trae SOLO:** sign in with Trae for text chat with its hosted models.
+- **[Provider roadmap](roadmap.md):** what's not supported yet, and why.
+- **Zed:** sign in with Zed and use its hosted Claude, GPT, Gemini and Grok models.
+- **New subscription logins:** CodeBuddy (China and international) and the Z.ai GLM Coding Plan.
+- **AWS Bedrock** (OpenAI-compatible endpoint, Bedrock API key).
+- **Embedding and audio providers:** Voyage AI, Jina AI, and self-hosted embedding / speech-to-text / text-to-speech servers.
+
 ## v0.8.0 — 2026-11-22
 
 - **Full Project Workspaces:** save files (`PUT /gateway/projects/:id/files`), stream raw binary/images (`/files/raw`), create/rename/delete files & folders (`/mkdir`, `PATCH`/`DELETE /files`), search across files (`/search`), and fast BFS `@file` indexing (`/files/index`).

@@ -82,6 +82,7 @@ impl GatewayEngine {
             }
             let extra_key = accounts.iter().any(|a| a.provider == id && a.enabled);
             match (find_provider_by_id(id), records.get(id)) {
+                (Some(p), _) if !p.serves_chat() => false,
                 (Some(p), Some(r)) => r.has_key || !p.needs_key || extra_key,
                 (Some(_), None) => extra_key,
                 _ => false,

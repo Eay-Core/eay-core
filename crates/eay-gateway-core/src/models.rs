@@ -15,6 +15,10 @@ pub async fn verify_upstream_provider(
     let trimmed_key = api_key.trim();
     let trimmed_base = base_url.trim_end_matches('/');
 
+    // Search and native media APIs have no OpenAI-style key check; a bad key shows up on the first /v1/search.
+    if find_provider_by_id(provider_id).map(|p| p.family == crate::providers::SEARCH).unwrap_or(false) || crate::media::is_native(provider_id) {
+        return Ok((0, Vec::new()));
+    }
     let res = if provider_id == "commandcode" {
         client
             .get(format!("{trimmed_base}/alpha/whoami?limits=1"))
@@ -164,6 +168,9 @@ pub async fn sync_provider_models(engine: &GatewayEngine, id: &str) -> Result<Ve
     }
 
     let req = if let Some(p) = find_provider_by_id(id) {
+        if p.family == crate::providers::SEARCH || crate::media::is_native(id) {
+            return Ok(Vec::new());
+        }
         let rec = engine.store.get_provider_record(id);
         let base = rec.and_then(|r| r.base_url).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| p.base_url.to_string());
         if base.is_empty() {

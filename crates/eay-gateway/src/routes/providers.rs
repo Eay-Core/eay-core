@@ -88,6 +88,7 @@ pub async fn handle_connect_provider(
     if base_url.trim().is_empty() {
         return Err(GatewayError::BadRequest(match id.as_str() {
             "azure-openai" => "Azure needs a base URL like https://<resource>.openai.azure.com/openai/v1".to_string(),
+            "bedrock" => "Bedrock needs a base URL like https://bedrock-runtime.<region>.amazonaws.com/openai/v1".to_string(),
             "cloudflare-ai" => {
                 "Cloudflare needs a base URL like https://api.cloudflare.com/client/v4/accounts/<account-id>/ai/v1".to_string()
             }

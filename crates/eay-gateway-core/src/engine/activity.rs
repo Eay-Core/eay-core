@@ -6,12 +6,25 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PlanStep {
+    pub title: String,
+    /// One of: pending, in_progress, done, skipped, failed
+    pub status: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct ActivityMeta {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// Full project-relative path (e.g. `src/components/App.tsx`) for opening files/diffs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Source path when a file is moved/renamed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lines: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -20,6 +33,15 @@ pub struct ActivityMeta {
     pub removed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    /// Compact diff preview for file edits/writes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    /// Short preview of tool output for expandable inspection in UI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+    /// Ordered live checklist steps emitted by `update_steps`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<PlanStep>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
 }
@@ -525,9 +547,62 @@ fn line_count(s: &str) -> usize {
 
 /// Extracts structured IDE-style metadata (`action`, `file`, `lines`, `+added -removed`, `command`)
 /// from a tool call name and its JSON arguments.
+fn build_compact_diff(old: &str, new: &str, max_chars: usize) -> Option<String> {
+    if old.is_empty() && new.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    for line in old.lines().take(24) {
+        if out.len() + line.len() + 3 > max_chars {
+            out.push_str("…\n");
+            break;
+        }
+        out.push_str("- ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    for line in new.lines().take(24) {
+        if out.len() + line.len() + 3 > max_chars {
+            out.push_str("…\n");
+            break;
+        }
+        out.push_str("+ ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    let trimmed = out.trim_end().to_string();
+    if trimmed.is_empty() { None } else { Some(trimmed) }
+}
+
 pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta, String) {
     let short_name = crate::mcp::parse_tool_name(tool_name).map(|(_, t)| t).unwrap_or(tool_name);
     let lower = short_name.to_ascii_lowercase();
+
+    if lower == "update_steps" {
+        let steps: Vec<PlanStep> = args["steps"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let title = item["title"].as_str()?.trim();
+                        if title.is_empty() {
+                            return None;
+                        }
+                        let status = item["status"].as_str().unwrap_or("pending").to_string();
+                        Some(PlanStep { title: title.to_string(), status })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let done_count = steps.iter().filter(|s| s.status == "done").count();
+        let msg = format!("Plan updated ({done_count}/{} steps)", steps.len());
+        let meta = ActivityMeta {
+            action: Some("Plan".to_string()),
+            steps: Some(steps),
+            ..Default::default()
+        };
+        return (meta, msg);
+    }
 
     let action = if lower.contains("read") || lower.contains("view") || lower.contains("get_file") || lower.contains("cat") {
         "Analyzed"
@@ -535,6 +610,8 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
         "Created"
     } else if lower.contains("edit") || lower.contains("replace") || lower.contains("patch") || lower.contains("modify") {
         "Edited"
+    } else if lower.contains("move") || lower.contains("rename") {
+        "Renamed"
     } else if lower.contains("delete") || lower.contains("remove") {
         "Deleted"
     } else if lower.contains("search") || lower.contains("grep") || lower.contains("find") || lower.contains("list") {
@@ -545,10 +622,27 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
         "Called"
     };
 
-    let file = ["path", "file_path", "file", "Path", "target_file", "filename"]
-        .iter()
-        .find_map(|k| args.get(*k).and_then(|v| v.as_str()))
-        .filter(|s| !s.is_empty())
+    let raw_path = if action == "Renamed" {
+        args.get("to")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    } else {
+        ["path", "file_path", "file", "Path", "target_file", "filename"]
+            .iter()
+            .find_map(|k| args.get(*k).and_then(|v| v.as_str()))
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+
+    let from_path = if action == "Renamed" {
+        args.get("from").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from)
+    } else {
+        None
+    };
+
+    let file = raw_path
+        .as_deref()
         .map(|p| p.rsplit('/').next().unwrap_or(p).to_string());
 
     let start = args["start_line"].as_u64().or_else(|| args["StartLine"].as_u64()).or_else(|| args["offset"].as_u64());
@@ -559,29 +653,35 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
         _ => None,
     };
 
-    let (added, removed) = if action == "Created" {
+    let (added, removed, diff) = if action == "Created" {
         let c = args["content"].as_str().or_else(|| args["Content"].as_str()).unwrap_or("");
-        (Some(line_count(c)), Some(0))
+        (Some(line_count(c)), Some(0), build_compact_diff("", c, 1400))
     } else if action == "Edited" {
         if let Some(edits) = args["edits"].as_array() {
             let mut a = 0;
             let mut r = 0;
+            let mut first_diff = None;
             for e in edits {
-                r += line_count(e["oldText"].as_str().or_else(|| e["old_string"].as_str()).unwrap_or(""));
-                a += line_count(e["newText"].as_str().or_else(|| e["new_string"].as_str()).unwrap_or(""));
+                let old_t = e["oldText"].as_str().or_else(|| e["old_string"].as_str()).unwrap_or("");
+                let new_t = e["newText"].as_str().or_else(|| e["new_string"].as_str()).unwrap_or("");
+                r += line_count(old_t);
+                a += line_count(new_t);
+                if first_diff.is_none() {
+                    first_diff = build_compact_diff(old_t, new_t, 1400);
+                }
             }
-            (Some(a), Some(r))
+            (Some(a), Some(r), first_diff)
         } else {
             let old = args["old_string"].as_str().or_else(|| args["Target"].as_str()).or_else(|| args["oldText"].as_str()).unwrap_or("");
             let new =
                 args["new_string"].as_str().or_else(|| args["Replacement"].as_str()).or_else(|| args["newText"].as_str()).unwrap_or("");
-            (Some(line_count(new)), Some(line_count(old)))
+            (Some(line_count(new)), Some(line_count(old)), build_compact_diff(old, new, 1400))
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
 
-    let command = ["command", "CommandLine", "cmd", "query"]
+    let command = ["command", "CommandLine", "cmd", "query", "pattern"]
         .iter()
         .find_map(|k| args.get(*k).and_then(|v| v.as_str()))
         .filter(|s| !s.is_empty())
@@ -604,6 +704,19 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
         msg.push_str(&format!(" +{a} -{r}"));
     }
 
-    let meta = ActivityMeta { action: Some(action.to_string()), file, lines, added, removed, command, duration_ms: None };
+    let meta = ActivityMeta {
+        action: Some(action.to_string()),
+        file,
+        path: raw_path,
+        from_path,
+        lines,
+        added,
+        removed,
+        command,
+        diff,
+        output_preview: None,
+        steps: None,
+        duration_ms: None,
+    };
     (meta, msg)
 }

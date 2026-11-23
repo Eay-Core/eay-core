@@ -49,6 +49,7 @@ export default defineConfig({
         items: [
           { text: 'Routing & Auto Modes', link: '/routing' },
           { text: 'Supported Providers', link: '/providers' },
+          { text: 'Provider Roadmap', link: '/roadmap' },
         ],
       },
       {

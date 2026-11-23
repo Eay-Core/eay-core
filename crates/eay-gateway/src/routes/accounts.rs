@@ -173,6 +173,14 @@ pub async fn handle_oauth_start(
                 eay_gateway_core::oauth::start_cline_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id).await;
             (StatusCode::OK, Json(val))
         }
+        "trae" => match eay_gateway_core::oauth::trae::start_trae_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id).await {
+            Ok(val) => (StatusCode::OK, Json(val)),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e, "message": e }))),
+        },
+        "zed" => match eay_gateway_core::oauth::zed::start_zed_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id).await {
+            Ok(val) => (StatusCode::OK, Json(val)),
+            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e, "message": e }))),
+        },
         "gemini-cli" => {
             match eay_gateway_core::oauth::start_gemini_cli_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id)
                 .await

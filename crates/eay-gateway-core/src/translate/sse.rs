@@ -17,11 +17,26 @@ pub struct SseToOpenAi {
     pub cached: i64,
     cc_tools: HashMap<String, usize>,
     cc_finish: Option<String>,
+    /// Zed wraps each upstream event as `{"event": …}` / `{"status": …}` NDJSON lines.
+    zed: bool,
+    /// The current SSE `event:` name, for upstreams that name events outside the JSON.
+    pub sse_event: Option<String>,
+    trae: crate::oauth::trae::PlanText,
 }
 
 impl SseToOpenAi {
     pub fn new(kind: &'static str, public_model: String) -> Self {
+        let (kind, zed) = match kind.strip_prefix("zed-") {
+            Some("claude") => ("claude", true),
+            Some("gemini") => ("gemini", true),
+            Some("codex") => ("codex", true),
+            Some(_) => ("openai", true),
+            None => (kind, false),
+        };
         Self {
+            zed,
+            sse_event: None,
+            trae: Default::default(),
             base: CodexStreamTranslator::new(public_model),
             kind,
             claude_tools: HashMap::new(),
@@ -36,6 +51,11 @@ impl SseToOpenAi {
 
     pub fn is_kiro(&self) -> bool {
         self.kind == "kiro"
+    }
+
+    /// Lines arrive as bare JSON (NDJSON), not `data:` frames.
+    pub fn is_ndjson(&self) -> bool {
+        self.zed
     }
 
     pub fn kind_passthrough(&self) -> bool {
@@ -63,7 +83,41 @@ impl SseToOpenAi {
 
     /// Err carries an upstream error event.
     pub fn feed(&mut self, ev: &Value) -> Result<Vec<String>, String> {
+        let inner;
+        let ev = if self.zed {
+            if let Some(st) = ev.get("status") {
+                let failed = st.get("failed").or((st["type"] == "failed").then_some(st));
+                if let Some(f) = failed {
+                    let msg = f["message"].as_str().or(f["error"].as_str()).or(f["code"].as_str()).unwrap_or("request failed");
+                    return Err(format!("Zed: {msg}"));
+                }
+                if st == "stream_ended" || st.get("stream_ended").is_some() {
+                    return Ok(self.end());
+                }
+                return Ok(Vec::new());
+            }
+            inner = ev.get("event").cloned().unwrap_or_else(|| ev.clone());
+            &inner
+        } else {
+            ev
+        };
         let mut out = Vec::new();
+        if self.kind == "trae" {
+            match ev["_event"].as_str().unwrap_or("") {
+                "plan_item" => {
+                    if let Some(t) = self.trae.push(ev) {
+                        out.push(self.base.chunk_data(json!({ "content": t }), None));
+                    }
+                }
+                "token_usage" => self.usage = (ev["prompt_tokens"].as_i64().unwrap_or(0), ev["completion_tokens"].as_i64().unwrap_or(0)),
+                "done" => out.extend(self.finish("stop")),
+                "error" => {
+                    return Err(format!("Trae {}: {}", ev["code"].as_str().map(String::from).unwrap_or_else(|| ev["code"].to_string()), ev["message"].as_str().unwrap_or("")));
+                }
+                _ => {}
+            }
+            return Ok(out);
+        }
         if self.kind == "openai" {
             // Pass-through; just note usage (sent when stream_options.include_usage is set).
             if let Some(u) = ev.get("usage").filter(|u| u.is_object()) {
@@ -280,7 +334,7 @@ pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
         if let Some(t) = ch["delta"]["content"].as_str() {
             content.push_str(t);
         }
-        if let Some(t) = ch["delta"]["reasoning_content"].as_str() {
+        if let Some(t) = ch["delta"]["reasoning_content"].as_str().or_else(|| ch["delta"]["reasoning"].as_str()) {
             reasoning.push_str(t);
         }
         if let Some(t) = ch["delta"]["thinking_signature"].as_str() {
