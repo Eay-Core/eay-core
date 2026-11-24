@@ -571,7 +571,11 @@ fn build_compact_diff(old: &str, new: &str, max_chars: usize) -> Option<String> 
         out.push('\n');
     }
     let trimmed = out.trim_end().to_string();
-    if trimmed.is_empty() { None } else { Some(trimmed) }
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
 }
 
 pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta, String) {
@@ -596,11 +600,7 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
             .unwrap_or_default();
         let done_count = steps.iter().filter(|s| s.status == "done").count();
         let msg = format!("Plan updated ({done_count}/{} steps)", steps.len());
-        let meta = ActivityMeta {
-            action: Some("Plan".to_string()),
-            steps: Some(steps),
-            ..Default::default()
-        };
+        let meta = ActivityMeta { action: Some("Plan".to_string()), steps: Some(steps), ..Default::default() };
         return (meta, msg);
     }
 
@@ -627,10 +627,7 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
     };
 
     let raw_path = if action == "Renamed" {
-        args.get("to")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .map(String::from)
+        args.get("to").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from)
     } else {
         ["path", "file_path", "file", "Path", "target_file", "filename"]
             .iter()
@@ -639,15 +636,10 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
             .map(String::from)
     };
 
-    let from_path = if action == "Renamed" {
-        args.get("from").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from)
-    } else {
-        None
-    };
+    let from_path =
+        if action == "Renamed" { args.get("from").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(String::from) } else { None };
 
-    let file = raw_path
-        .as_deref()
-        .map(|p| p.rsplit('/').next().unwrap_or(p).to_string());
+    let file = raw_path.as_deref().map(|p| p.rsplit('/').next().unwrap_or(p).to_string());
 
     let start = args["start_line"].as_u64().or_else(|| args["StartLine"].as_u64()).or_else(|| args["offset"].as_u64());
     let end = args["end_line"].as_u64().or_else(|| args["EndLine"].as_u64());

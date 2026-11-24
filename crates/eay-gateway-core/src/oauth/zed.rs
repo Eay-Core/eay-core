@@ -21,7 +21,12 @@ const LLM_TOKEN_TTL_MS: i64 = 50 * 60 * 1000;
 /// shortcut: pinned client version; bump it if Zed starts rejecting old clients.
 const ZED_VERSION: &str = "0.200.0";
 
-pub async fn start_zed_flow(client: &Client, mgr: &OAuthManager, store: &GatewayStore, account_id: Option<String>) -> Result<Value, String> {
+pub async fn start_zed_flow(
+    client: &Client,
+    mgr: &OAuthManager,
+    store: &GatewayStore,
+    account_id: Option<String>,
+) -> Result<Value, String> {
     // 2048-bit keygen takes a moment; keep it off the async workers.
     let key = tokio::task::spawn_blocking(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048))
         .await
@@ -54,16 +59,17 @@ pub async fn start_zed_flow(client: &Client, mgr: &OAuthManager, store: &Gateway
 fn decrypt_token(pem: &str, encrypted: &str) -> Result<String, String> {
     let key = RsaPrivateKey::from_pkcs1_pem(pem).map_err(|e| format!("Zed: {e}"))?;
     let bytes = URL_SAFE_NO_PAD.decode(encrypted.trim_end_matches('=')).map_err(|e| format!("Zed token is not base64: {e}"))?;
-    let plain = key.decrypt(Oaep::new::<sha2::Sha256>(), &bytes).or_else(|_| key.decrypt(Pkcs1v15Encrypt, &bytes)).map_err(|e| format!("Zed: cannot decrypt token: {e}"))?;
+    let plain = key
+        .decrypt(Oaep::new::<sha2::Sha256>(), &bytes)
+        .or_else(|_| key.decrypt(Pkcs1v15Encrypt, &bytes))
+        .map_err(|e| format!("Zed: cannot decrypt token: {e}"))?;
     // v1.5 has no integrity check: a wrong key yields garbage, which is not valid UTF-8.
     String::from_utf8(plain).map_err(|_| "Zed: decrypted token is not valid text; start the login again".into())
 }
 
 fn user_auth(r: reqwest::RequestBuilder, cred: &Value) -> reqwest::RequestBuilder {
-    let r = r.header(
-        "Authorization",
-        format!("{} {}", cred["user_id"].as_str().unwrap_or(""), cred["access_token"].as_str().unwrap_or("")),
-    );
+    let r =
+        r.header("Authorization", format!("{} {}", cred["user_id"].as_str().unwrap_or(""), cred["access_token"].as_str().unwrap_or("")));
     match cred["system_id"].as_str() {
         Some(s) => r.header("x-zed-system-id", s),
         None => r,
@@ -71,7 +77,11 @@ fn user_auth(r: reqwest::RequestBuilder, cred: &Value) -> reqwest::RequestBuilde
 }
 
 fn id_of(v: &Value) -> Option<String> {
-    v.as_str().map(String::from).or_else(|| v[0].as_str().map(String::from)).or_else(|| v["id"].as_str().map(String::from)).or_else(|| v.as_i64().map(|i| i.to_string()))
+    v.as_str()
+        .map(String::from)
+        .or_else(|| v[0].as_str().map(String::from))
+        .or_else(|| v["id"].as_str().map(String::from))
+        .or_else(|| v.as_i64().map(|i| i.to_string()))
 }
 
 /// The callback query is `user_id=…&access_token=<encrypted>`.
@@ -84,16 +94,18 @@ pub async fn complete_zed_flow(
     target_account_id: Option<&str>,
 ) -> Result<(), String> {
     let session = mgr.get_session(session_id).ok_or("Zed login expired; start again")?;
-    let field = |name: &str| query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| urlencoding_decode(v)));
+    let field =
+        |name: &str| query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| urlencoding_decode(v)));
     let (Some(user_id), Some(encrypted)) = (field("user_id"), field("access_token")) else {
         return Err("Zed callback is missing user_id or access_token".into());
     };
     let token = decrypt_token(session.code_verifier.as_deref().unwrap_or(""), &encrypted)?;
     let mut cred = json!({ "access_token": token, "user_id": user_id, "system_id": session.device_id });
-    let me: Value = match user_auth(client.get(format!("{ZED_CLOUD}/client/users/me")), &cred).header("Accept", "application/json").send().await {
-        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(json!({})),
-        _ => json!({}),
-    };
+    let me: Value =
+        match user_auth(client.get(format!("{ZED_CLOUD}/client/users/me")), &cred).header("Accept", "application/json").send().await {
+            Ok(r) if r.status().is_success() => r.json().await.unwrap_or(json!({})),
+            _ => json!({}),
+        };
     let user = if me["user"].is_object() { &me["user"] } else { &me };
     let orgs = me["organizations"].as_array().or(user["organizations"].as_array());
     let org = id_of(&user["default_organization_id"])
@@ -102,7 +114,9 @@ pub async fn complete_zed_flow(
     cred["org_id"] = json!(org);
     let email = user["email"].as_str().or(user["github_login"].as_str()).or(user["name"].as_str()).map(String::from);
     cred["email"] = json!(email);
-    store.update_or_save_account("zed", &cred, None, email.as_deref(), target_account_id).map_err(|e| format!("Failed to save account: {e}"))?;
+    store
+        .update_or_save_account("zed", &cred, None, email.as_deref(), target_account_id)
+        .map_err(|e| format!("Failed to save account: {e}"))?;
     mgr.remove_session(session_id);
     Ok(())
 }
@@ -177,7 +191,8 @@ pub fn chat_request(client: &Client, cred: &Value, model: &str, body: &Value) ->
             (b, "zed-openai")
         }
     };
-    let payload = json!({ "thread_id": Uuid::new_v4().to_string(), "provider": provider, "model": model, "provider_request": provider_request });
+    let payload =
+        json!({ "thread_id": Uuid::new_v4().to_string(), "provider": provider, "model": model, "provider_request": provider_request });
     let r = client
         .post(format!("{ZED_CLOUD}/completions"))
         .bearer_auth(cred["llm_token"].as_str().unwrap_or(""))
@@ -191,7 +206,10 @@ pub fn chat_request(client: &Client, cred: &Value, model: &str, body: &Value) ->
 }
 
 pub fn models_request(client: &Client, cred: &Value) -> reqwest::RequestBuilder {
-    client.get(format!("{ZED_CLOUD}/models")).bearer_auth(cred["llm_token"].as_str().unwrap_or("")).header("x-zed-client-supports-x-ai", "true")
+    client
+        .get(format!("{ZED_CLOUD}/models"))
+        .bearer_auth(cred["llm_token"].as_str().unwrap_or(""))
+        .header("x-zed-client-supports-x-ai", "true")
 }
 
 #[cfg(test)]

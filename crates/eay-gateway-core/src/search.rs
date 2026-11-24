@@ -8,7 +8,18 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 const SEARCH_PROVIDERS: &[&str] = &[
-    "tavily", "exa", "brave-search", "serper", "searchapi", "google-pse", "linkup", "youcom", "searxng", "tinyfish", "ollama-search", "xquik",
+    "tavily",
+    "exa",
+    "brave-search",
+    "serper",
+    "searchapi",
+    "google-pse",
+    "linkup",
+    "youcom",
+    "searxng",
+    "tinyfish",
+    "ollama-search",
+    "xquik",
 ];
 const FETCH_PROVIDERS: &[&str] = &["jina-reader", "firecrawl", "tavily", "exa", "tinyfish"];
 
@@ -38,7 +49,9 @@ fn err(status: u16, message: String) -> ChatError {
 fn candidates(engine: &GatewayEngine, ops: &[&str], wanted: Option<&str>) -> Result<Vec<(&'static Provider, String, String)>, ChatError> {
     let wanted = match wanted.map(str::trim).filter(|w| !w.is_empty()) {
         Some(w) => {
-            let p = find_provider_by_alias(w).filter(|p| ops.contains(&p.id)).ok_or_else(|| err(400, format!("'{w}' does not support this")))?;
+            let p = find_provider_by_alias(w)
+                .filter(|p| ops.contains(&p.id))
+                .ok_or_else(|| err(400, format!("'{w}' does not support this")))?;
             Some(p.id)
         }
         None => None,
@@ -59,10 +72,7 @@ fn candidates(engine: &GatewayEngine, ops: &[&str], wanted: Option<&str>) -> Res
             if p.needs_key && key.is_empty() {
                 return None;
             }
-            let base = rec
-                .and_then(|r| r.base_url)
-                .filter(|b| !b.trim().is_empty())
-                .unwrap_or_else(|| p.base_url.to_string());
+            let base = rec.and_then(|r| r.base_url).filter(|b| !b.trim().is_empty()).unwrap_or_else(|| p.base_url.to_string());
             Some((p, key, base.trim_end_matches('/').to_string()))
         })
         .collect();
@@ -89,8 +99,12 @@ pub fn search_request(c: &reqwest::Client, id: &str, key: &str, base: &str, q: &
             .get(format!("{base}/{}", if news { "news/search" } else { "web/search" }))
             .header("X-Subscription-Token", key)
             .query(&[("q", q), ("count", &n_s)]),
-        "serper" => c.post(format!("{base}/{}", if news { "news" } else { "search" })).header("X-API-Key", key).json(&json!({ "q": q, "num": n })),
-        "searchapi" => c.get(format!("{base}/search")).query(&[("engine", if news { "google_news" } else { "google" }), ("q", q), ("api_key", key)]),
+        "serper" => {
+            c.post(format!("{base}/{}", if news { "news" } else { "search" })).header("X-API-Key", key).json(&json!({ "q": q, "num": n }))
+        }
+        "searchapi" => {
+            c.get(format!("{base}/search")).query(&[("engine", if news { "google_news" } else { "google" }), ("q", q), ("api_key", key)])
+        }
         // The `cx` engine id rides on the saved base URL (`…/customsearch/v1?cx=…`).
         "google-pse" => c.get(base).query(&[("key", key), ("q", q), ("num", &n.min(10).to_string())]),
         "linkup" => c.post(format!("{base}/search")).bearer_auth(key).json(&json!({
@@ -140,10 +154,17 @@ pub fn normalize_search(id: &str, data: &Value, news: bool, n: usize) -> Vec<Val
             let (title, url) = if id == "xquik" {
                 let user = it["author"]["username"].as_str().unwrap_or("");
                 let tid = it["id"].as_str().map(String::from).unwrap_or_else(|| it["id"].to_string());
-                let url = if user.is_empty() { format!("https://x.com/i/web/status/{tid}") } else { format!("https://x.com/{user}/status/{tid}") };
+                let url = if user.is_empty() {
+                    format!("https://x.com/i/web/status/{tid}")
+                } else {
+                    format!("https://x.com/{user}/status/{tid}")
+                };
                 (if user.is_empty() { "X post".to_string() } else { format!("@{user} on X") }, url)
             } else {
-                (s(&it["title"]).or_else(|| s(&it["name"])).unwrap_or_default(), s(&it["url"]).or_else(|| s(&it["link"])).unwrap_or_default())
+                (
+                    s(&it["title"]).or_else(|| s(&it["name"])).unwrap_or_default(),
+                    s(&it["url"]).or_else(|| s(&it["link"])).unwrap_or_default(),
+                )
             };
             let snippet = s(&it["snippet"])
                 .or_else(|| s(&it["content"]))
@@ -152,9 +173,8 @@ pub fn normalize_search(id: &str, data: &Value, news: bool, n: usize) -> Vec<Val
                 .or_else(|| s(&it["snippets"][0]))
                 .or_else(|| s(&it["text"]).map(|t| t.chars().take(300).collect()))
                 .unwrap_or_default();
-            let published = ["published_date", "publishedDate", "date", "page_age", "createdAt", "published_at"]
-                .iter()
-                .find_map(|k| s(&it[*k]));
+            let published =
+                ["published_date", "publishedDate", "date", "page_age", "createdAt", "published_at"].iter().find_map(|k| s(&it[*k]));
             json!({ "title": title, "url": url, "snippet": snippet, "published_at": published, "score": it["score"].as_f64() })
         })
         .collect()
@@ -164,10 +184,16 @@ pub fn fetch_request(c: &reqwest::Client, id: &str, key: &str, base: &str, url: 
     match id {
         "jina-reader" => {
             let r = c.post(format!("{base}/")).header("x-respond-with", fmt).json(&json!({ "url": url }));
-            if key.is_empty() { r } else { r.bearer_auth(key) }
+            if key.is_empty() {
+                r
+            } else {
+                r.bearer_auth(key)
+            }
         }
         "firecrawl" => c.post(format!("{base}/scrape")).bearer_auth(key).json(&json!({ "url": url, "formats": [fmt] })),
-        "tavily" => c.post(format!("{base}/extract")).bearer_auth(key).json(&json!({ "urls": [url], "extract_depth": "basic", "format": fmt })),
+        "tavily" => {
+            c.post(format!("{base}/extract")).bearer_auth(key).json(&json!({ "urls": [url], "extract_depth": "basic", "format": fmt }))
+        }
         "exa" => c.post(format!("{base}/contents")).header("x-api-key", key).json(&json!({ "ids": [url], "text": true })),
         // Fetch lives on its own host, separate from TinyFish search.
         "tinyfish" => c.post("https://api.fetch.tinyfish.ai").header("X-API-Key", key).json(&json!({ "urls": [url], "format": fmt })),
@@ -209,7 +235,9 @@ async fn first_ok<T>(
                 Some(out) => return Ok((p, out)),
                 None => last = format!("{}: unreadable response", p.id),
             },
-            Ok(r) => last = format!("{}: HTTP {} {}", p.id, r.status(), r.text().await.unwrap_or_default().chars().take(200).collect::<String>()),
+            Ok(r) => {
+                last = format!("{}: HTTP {} {}", p.id, r.status(), r.text().await.unwrap_or_default().chars().take(200).collect::<String>())
+            }
             Err(e) => last = format!("{}: {e}", p.id),
         }
     }
@@ -277,6 +305,7 @@ fn extract_xml_tag<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
 /// 2. Google News RSS (`news.google.com/rss/search`) — secondary live news & current events index.
 /// 3. Wikipedia API (`en.wikipedia.org/w/api.php`) — reliable general/technical knowledge fallback.
 /// 4. DuckDuckGo HTML — final fallback in regions where DuckDuckGo is reachable.
+///
 /// (Never uses `www.bing.com/search?format=rss`, which serves anti-bot decoy results.)
 async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -> Result<(&'static str, Vec<Value>), ChatError> {
     let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -372,13 +401,7 @@ async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -
     if let Ok(resp) = client
         .get("https://en.wikipedia.org/w/api.php")
         .header("User-Agent", "eay-gateway/0.8 (https://github.com/nannndev/eay-gateway)")
-        .query(&[
-            ("action", "query"),
-            ("list", "search"),
-            ("srsearch", q),
-            ("srlimit", &n.to_string()),
-            ("format", "json"),
-        ])
+        .query(&[("action", "query"), ("list", "search"), ("srsearch", q), ("srlimit", &n.to_string()), ("format", "json")])
         .timeout(Duration::from_secs(15))
         .send()
         .await
@@ -613,7 +636,8 @@ pub async fn web_fetch(engine: &GatewayEngine, req: FetchRequest) -> Result<Valu
     let fmt = req.format.as_deref().filter(|f| matches!(*f, "text" | "html")).unwrap_or("markdown");
     let cands = candidates(engine, FETCH_PROVIDERS, req.provider.as_deref())?;
     let (p, (title, content)) =
-        first_ok(engine, cands, |c, p, key, base| fetch_request(c, p.id, key, base, url, fmt), |p, body| normalize_fetch(p.id, body)).await?;
+        first_ok(engine, cands, |c, p, key, base| fetch_request(c, p.id, key, base, url, fmt), |p, body| normalize_fetch(p.id, body))
+            .await?;
     Ok(json!({ "provider": p.id, "url": url, "title": title, "format": fmt, "content": content }))
 }
 

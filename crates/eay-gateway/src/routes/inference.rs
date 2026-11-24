@@ -239,7 +239,11 @@ pub async fn handle_embeddings(State(engine): State<GatewayEngine>, headers: Hea
 }
 
 /// Web search across connected search providers (Tavily, Exa, Brave, Serper, …), normalized results.
-pub async fn handle_search(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(req): Json<eay_gateway_core::search::SearchRequest>) -> Response {
+pub async fn handle_search(
+    State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
+    Json(req): Json<eay_gateway_core::search::SearchRequest>,
+) -> Response {
     let key = match resolve_virtual_key(&engine, &headers) {
         Ok(k) => k,
         Err(e) => return e.into_response(),
@@ -255,7 +259,11 @@ pub async fn handle_search(State(engine): State<GatewayEngine>, headers: HeaderM
 }
 
 /// Reads one web page as markdown/text/html through a connected fetch provider (Jina Reader, Firecrawl, …).
-pub async fn handle_fetch(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(req): Json<eay_gateway_core::search::FetchRequest>) -> Response {
+pub async fn handle_fetch(
+    State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
+    Json(req): Json<eay_gateway_core::search::FetchRequest>,
+) -> Response {
     let key = match resolve_virtual_key(&engine, &headers) {
         Ok(k) => k,
         Err(e) => return e.into_response(),

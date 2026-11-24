@@ -1335,13 +1335,7 @@ impl GatewayEngine {
                         let _ = crate::workspace::ensure_project_footprint(root_path, &project.name);
                         let title = self.store.session_title(sid);
                         let team = self.store.session_team(sid);
-                        let _ = crate::workspace::flush_session_to_disk(
-                            root_path,
-                            sid,
-                            title.as_deref(),
-                            team.as_deref(),
-                            &hist,
-                        );
+                        let _ = crate::workspace::flush_session_to_disk(root_path, sid, title.as_deref(), team.as_deref(), &hist);
                     }
                 }
             }
@@ -1741,11 +1735,7 @@ fn json_reply_to_sse(reply: &Value) -> ChatReply {
     let msg = &reply["choices"][0]["message"];
     let finish = reply["choices"][0]["finish_reason"].clone();
     let mut delta = json!({ "role": "assistant" });
-    if let Some(r) = msg
-        .get("reasoning_content")
-        .or_else(|| msg.get("reasoning"))
-        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
-    {
+    if let Some(r) = msg.get("reasoning_content").or_else(|| msg.get("reasoning")).filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
         delta["reasoning_content"] = r.clone();
     }
     if let Some(c) = msg.get("content").filter(|v| !v.is_null()) {

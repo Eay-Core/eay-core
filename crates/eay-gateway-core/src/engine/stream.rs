@@ -98,10 +98,7 @@ fn emit_stream_activity(frames: &[String], last_phase: &mut String, guard: &Usag
                 }
             }
         }
-        if delta["reasoning_content"]
-            .as_str()
-            .or_else(|| delta["reasoning"].as_str())
-            .is_some_and(|s| !s.is_empty())
+        if delta["reasoning_content"].as_str().or_else(|| delta["reasoning"].as_str()).is_some_and(|s| !s.is_empty())
             && *last_phase != "thinking"
         {
             *last_phase = "thinking".into();

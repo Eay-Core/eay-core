@@ -1483,9 +1483,21 @@ struct CodeBuddy {
 /// shortcut: client versions are pinned; bump them if CodeBuddy starts rejecting old clients.
 fn codebuddy(provider: &str) -> CodeBuddy {
     if provider == "codebuddy-intl" {
-        CodeBuddy { host: "www.codebuddy.ai", platform: "ide", ide: "IDE", auth_ua: "IDE/2.63.2 CodeBuddy/2.63.2", chat_ua: "IDE/2.108.1 CodeBuddy/2.108.1" }
+        CodeBuddy {
+            host: "www.codebuddy.ai",
+            platform: "ide",
+            ide: "IDE",
+            auth_ua: "IDE/2.63.2 CodeBuddy/2.63.2",
+            chat_ua: "IDE/2.108.1 CodeBuddy/2.108.1",
+        }
     } else {
-        CodeBuddy { host: "copilot.tencent.com", platform: "CLI", ide: "CLI", auth_ua: "CLI/2.63.2 CodeBuddy/2.63.2", chat_ua: "CLI/2.108.1 CodeBuddy/2.108.1" }
+        CodeBuddy {
+            host: "copilot.tencent.com",
+            platform: "CLI",
+            ide: "CLI",
+            auth_ua: "CLI/2.63.2 CodeBuddy/2.63.2",
+            chat_ua: "CLI/2.108.1 CodeBuddy/2.108.1",
+        }
     }
 }
 
@@ -1531,9 +1543,15 @@ fn zai_data(v: Value, what: &str) -> Result<Value, String> {
 
 /// Z.ai OAuth token → business JWT → the account's `zcode-api-key` (created if missing) as `<key>.<secret>`.
 async fn zai_plan_key(client: &Client, zai_token: &str) -> Result<String, String> {
-    let login = zai_data(json_of(client.post(format!("{ZAI_API}/api/auth/z/login")).json(&json!({ "token": zai_token })), "Z.ai login").await?, "login")?;
+    let login = zai_data(
+        json_of(client.post(format!("{ZAI_API}/api/auth/z/login")).json(&json!({ "token": zai_token })), "Z.ai login").await?,
+        "login",
+    )?;
     let biz = login["access_token"].as_str().or(login["accessToken"].as_str()).ok_or("Z.ai login returned no token")?.to_string();
-    let info = zai_data(json_of(client.get(format!("{ZAI_API}/api/biz/customer/getCustomerInfo")).bearer_auth(&biz), "Z.ai account").await?, "account")?;
+    let info = zai_data(
+        json_of(client.get(format!("{ZAI_API}/api/biz/customer/getCustomerInfo")).bearer_auth(&biz), "Z.ai account").await?,
+        "account",
+    )?;
     // Personal (non-team, projectType != "2") project, preferring the default one.
     let is_default = |n: &Value| {
         let n = n.as_str().unwrap_or("").to_lowercase();
@@ -1541,12 +1559,17 @@ async fn zai_plan_key(client: &Client, zai_token: &str) -> Result<String, String
     };
     let mut best: Option<(String, String, bool)> = None;
     for org in info["organizations"].as_array().into_iter().flatten() {
-        let Some(oid) = org["organizationId"].as_str().map(String::from).or_else(|| org["organizationId"].as_i64().map(|i| i.to_string())) else { continue };
+        let Some(oid) = org["organizationId"].as_str().map(String::from).or_else(|| org["organizationId"].as_i64().map(|i| i.to_string()))
+        else {
+            continue;
+        };
         for p in org["projects"].as_array().into_iter().flatten() {
             if p["projectType"].to_string().trim_matches('"') == "2" {
                 continue;
             }
-            let Some(pid) = p["projectId"].as_str().map(String::from).or_else(|| p["projectId"].as_i64().map(|i| i.to_string())) else { continue };
+            let Some(pid) = p["projectId"].as_str().map(String::from).or_else(|| p["projectId"].as_i64().map(|i| i.to_string())) else {
+                continue;
+            };
             let preferred = is_default(&org["organizationName"]) && is_default(&p["projectName"]);
             if best.is_none() || (preferred && !best.as_ref().is_some_and(|b| b.2)) {
                 best = Some((oid.clone(), pid, preferred));
@@ -1559,10 +1582,16 @@ async fn zai_plan_key(client: &Client, zai_token: &str) -> Result<String, String
     let existing = keys.as_array().and_then(|a| a.iter().find(|k| k["name"] == ZAI_PLAN_KEY_NAME).cloned());
     let entry = match existing {
         Some(e) => e,
-        None => zai_data(json_of(client.post(&keys_url).bearer_auth(&biz).json(&json!({ "name": ZAI_PLAN_KEY_NAME })), "Z.ai key create").await?, "key create")?,
+        None => zai_data(
+            json_of(client.post(&keys_url).bearer_auth(&biz).json(&json!({ "name": ZAI_PLAN_KEY_NAME })), "Z.ai key create").await?,
+            "key create",
+        )?,
     };
     let key = entry["apiKey"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("Z.ai returned no apiKey")?.to_string();
-    let secret = zai_data(json_of(client.get(format!("{keys_url}/copy/{}", urlencoding_encode(&key))).bearer_auth(&biz), "Z.ai key copy").await?, "key copy")?;
+    let secret = zai_data(
+        json_of(client.get(format!("{keys_url}/copy/{}", urlencoding_encode(&key))).bearer_auth(&biz), "Z.ai key copy").await?,
+        "key copy",
+    )?;
     let secret = secret["secretKey"].as_str().map(str::trim).filter(|s| !s.is_empty()).ok_or("Z.ai returned no secretKey")?;
     Ok(format!("{key}.{secret}"))
 }
@@ -1706,7 +1735,10 @@ pub async fn start_device_flow(client: &Client, mgr: &OAuthManager, provider: &s
     } else if provider == "glm-coding" {
         // A random poll token proves we started this flow; kept in the verifier slot for polling.
         let poll_token = hex::encode(rand::random::<[u8; 32]>());
-        let d = zai_data(json_of(client.post(ZCODE_INIT_URL).bearer_auth(&poll_token).json(&json!({ "provider": "zai" })), "Z.ai").await?, "login")?;
+        let d = zai_data(
+            json_of(client.post(ZCODE_INIT_URL).bearer_auth(&poll_token).json(&json!({ "provider": "zai" })), "Z.ai").await?,
+            "login",
+        )?;
         let (Some(flow), Some(url)) = (d["flow_id"].as_str(), d["authorize_url"].as_str()) else {
             return Err("Z.ai login response is missing flow_id/authorize_url".into());
         };
@@ -1902,7 +1934,10 @@ pub async fn poll_device_flow(client: &Client, mgr: &OAuthManager, store: &Gatew
         }
     } else if provider == "glm-coding" {
         let poll_token = session.code_verifier.clone().unwrap_or_default();
-        let d = zai_data(json_of(client.get(format!("{ZCODE_POLL_URL}/{}", urlencoding_encode(&device_code))).bearer_auth(&poll_token), "Z.ai").await?, "login")?;
+        let d = zai_data(
+            json_of(client.get(format!("{ZCODE_POLL_URL}/{}", urlencoding_encode(&device_code))).bearer_auth(&poll_token), "Z.ai").await?,
+            "login",
+        )?;
         match d["status"].as_str() {
             Some("ready") => {}
             Some("failed") => {
@@ -1912,7 +1947,8 @@ pub async fn poll_device_flow(client: &Client, mgr: &OAuthManager, store: &Gatew
             _ => return Ok(json!({ "status": "pending" })),
         }
         let zai = &d["zai"];
-        let Some(zai_token) = zai["access_token"].as_str().or(zai["accessToken"].as_str()).or(d["accessToken"].as_str()).or(d["access_token"].as_str())
+        let Some(zai_token) =
+            zai["access_token"].as_str().or(zai["accessToken"].as_str()).or(d["accessToken"].as_str()).or(d["access_token"].as_str())
         else {
             mgr.remove_session(session_id);
             return Err("Z.ai login returned no access token".into());

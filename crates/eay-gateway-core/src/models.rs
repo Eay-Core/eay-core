@@ -16,7 +16,9 @@ pub async fn verify_upstream_provider(
     let trimmed_base = base_url.trim_end_matches('/');
 
     // Search and native media APIs have no OpenAI-style key check; a bad key shows up on the first /v1/search.
-    if find_provider_by_id(provider_id).map(|p| p.family == crate::providers::SEARCH).unwrap_or(false) || crate::media::is_native(provider_id) {
+    if find_provider_by_id(provider_id).map(|p| p.family == crate::providers::SEARCH).unwrap_or(false)
+        || crate::media::is_native(provider_id)
+    {
         return Ok((0, Vec::new()));
     }
     let res = if provider_id == "commandcode" {

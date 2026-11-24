@@ -11,8 +11,21 @@ use std::time::Duration;
 
 /// Providers served here instead of by plain OpenAI forwarding.
 pub const NATIVE: &[&str] = &[
-    "elevenlabs", "cartesia", "playht", "fish-audio", "inworld", "deepgram", "coqui", "tortoise", "assemblyai", "black-forest-labs",
-    "stability-ai", "fal-ai", "runwayml", "sdwebui", "nanobanana",
+    "elevenlabs",
+    "cartesia",
+    "playht",
+    "fish-audio",
+    "inworld",
+    "deepgram",
+    "coqui",
+    "tortoise",
+    "assemblyai",
+    "black-forest-labs",
+    "stability-ai",
+    "fal-ai",
+    "runwayml",
+    "sdwebui",
+    "nanobanana",
 ];
 
 pub fn is_native(id: &str) -> bool {
@@ -69,7 +82,12 @@ async fn audio_reply(r: RequestBuilder, who: &str) -> Reply {
 }
 
 /// Polls `url` until `done` returns Some(Ok) or Some(Err).
-async fn poll(c: &Client, who: &str, req: impl Fn(&Client) -> RequestBuilder, done: impl Fn(&Value) -> Option<Result<Value, String>>) -> Result<Value, String> {
+async fn poll(
+    c: &Client,
+    who: &str,
+    req: impl Fn(&Client) -> RequestBuilder,
+    done: impl Fn(&Value) -> Option<Result<Value, String>>,
+) -> Result<Value, String> {
     let deadline = std::time::Instant::now() + POLL_FOR;
     while std::time::Instant::now() < deadline {
         tokio::time::sleep(POLL_EVERY).await;
@@ -115,7 +133,11 @@ async fn speech(c: &Client, id: &str, key: &str, base: &str, model: &str, b: &Va
             if let Some(v) = voice {
                 body["voice"] = json!({ "mode": "id", "id": v });
             }
-            audio_reply(c.post(format!("{base}/tts/bytes")).header("X-API-Key", key).header("Cartesia-Version", "2024-06-10").json(&body), id).await
+            audio_reply(
+                c.post(format!("{base}/tts/bytes")).header("X-API-Key", key).header("Cartesia-Version", "2024-06-10").json(&body),
+                id,
+            )
+            .await
         }
         "playht" => {
             // PlayHT keys carry the user id: `<user-id>:<api-key>`.
@@ -136,14 +158,20 @@ async fn speech(c: &Client, id: &str, key: &str, base: &str, model: &str, b: &Va
             audio_reply(c.post(format!("{base}/tts")).bearer_auth(key).header("model", model).json(&body), id).await
         }
         "inworld" => {
-            let body = json!({ "text": text, "voiceId": voice.unwrap_or("Alex"), "modelId": model, "audioConfig": { "audioEncoding": "MP3" } });
-            let v = send_json(c.post(format!("{base}/tts/v1/voice")).header("Authorization", format!("Basic {key}")).json(&body), id).await?;
+            let body =
+                json!({ "text": text, "voiceId": voice.unwrap_or("Alex"), "modelId": model, "audioConfig": { "audioEncoding": "MP3" } });
+            let v =
+                send_json(c.post(format!("{base}/tts/v1/voice")).header("Authorization", format!("Basic {key}")).json(&body), id).await?;
             let audio = v["audioContent"].as_str().ok_or("Inworld returned no audio")?;
             let bytes = base64::engine::general_purpose::STANDARD.decode(audio).map_err(|e| e.to_string())?;
             Ok(("audio/mpeg".into(), Bytes::from(bytes)))
         }
         "deepgram" => {
-            let r = c.post(format!("{base}/speak")).query(&[("model", model)]).header("Authorization", format!("Token {key}")).json(&json!({ "text": text }));
+            let r = c
+                .post(format!("{base}/speak"))
+                .query(&[("model", model)])
+                .header("Authorization", format!("Token {key}"))
+                .json(&json!({ "text": text }));
             audio_reply(r, id).await
         }
         "coqui" => {
@@ -153,7 +181,9 @@ async fn speech(c: &Client, id: &str, key: &str, base: &str, model: &str, b: &Va
             }
             audio_reply(c.post(format!("{base}/api/tts")).json(&body), id).await
         }
-        "tortoise" => audio_reply(c.post(format!("{base}/api/tts")).json(&json!({ "text": text, "voice": voice.unwrap_or("random") })), id).await,
+        "tortoise" => {
+            audio_reply(c.post(format!("{base}/api/tts")).json(&json!({ "text": text, "voice": voice.unwrap_or("random") })), id).await
+        }
         _ => Err(format!("{id} does not do text to speech")),
     }
 }
@@ -169,7 +199,12 @@ async fn transcribe(c: &Client, id: &str, key: &str, base: &str, model: &str, fi
                 Some(l) => q.push(("language", l)),
                 None => q.push(("detect_language", "true".into())),
             }
-            let r = c.post(format!("{base}/listen")).query(&q).header("Authorization", format!("Token {key}")).header("content-type", audio_ct).body(file.data.clone());
+            let r = c
+                .post(format!("{base}/listen"))
+                .query(&q)
+                .header("Authorization", format!("Token {key}"))
+                .header("content-type", audio_ct)
+                .body(file.data.clone());
             let v = send_json(r, id).await?;
             Ok(v["results"]["channels"][0]["alternatives"][0]["transcript"].as_str().unwrap_or_default().to_string())
         }
@@ -184,11 +219,16 @@ async fn transcribe(c: &Client, id: &str, key: &str, base: &str, model: &str, fi
             let sub = send_json(c.post(format!("{base}/v2/transcript")).header("authorization", key).json(&body), id).await?;
             let tid = sub["id"].as_str().ok_or("AssemblyAI returned no transcript id")?.to_string();
             let url = format!("{base}/v2/transcript/{tid}");
-            let done = poll(c, id, |c| c.get(&url).header("authorization", key), |v| match v["status"].as_str() {
-                Some("completed") => Some(Ok(v.clone())),
-                Some("error") => Some(Err(v["error"].as_str().unwrap_or("AssemblyAI failed").to_string())),
-                _ => None,
-            })
+            let done = poll(
+                c,
+                id,
+                |c| c.get(&url).header("authorization", key),
+                |v| match v["status"].as_str() {
+                    Some("completed") => Some(Ok(v.clone())),
+                    Some("error") => Some(Err(v["error"].as_str().unwrap_or("AssemblyAI failed").to_string())),
+                    _ => None,
+                },
+            )
             .await?;
             Ok(done["text"].as_str().unwrap_or_default().to_string())
         }
@@ -236,13 +276,22 @@ async fn image(c: &Client, id: &str, key: &str, base: &str, model: &str, b: &Val
     match id {
         "black-forest-labs" => {
             let (w, h) = dims(size);
-            let sub = send_json(c.post(format!("{base}/{model}")).header("x-key", key).json(&json!({ "prompt": prompt, "width": w, "height": h })), id).await?;
+            let sub = send_json(
+                c.post(format!("{base}/{model}")).header("x-key", key).json(&json!({ "prompt": prompt, "width": w, "height": h })),
+                id,
+            )
+            .await?;
             let url = sub["polling_url"].as_str().ok_or("BFL returned no polling_url")?.to_string();
-            let done = poll(c, id, |c| c.get(&url).header("x-key", key), |v| match v["status"].as_str() {
-                Some("Ready") => Some(Ok(v.clone())),
-                Some("Error" | "Failed" | "Content Moderated" | "Request Moderated") => Some(Err(format!("BFL: {}", v["status"]))),
-                _ => None,
-            })
+            let done = poll(
+                c,
+                id,
+                |c| c.get(&url).header("x-key", key),
+                |v| match v["status"].as_str() {
+                    Some("Ready") => Some(Ok(v.clone())),
+                    Some("Error" | "Failed" | "Content Moderated" | "Request Moderated") => Some(Err(format!("BFL: {}", v["status"]))),
+                    _ => None,
+                },
+            )
             .await?;
             Ok(urls([done["result"]["sample"].as_str().map(String::from)]))
         }
@@ -254,24 +303,38 @@ async fn image(c: &Client, id: &str, key: &str, base: &str, model: &str, b: &Val
             } else {
                 "core"
             };
-            let mut form = reqwest::multipart::Form::new().text("prompt", prompt.to_string()).text("aspect_ratio", ratio(size)).text("output_format", "png");
+            let mut form = reqwest::multipart::Form::new()
+                .text("prompt", prompt.to_string())
+                .text("aspect_ratio", ratio(size))
+                .text("output_format", "png");
             if endpoint == "sd3" {
                 form = form.text("model", model.to_string());
             }
-            let v = send_json(c.post(format!("{base}/{endpoint}")).bearer_auth(key).header("Accept", "application/json").multipart(form), id).await?;
+            let v =
+                send_json(c.post(format!("{base}/{endpoint}")).bearer_auth(key).header("Accept", "application/json").multipart(form), id)
+                    .await?;
             let img = v["image"].as_str().ok_or("Stability returned no image")?;
             Ok(vec![json!({ "b64_json": img })])
         }
         "fal-ai" => {
             let auth = format!("Key {key}");
-            let sub = send_json(c.post(format!("{base}/{model}")).header("Authorization", &auth).json(&json!({ "prompt": prompt, "num_images": n })), id).await?;
+            let sub = send_json(
+                c.post(format!("{base}/{model}")).header("Authorization", &auth).json(&json!({ "prompt": prompt, "num_images": n })),
+                id,
+            )
+            .await?;
             let status_url = sub["status_url"].as_str().ok_or("fal returned no status_url")?.to_string();
             let response_url = sub["response_url"].as_str().ok_or("fal returned no response_url")?.to_string();
-            poll(c, id, |c| c.get(&status_url).header("Authorization", &auth), |v| match v["status"].as_str() {
-                Some("COMPLETED") => Some(Ok(Value::Null)),
-                Some("FAILED" | "ERROR") => Some(Err(format!("fal: {}", v["error"]))),
-                _ => None,
-            })
+            poll(
+                c,
+                id,
+                |c| c.get(&status_url).header("Authorization", &auth),
+                |v| match v["status"].as_str() {
+                    Some("COMPLETED") => Some(Ok(Value::Null)),
+                    Some("FAILED" | "ERROR") => Some(Err(format!("fal: {}", v["error"]))),
+                    _ => None,
+                },
+            )
             .await?;
             let out = send_json(c.get(&response_url).header("Authorization", &auth), id).await?;
             let imgs = out["images"].as_array().cloned().unwrap_or_else(|| vec![out["image"].clone()]);
@@ -287,17 +350,27 @@ async fn image(c: &Client, id: &str, key: &str, base: &str, model: &str, b: &Val
             .await?;
             let tid = sub["id"].as_str().ok_or("Runway returned no task id")?.to_string();
             let url = format!("{base}/tasks/{tid}");
-            let done = poll(c, id, |c| c.get(&url).bearer_auth(key).header("X-Runway-Version", "2024-11-06"), |v| match v["status"].as_str() {
-                Some("SUCCEEDED") => Some(Ok(v.clone())),
-                Some("FAILED" | "CANCELLED") => Some(Err(format!("Runway: {}", v["failure"]))),
-                _ => None,
-            })
+            let done = poll(
+                c,
+                id,
+                |c| c.get(&url).bearer_auth(key).header("X-Runway-Version", "2024-11-06"),
+                |v| match v["status"].as_str() {
+                    Some("SUCCEEDED") => Some(Ok(v.clone())),
+                    Some("FAILED" | "CANCELLED") => Some(Err(format!("Runway: {}", v["failure"]))),
+                    _ => None,
+                },
+            )
             .await?;
             Ok(urls(done["output"].as_array().into_iter().flatten().map(|u| u.as_str().map(String::from))))
         }
         "sdwebui" => {
             let (w, h) = dims(size);
-            let v = send_json(c.post(format!("{base}/sdapi/v1/txt2img")).json(&json!({ "prompt": prompt, "width": w, "height": h, "steps": 20, "batch_size": n })), id).await?;
+            let v = send_json(
+                c.post(format!("{base}/sdapi/v1/txt2img"))
+                    .json(&json!({ "prompt": prompt, "width": w, "height": h, "steps": 20, "batch_size": n })),
+                id,
+            )
+            .await?;
             Ok(v["images"].as_array().into_iter().flatten().filter_map(|i| i.as_str()).map(|i| json!({ "b64_json": i })).collect())
         }
         "nanobanana" => {
@@ -305,11 +378,16 @@ async fn image(c: &Client, id: &str, key: &str, base: &str, model: &str, b: &Val
             let sub = send_json(c.post(format!("{base}/api/v1/nanobanana/generate")).bearer_auth(key).json(&body), id).await?;
             let tid = sub["data"]["taskId"].as_str().ok_or_else(|| format!("NanoBanana: {}", sub["msg"]))?.to_string();
             let url = format!("{base}/api/v1/nanobanana/record-info");
-            let done = poll(c, id, |c| c.get(&url).query(&[("taskId", &tid)]).bearer_auth(key), |v| match v["data"]["successFlag"].as_i64() {
-                Some(1) => Some(Ok(v["data"].clone())),
-                Some(2 | 3) => Some(Err(format!("NanoBanana: {}", v["data"]["errorMessage"]))),
-                _ => None,
-            })
+            let done = poll(
+                c,
+                id,
+                |c| c.get(&url).query(&[("taskId", &tid)]).bearer_auth(key),
+                |v| match v["data"]["successFlag"].as_i64() {
+                    Some(1) => Some(Ok(v["data"].clone())),
+                    Some(2 | 3) => Some(Err(format!("NanoBanana: {}", v["data"]["errorMessage"]))),
+                    _ => None,
+                },
+            )
             .await?;
             let r = &done["response"];
             Ok(urls([r["resultImageUrl"].as_str().or(r["originImageUrl"].as_str()).map(String::from)]))

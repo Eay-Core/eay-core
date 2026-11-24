@@ -17,7 +17,8 @@ const CHAT_BASE: &str = "https://core-normal.trae.ai/api/remote/v1";
 /// shortcut: pinned client identity; bump it if Trae starts rejecting old clients.
 const APP_VERSION: &str = "3.5.54";
 const AUTH_UA: &str = "Trae/1.0.0";
-const CHAT_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
+const CHAT_UA: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36";
 
 /// First string at any of these JSON paths (Trae's casing varies by endpoint).
 fn pick(v: &Value, paths: &[&[&str]]) -> Option<String> {
@@ -40,7 +41,12 @@ async fn post_first(client: &Client, path: &str, body: &Value, token: Option<&st
         match r.send().await {
             Ok(res) if res.status().is_success() => match res.json::<Value>().await {
                 Ok(v) if pick(&v, want).is_some() => return Ok(v),
-                Ok(v) => last = format!("{origin}: {}", pick(&v, &[&["message"], &["msg"], &["Result", "Message"]]).unwrap_or_else(|| "unexpected answer".into())),
+                Ok(v) => {
+                    last = format!(
+                        "{origin}: {}",
+                        pick(&v, &[&["message"], &["msg"], &["Result", "Message"]]).unwrap_or_else(|| "unexpected answer".into())
+                    )
+                }
                 Err(e) => last = format!("{origin}: {e}"),
             },
             Ok(res) => last = format!("{origin}: HTTP {}", res.status()),
@@ -50,13 +56,26 @@ async fn post_first(client: &Client, path: &str, body: &Value, token: Option<&st
     Err(format!("Trae: {last}"))
 }
 
-pub async fn start_trae_flow(client: &Client, mgr: &OAuthManager, store: &GatewayStore, account_id: Option<String>) -> Result<Value, String> {
+pub async fn start_trae_flow(
+    client: &Client,
+    mgr: &OAuthManager,
+    store: &GatewayStore,
+    account_id: Option<String>,
+) -> Result<Value, String> {
     let trace = Uuid::new_v4().to_string();
     let body = json!({ "loginTraceID": trace, "login_trace_id": trace });
-    let host_paths: &[&[&str]] = &[&["Result", "LoginHost"], &["Result", "loginHost"], &["Result", "LoginURL"], &["data", "loginHost"], &["LoginHost"], &["loginHost"]];
+    let host_paths: &[&[&str]] = &[
+        &["Result", "LoginHost"],
+        &["Result", "loginHost"],
+        &["Result", "LoginURL"],
+        &["data", "loginHost"],
+        &["LoginHost"],
+        &["loginHost"],
+    ];
     let mut host = None;
     for origin in API_ORIGINS.iter().take(3) {
-        let r = client.post(format!("{origin}/cloudide/api/v3/trae/GetLoginGuidance")).header("User-Agent", AUTH_UA).json(&body).send().await;
+        let r =
+            client.post(format!("{origin}/cloudide/api/v3/trae/GetLoginGuidance")).header("User-Agent", AUTH_UA).json(&body).send().await;
         if let Ok(v) = match r {
             Ok(res) if res.status().is_success() => res.json::<Value>().await.map_err(|e| e.to_string()),
             _ => Err(String::new()),
@@ -112,7 +131,9 @@ pub async fn start_trae_flow(client: &Client, mgr: &OAuthManager, store: &Gatewa
 
 /// `ExpiresAt` is epoch seconds (or ms); returns epoch ms.
 fn expires_ms(v: &Value, now_ms: i64) -> i64 {
-    match pick(v, &[&["Result", "ExpiresAt"], &["Result", "expiresAt"], &["result", "expires_at"], &["expiresAt"]]).and_then(|s| s.parse::<i64>().ok()) {
+    match pick(v, &[&["Result", "ExpiresAt"], &["Result", "expiresAt"], &["result", "expires_at"], &["expiresAt"]])
+        .and_then(|s| s.parse::<i64>().ok())
+    {
         Some(t) if t > 1_000_000_000_000 => t,
         Some(t) if t > 0 => t * 1000,
         _ => now_ms + 14 * 86_400_000,
@@ -125,7 +146,8 @@ pub async fn exchange(client: &Client, refresh: &str, cloudide: Option<&str>, no
     let at_paths: &[&[&str]] = &[&["Result", "AccessToken"], &["Result", "accessToken"], &["result", "access_token"], &["accessToken"]];
     let v = post_first(client, "/cloudide/api/v3/trae/oauth/ExchangeToken", &body, cloudide, at_paths).await?;
     let at = pick(&v, at_paths).unwrap_or_default();
-    let rt = pick(&v, &[&["Result", "RefreshToken"], &["result", "refresh_token"], &["refreshToken"]]).unwrap_or_else(|| refresh.to_string());
+    let rt =
+        pick(&v, &[&["Result", "RefreshToken"], &["result", "refresh_token"], &["refreshToken"]]).unwrap_or_else(|| refresh.to_string());
     Ok((at, rt, expires_ms(&v, now_ms)))
 }
 
@@ -139,7 +161,10 @@ pub async fn complete_trae_flow(
     now_ms: i64,
 ) -> Result<(), String> {
     let field = |names: &[&str]| {
-        query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| names.contains(k)).map(|(_, v)| urlencoding_decode(v))).filter(|v| !v.is_empty())
+        query
+            .split('&')
+            .find_map(|p| p.split_once('=').filter(|(k, _)| names.contains(k)).map(|(_, v)| urlencoding_decode(v)))
+            .filter(|v| !v.is_empty())
     };
     if let Some(e) = field(&["error", "error_code", "errorCode"]) {
         return Err(format!("Trae login failed: {e}"));
@@ -181,7 +206,9 @@ pub async fn complete_trae_flow(
         "tenant": pick(&info, &[&["Result", "TenantID"]]).unwrap_or_else(|| "marscode".into()),
         "user_region": if ai_region.eq_ignore_ascii_case("sg") { "SG" } else { "US" }, "scope": scope,
     });
-    store.update_or_save_account("trae", &cred, None, email.as_deref(), target_account_id).map_err(|e| format!("Failed to save account: {e}"))?;
+    store
+        .update_or_save_account("trae", &cred, None, email.as_deref(), target_account_id)
+        .map_err(|e| format!("Failed to save account: {e}"))?;
     mgr.remove_session(session_id);
     Ok(())
 }

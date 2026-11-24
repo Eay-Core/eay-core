@@ -112,7 +112,11 @@ impl SseToOpenAi {
                 "token_usage" => self.usage = (ev["prompt_tokens"].as_i64().unwrap_or(0), ev["completion_tokens"].as_i64().unwrap_or(0)),
                 "done" => out.extend(self.finish("stop")),
                 "error" => {
-                    return Err(format!("Trae {}: {}", ev["code"].as_str().map(String::from).unwrap_or_else(|| ev["code"].to_string()), ev["message"].as_str().unwrap_or("")));
+                    return Err(format!(
+                        "Trae {}: {}",
+                        ev["code"].as_str().map(String::from).unwrap_or_else(|| ev["code"].to_string()),
+                        ev["message"].as_str().unwrap_or("")
+                    ));
                 }
                 _ => {}
             }
