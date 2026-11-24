@@ -311,6 +311,7 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         // External MCP Connectors
         .route("/gateway/mcp", get(connectors::handle_list_mcp).post(connectors::handle_save_mcp))
         .route("/gateway/mcp/import", post(connectors::handle_import_mcp))
+        .route("/gateway/mcp/oauth/start", post(connectors::handle_mcp_oauth_start))
         .route("/gateway/mcp/:name", delete(connectors::handle_delete_mcp))
         .route("/gateway/mcp/:name/call", post(connectors::handle_mcp_call))
         .route("/gateway/mcp/:name/toggle", patch(connectors::handle_toggle_mcp))

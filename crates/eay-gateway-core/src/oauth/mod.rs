@@ -40,6 +40,23 @@ pub struct OAuthManager {
     listeners: Arc<RwLock<HashMap<u16, tokio::task::AbortHandle>>>,
     /// Earliest time each device session may hit the provider again.
     next_poll: Arc<RwLock<HashMap<String, Instant>>>,
+    /// Sessions with a poll currently talking to the provider. A device code is
+    /// single-use: a second overlapping poll would redeem it again, get an error
+    /// (`bad_verification_code` / `expired_token`) and tear the session down while
+    /// the first poll is still saving the account.
+    in_flight: Arc<RwLock<std::collections::HashSet<String>>>,
+}
+
+/// Releases a session's in-flight slot when the poll finishes (any return path).
+pub struct PollGuard {
+    in_flight: Arc<RwLock<std::collections::HashSet<String>>>,
+    session_id: String,
+}
+
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        self.in_flight.write().remove(&self.session_id);
+    }
 }
 
 impl Default for OAuthManager {
@@ -54,7 +71,16 @@ impl OAuthManager {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             listeners: Arc::new(RwLock::new(HashMap::new())),
             next_poll: Arc::new(RwLock::new(HashMap::new())),
+            in_flight: Arc::new(RwLock::new(std::collections::HashSet::new())),
         }
+    }
+
+    /// Claims the session for one poll; `None` while another poll is still running.
+    pub fn begin_poll(&self, session_id: &str) -> Option<PollGuard> {
+        if !self.in_flight.write().insert(session_id.to_string()) {
+            return None;
+        }
+        Some(PollGuard { in_flight: self.in_flight.clone(), session_id: session_id.to_string() })
     }
 
     /// Device flows (RFC 8628) answer `slow_down` and never issue the token while a
@@ -66,7 +92,9 @@ impl OAuthManager {
         if next.get(session_id).is_some_and(|t| now < *t) {
             return false;
         }
-        next.insert(session_id.to_string(), now + Duration::from_secs(interval));
+        // Small 400ms grace so a frontend timer set to `interval * 1000ms` never gets skipped for arriving 2ms early.
+        let wait_ms = interval.saturating_mul(1000).saturating_sub(400).max(1000);
+        next.insert(session_id.to_string(), now + Duration::from_millis(wait_ms));
         true
     }
 
@@ -709,7 +737,7 @@ pub async fn start_gemini_cli_flow(
     let challenge = generate_pkce_challenge(&verifier);
 
     let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=consent&state={}",
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fcloud-platform%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.email%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fuserinfo.profile&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=select_account%20consent&state={}",
         urlencoding_encode(&client_id),
         urlencoding_encode(GOOGLE_REDIRECT_URI),
         challenge,
@@ -1035,7 +1063,7 @@ pub async fn start_antigravity_flow(client: &Client, mgr: &OAuthManager, store: 
         .map(|s| format!("https://www.googleapis.com/auth/{s}"))
         .join(" ");
     let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&response_type=code&redirect_uri={}&scope={}&state={}&access_type=offline&prompt=consent",
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&response_type=code&redirect_uri={}&scope={}&state={}&access_type=offline&prompt=select_account%20consent",
         urlencoding_encode(AG_CLIENT_ID), urlencoding_encode(&redirect), urlencoding_encode(&scopes), session_id
     );
     mgr.insert_session(OAuthSession {
@@ -2382,6 +2410,8 @@ pub fn subscription_request(
 ) -> Option<(reqwest::RequestBuilder, &'static str)> {
     let tok = cred["access_token"].as_str().unwrap_or("");
     let mut openai_body = body.clone();
+    crate::translate::strip_gateway_fields(&mut openai_body);
+    crate::translate::strip_unsupported_reasoning(&mut openai_body, model);
     openai_body["model"] = json!(model);
     openai_body["stream"] = json!(true);
     let openai = |url: &str, bearer: &str| client.post(url).bearer_auth(bearer).header("Accept", "text/event-stream").json(&openai_body);

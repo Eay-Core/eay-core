@@ -476,6 +476,7 @@ impl GatewayEngine {
             key_id: key.map(|k| k.id.as_str()),
             key_name: Some(key_name),
             provider: Some(&target.provider),
+            account_id: acc.map(|a| a.id.as_str()),
             model: Some(&target.model),
             input_tokens: 0,
             output_tokens: 0,
@@ -546,6 +547,7 @@ impl GatewayEngine {
         } else {
             let mut b = body.clone();
             crate::translate::strip_gateway_fields(&mut b);
+            crate::translate::strip_unsupported_reasoning(&mut b, &target.model);
             b["model"] = json!(target.model);
             b["stream"] = json!(true);
             b["stream_options"] = json!({ "include_usage": true });
@@ -596,6 +598,7 @@ impl GatewayEngine {
                             key_id: key.as_ref().map(|k| k.id.as_str()),
                             key_name: Some(&key_name),
                             provider: Some(&target.provider),
+                            account_id: acc.as_ref().map(|a| a.id.as_str()),
                             model: Some(&target.model),
                             input_tokens: 0,
                             output_tokens: 0,
@@ -668,6 +671,7 @@ impl GatewayEngine {
                 key_id: key.as_ref().map(|k| k.id.as_str()),
                 key_name: Some(&key_name),
                 provider: Some(&target.provider),
+                account_id: acc.as_ref().map(|a| a.id.as_str()),
                 model: Some(&target.model),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -904,7 +908,7 @@ impl GatewayEngine {
                 msgs.insert(at, json!({ "role": "system", "content": format!("[Agent Personality: {name}]\n{persona}") }));
             }
         }
-        self.inject_skills(&mut body, &combined_skills);
+        let has_skill_catalog = self.inject_skills(&mut body, &combined_skills);
         if opts.web_search {
             if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                 let today = chrono::Local::now().format("%Y-%m-%d");
@@ -920,6 +924,8 @@ impl GatewayEngine {
         if opts.redact_secrets {
             guardrails::redact_secrets_in_body(&mut body);
         }
+        // Compact oversized outputs from older turns once before the tool loop (keeps mid-turn prompt cache intact).
+        guardrails::compact_old_tool_outputs(&mut body);
         if opts.max_context_chars > 0 {
             guardrails::trim_context_messages(&mut body, opts.max_context_chars);
         }
@@ -953,7 +959,7 @@ impl GatewayEngine {
             delegation_limit(opts.depth, &agent_tool_policy, &key_policy, opts.inherited_policy.as_ref(), running_agent.is_some());
         // A worker can talk to its lead and siblings even when it is not allowed to delegate further.
         let in_team = opts.depth > 0 || delegate_budget > 0;
-        if !mcp_records.is_empty() || in_team || project_root.is_some() || opts.web_search {
+        if !mcp_records.is_empty() || in_team || project_root.is_some() || opts.web_search || has_skill_catalog {
             let mut merged_tools = body.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
             let mut mcp_index = crate::mcp::McpToolIndex::default();
             if in_team {
@@ -998,6 +1004,11 @@ impl GatewayEngine {
                         merged_tools.push(t);
                     }
                 }
+                mcp_index.extend(index);
+            }
+            if has_skill_catalog {
+                let (tools, index) = skill_tools();
+                merged_tools.extend(tools);
                 mcp_index.extend(index);
             }
             if !merged_tools.is_empty() {
@@ -1163,6 +1174,13 @@ impl GatewayEngine {
                                         None => "This project has no folder.".into(),
                                     },
                                     _ if srv_name == crate::search::WEB_SERVER => crate::search::call_tool(self, tool_name, &args).await,
+                                    _ if srv_name == SKILLS_SERVER => {
+                                        let skill_name = args["name"].as_str().unwrap_or("").trim();
+                                        match self.store.get_skill(skill_name).filter(|s| s.enabled) {
+                                            Some(sk) => format!("[Gateway Skill: {}]\n{}", sk.name, sk.prompt),
+                                            None => format!("Skill '{skill_name}' not found or disabled."),
+                                        }
+                                    }
                                     Some(srv) => match crate::mcp::call_tool_rich(&self.http_client, srv, tool_name, args).await {
                                         Ok(out) => {
                                             tool_images.extend(
@@ -1504,6 +1522,7 @@ impl GatewayEngine {
                 key_id: key.map(|k| k.id.clone()),
                 key_name: key_name.clone(),
                 provider: target.provider.clone(),
+                account_id: acc.as_ref().map(|a| a.id.clone()),
                 model: target.model.clone(),
                 tags: tags.clone(),
                 t0,
@@ -1684,17 +1703,20 @@ impl GatewayEngine {
         self.activity.restore_runs(self.store.list_subagent_runs(200));
     }
 
-    fn inject_skills(&self, body: &mut Value, skill_names: &[String]) {
+    /// Injects requested skills into the system prompt.
+    ///
+    /// - Explicitly named skills (e.g. `["rust"]`) are injected in full.
+    /// - Wildcard `"*"` (All enabled) uses **progressive disclosure**: only a compact catalog of
+    ///   skill names and short descriptions is injected (~150 tokens instead of thousands), and the
+    ///   built-in `eay_skills__read_skill` tool is attached so the agent loads full instructions
+    ///   on-demand only when relevant.
+    ///
+    /// Returns `true` when at least one skill was placed in the progressive-disclosure catalog.
+    fn inject_skills(&self, body: &mut Value, skill_names: &[String]) -> bool {
         let mut seen = std::collections::HashSet::new();
         let mut blocks = Vec::new();
         let include_all = skill_names.iter().any(|raw| raw.trim() == "*");
-        if include_all {
-            for skill in self.store.list_skills() {
-                if skill.enabled && seen.insert(skill.name.clone()) {
-                    blocks.push(format!("[Gateway Skill: {}]\n{}", skill.name, skill.prompt));
-                }
-            }
-        }
+        // Explicitly named skills are always injected in full.
         for raw in skill_names {
             let name = raw.trim();
             if name.is_empty() || name == "*" || !seen.insert(name.to_string()) {
@@ -1704,14 +1726,60 @@ impl GatewayEngine {
                 blocks.push(format!("[Gateway Skill: {}]\n{}", skill.name, skill.prompt));
             }
         }
+        // Wildcard `"*"` lists remaining enabled skills as a compact index for on-demand loading.
+        let mut catalog_lines = Vec::new();
+        if include_all {
+            for skill in self.store.list_skills() {
+                if skill.enabled && seen.insert(skill.name.clone()) {
+                    let desc = skill.description.trim();
+                    if desc.is_empty() {
+                        catalog_lines.push(format!("- {}", skill.name));
+                    } else {
+                        let short: String = desc.chars().take(180).collect();
+                        catalog_lines.push(format!("- {}: {}", skill.name, short));
+                    }
+                }
+            }
+        }
+        let has_catalog = !catalog_lines.is_empty();
+        if has_catalog {
+            blocks.push(format!(
+                "[Available Gateway Skills]\nThe following specialized skills are available on-demand. Call `eay_skills__read_skill` with the skill `name` to load its full instructions whenever the user's task matches a skill:\n{}",
+                catalog_lines.join("\n")
+            ));
+        }
         if blocks.is_empty() {
-            return;
+            return false;
         }
         let combined = blocks.join("\n\n");
         if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
             msgs.insert(0, json!({ "role": "system", "content": combined }));
         }
+        has_catalog
     }
+}
+
+const SKILLS_SERVER: &str = "eay_skills";
+
+/// Built-in read-only `eay_skills__read_skill` tool for progressive disclosure of Gateway Skills.
+fn skill_tools() -> (Vec<Value>, crate::mcp::McpToolIndex) {
+    let mut index = crate::mcp::McpToolIndex::default();
+    let read_name = index.insert_with(SKILLS_SERVER, "read_skill", true);
+    let defs = vec![json!({
+        "type": "function",
+        "function": {
+            "name": read_name,
+            "description": "Load the full instructions of an enabled Gateway Skill by name from [Available Gateway Skills]. Call this before applying a specialized skill.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Exact skill name from [Available Gateway Skills]" }
+                },
+                "required": ["name"]
+            }
+        }
+    })];
+    (defs, index)
 }
 
 fn split_model_and_skills(raw: &str) -> (&str, Vec<String>) {
@@ -1808,6 +1876,7 @@ mod tests {
             env: Default::default(),
             url: None,
             headers: Default::default(),
+            account_label: None,
             enabled: true,
             updated_at: 1.0,
         };
@@ -1914,6 +1983,7 @@ mod tests {
                 key_id: Some(&k.id),
                 key_name: Some("k"),
                 provider: Some("openai"),
+                account_id: None,
                 model: Some("m"),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -2333,12 +2403,29 @@ mod tests {
             let engine = GatewayEngine::new(store);
 
             let mut body = json!({ "messages": [{ "role": "user", "content": "Hi" }] });
-            engine.inject_skills(&mut body, &["rust".into(), "off".into(), "missing".into(), "rust".into()]);
+            let has_cat = engine.inject_skills(&mut body, &["rust".into(), "off".into(), "missing".into(), "rust".into()]);
+            assert!(!has_cat);
             let msgs = body["messages"].as_array().unwrap();
             assert_eq!(msgs.len(), 2);
             assert_eq!(msgs[0]["role"], "system");
             assert!(msgs[0]["content"].as_str().unwrap().contains("Use idiomatic Rust."));
             assert!(!msgs[0]["content"].as_str().unwrap().contains("Should not appear."));
+        }
+
+        #[test]
+        fn wildcard_skills_uses_progressive_disclosure_catalog() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = GatewayStore::new(dir.path()).unwrap();
+            store.save_skill("rust", "Idiomatic Rust conventions", "VERY LONG RUST INSTRUCTIONS BODY", true).unwrap();
+            let engine = GatewayEngine::new(store);
+
+            let mut body = json!({ "messages": [{ "role": "user", "content": "Hi" }] });
+            let has_cat = engine.inject_skills(&mut body, &["*".into()]);
+            assert!(has_cat);
+            let sys = body["messages"][0]["content"].as_str().unwrap();
+            assert!(sys.contains("[Available Gateway Skills]"));
+            assert!(sys.contains("rust: Idiomatic Rust conventions"));
+            assert!(!sys.contains("VERY LONG RUST INSTRUCTIONS BODY"));
         }
     }
 

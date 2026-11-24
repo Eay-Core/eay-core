@@ -34,6 +34,41 @@ pub fn strip_gateway_fields(body: &mut Value) {
     }
 }
 
+/// Returns false for chat models known to reject `reasoning_effort` (e.g. `gpt-4.1`, `gpt-4o`,
+/// `gpt-4-turbo`, `gpt-3.5`, `claude-3-5-*`, `gemini-1.5-*`).
+pub fn model_supports_reasoning_effort(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    let base = m.rsplit('/').next().unwrap_or(&m);
+    if base.starts_with("gpt-4.1")
+        || base.starts_with("gpt-4o")
+        || base == "gpt-4"
+        || base.starts_with("gpt-4-")
+        || base.starts_with("gpt-3.5")
+        || base.starts_with("claude-3-5-")
+        || base.starts_with("claude-3.5-")
+        || base.starts_with("claude-3-haiku")
+        || base.starts_with("claude-3-sonnet")
+        || base.starts_with("claude-3-opus")
+        || base.starts_with("gemini-1.5")
+        || (base.starts_with("gemini-2.0") && !base.contains("thinking"))
+    {
+        return false;
+    }
+    true
+}
+
+/// Strips `reasoning_effort` and `reasoning` when forwarding to a model that does not accept them
+/// (prevents HTTP 400 from Copilot/OpenAI on `gpt-4.1`, `gpt-4o`, etc. when Think mode is on).
+pub fn strip_unsupported_reasoning(body: &mut Value, model: &str) {
+    if model_supports_reasoning_effort(model) {
+        return;
+    }
+    if let Some(o) = body.as_object_mut() {
+        o.remove("reasoning_effort");
+        o.remove("reasoning");
+    }
+}
+
 /// Reasoning effort a request asks for, in OpenAI terms (`minimal`/`low`/`medium`/`high`): from
 /// `reasoning_effort` or `reasoning.effort`. Anthropic `thinking` is mapped to this when a request
 /// enters through `/v1/messages`, so every upstream reads one field.

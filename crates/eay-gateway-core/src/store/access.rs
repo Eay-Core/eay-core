@@ -687,12 +687,13 @@ impl GatewayStore {
         let conn = self.conn.lock();
         query_rows(
             &conn,
-            "SELECT name, transport, command, args, env, url, enabled, updated_at, headers FROM mcp_servers ORDER BY name ASC",
+            "SELECT name, transport, command, args, env, url, enabled, updated_at, headers, account_label FROM mcp_servers ORDER BY name ASC",
             [],
             |r| {
                 let args_json: String = r.get(3)?;
                 let env_json: String = r.get(4)?;
                 let headers_json: String = r.get(8).unwrap_or_else(|_| "{}".into());
+                let account_label: Option<String> = r.get(9).unwrap_or(None);
                 Ok(McpServerRecord {
                     name: r.get(0)?,
                     transport: r.get(1)?,
@@ -701,11 +702,18 @@ impl GatewayStore {
                     env: serde_json::from_str(&env_json).unwrap_or_default(),
                     url: r.get(5)?,
                     headers: serde_json::from_str(&headers_json).unwrap_or_default(),
+                    account_label,
                     enabled: r.get::<_, i64>(6)? != 0,
                     updated_at: r.get(7)?,
                 })
             },
         )
+    }
+
+    pub fn set_mcp_account_label(&self, name: &str, label: Option<&str>) {
+        let conn = self.conn.lock();
+        let clean = label.map(str::trim).filter(|s| !s.is_empty());
+        let _ = conn.execute("UPDATE mcp_servers SET account_label = ?1 WHERE name = ?2", params![clean, name]);
     }
 
     pub fn get_mcp_server(&self, name: &str) -> Option<McpServerRecord> {
@@ -758,6 +766,7 @@ impl GatewayStore {
             env: env.clone(),
             url: url_clean,
             headers: headers.clone(),
+            account_label: None,
             enabled,
             updated_at,
         })
