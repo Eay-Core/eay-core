@@ -38,6 +38,8 @@ pub struct ChatOptions {
     pub no_failover: bool,
     /// Optional caller tag from `x-eay-source` (e.g. "workspace", "battle", "benchmark").
     pub source: Option<String>,
+    /// When true (`x-eay-web-search: true`), attach built-in `eay_web` (`web_search` & `web_fetch`) tools.
+    pub web_search: bool,
 }
 
 /// Who a usage row is billed to. Cloned into stream guards, so it owns its strings.
@@ -903,6 +905,18 @@ impl GatewayEngine {
             }
         }
         self.inject_skills(&mut body, &combined_skills);
+        if opts.web_search {
+            if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                let today = chrono::Local::now().format("%Y-%m-%d");
+                msgs.insert(
+                    0,
+                    json!({
+                        "role": "system",
+                        "content": format!("[Web & Deep Search Enabled · Today is {today}]\nYou have live internet access via web_search and web_fetch tools. Always trust fresh search results over your training cutoff for current events, news, market data, and recent releases. Fetch promising URLs to verify details and cite sources with clickable Markdown links.")
+                    }),
+                );
+            }
+        }
         if opts.redact_secrets {
             guardrails::redact_secrets_in_body(&mut body);
         }
@@ -939,7 +953,7 @@ impl GatewayEngine {
             delegation_limit(opts.depth, &agent_tool_policy, &key_policy, opts.inherited_policy.as_ref(), running_agent.is_some());
         // A worker can talk to its lead and siblings even when it is not allowed to delegate further.
         let in_team = opts.depth > 0 || delegate_budget > 0;
-        if !mcp_records.is_empty() || in_team || project_root.is_some() {
+        if !mcp_records.is_empty() || in_team || project_root.is_some() || opts.web_search {
             let mut merged_tools = body.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
             let mut mcp_index = crate::mcp::McpToolIndex::default();
             if in_team {
@@ -968,6 +982,16 @@ impl GatewayEngine {
             }
             if project_root.is_some() {
                 let (tools, index) = crate::workspace::tools();
+                for t in tools {
+                    let shown = t["function"]["name"].as_str().unwrap_or("");
+                    if index.get(shown).is_some_and(|r| crate::mcp::all_permit(&policies, r)) {
+                        merged_tools.push(t);
+                    }
+                }
+                mcp_index.extend(index);
+            }
+            if opts.web_search {
+                let (tools, index) = crate::search::tools();
                 for t in tools {
                     let shown = t["function"]["name"].as_str().unwrap_or("");
                     if index.get(shown).is_some_and(|r| crate::mcp::all_permit(&policies, r)) {
@@ -1070,6 +1094,7 @@ impl GatewayEngine {
                                 team_members.as_deref(),
                                 team_id.as_deref(),
                                 usage_tags.project.as_deref(),
+                                opts.web_search,
                             );
                             runs.push(async move { (call_id.clone(), fut.await) });
                         }
@@ -1137,6 +1162,7 @@ impl GatewayEngine {
                                         Some(root) => crate::workspace::call(root.clone(), tool_name.to_string(), args).await,
                                         None => "This project has no folder.".into(),
                                     },
+                                    _ if srv_name == crate::search::WEB_SERVER => crate::search::call_tool(self, tool_name, &args).await,
                                     Some(srv) => match crate::mcp::call_tool_rich(&self.http_client, srv, tool_name, args).await {
                                         Ok(out) => {
                                             tool_images.extend(
@@ -1587,6 +1613,7 @@ impl GatewayEngine {
         team_members: Option<&[String]>,
         team_id: Option<&str>,
         project: Option<&str>,
+        web_search: bool,
     ) -> String {
         let task = args["task"].as_str().unwrap_or("").trim();
         if task.is_empty() {
@@ -1618,6 +1645,7 @@ impl GatewayEngine {
             team: team_id.filter(|id| !id.is_empty()).map(str::to_string),
             team_members: team_members.map(|m| m.to_vec()),
             project: project.map(str::to_string),
+            web_search,
             ..Default::default()
         };
         let root = self.activity.team_root(parent_run);

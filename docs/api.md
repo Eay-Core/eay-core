@@ -69,7 +69,7 @@ Web search across connected search providers, with failover. Also served at `/ga
 ```
 
 `provider` (id or alias) and `search_type` (`web` or `news`) are optional; `max_results` is 1–20 (default 5).
-Without `provider`, every connected search provider is tried in turn. The answer is the same shape for all of them:
+Without `provider`, every connected search provider is tried in turn (falling back to built-in zero-key `bing-news` → `google-news` → `wikipedia` → `duckduckgo` if no paid search key is connected). The answer is the same shape for all of them:
 
 ```json
 { "provider": "tavily", "query": "…", "results": [{ "title": "…", "url": "…", "snippet": "…", "published_at": null, "score": 0.9 }] }
@@ -95,6 +95,7 @@ Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/
 | `x-eay-max-context-chars` | Trim older non-system messages when total characters exceed this limit |
 | `x-eay-redact` | Set to `true` or `1` to redact common API keys/tokens in user messages before forwarding upstream |
 | `x-eay-mcp` | Comma-separated external MCP server names (or `*` for all enabled) to attach and execute MCP tools automatically |
+| `x-eay-web-search` | Set to `true` or `1` to attach built-in `eay_web` (`web_search` & `web_fetch`) tools and current-date context for live web & deep search |
 
 ### `GET /v1/models`
 

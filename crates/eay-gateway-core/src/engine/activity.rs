@@ -604,7 +604,11 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
         return (meta, msg);
     }
 
-    let action = if lower.contains("read") || lower.contains("view") || lower.contains("get_file") || lower.contains("cat") {
+    let action = if lower == "web_search" {
+        "Searched Web"
+    } else if lower == "web_fetch" {
+        "Fetched"
+    } else if lower.contains("read") || lower.contains("view") || lower.contains("get_file") || lower.contains("cat") {
         "Analyzed"
     } else if lower.contains("write") || lower.contains("create") {
         "Created"
@@ -681,7 +685,7 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
         (None, None, None)
     };
 
-    let command = ["command", "CommandLine", "cmd", "query", "pattern"]
+    let command = ["command", "CommandLine", "cmd", "query", "pattern", "url"]
         .iter()
         .find_map(|k| args.get(*k).and_then(|v| v.as_str()))
         .filter(|s| !s.is_empty())

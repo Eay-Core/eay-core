@@ -2,18 +2,30 @@
 
 All notable changes to `eay-gateway` are documented in this file.
 
-## [Unreleased]
+## [0.9.0] - 2026-11-24
 
 ### Added
-- **20 new OpenAI-compatible API-key providers:** `alicode`, `alicode-intl`, `alims-intl`, `alitp-intl`, `api-airforce`, `bai`, `baidu`, `bazaarlink`, `bluesminds`, `deeprelay`, `kilo-gateway`, `llm7`, `morph`, `opendesign-go`, `qwencloud`, `sensenova`, `sensenova-intl`, `synthetic`, `tencent`, `tokenrouter`. See `docs/providers.md`.
-- **`POST /v1/search` and `POST /v1/fetch`:** web search and page reading over 14 new providers (Tavily, Exa, Brave Search, Serper, SearchAPI, Google PSE, Linkup, You.com, SearXNG, TinyFish, Ollama Web Search, Xquik, Jina Reader, Firecrawl), normalized results and failover.
-- **Native TTS / STT / image adapters:** ElevenLabs, Cartesia, PlayHT, Fish Audio, Inworld, Deepgram, AssemblyAI, Coqui, Tortoise, Black Forest Labs, Stability AI, fal.ai, Runway, SD WebUI, NanoBanana, plus Recraft. Requests and replies stay in the OpenAI shape.
-- **Trae SOLO (experimental):** browser login with token refresh; text-only chat through Trae's remote agent sessions.
-- **Provider roadmap** (`docs/roadmap.md`): providers not supported yet, and why.
-- **Zed (experimental):** sign in with a Zed account and use its hosted Claude / GPT / Gemini / Grok models.
-- **Subscription logins:** CodeBuddy China and CodeBuddy (Tencent, experimental) and Z.ai GLM Coding Plan, with token refresh for CodeBuddy.
-- **AWS Bedrock** through its OpenAI-compatible endpoint with a Bedrock API key.
-- **Embedding/audio-only providers:** Voyage AI, Jina AI, and self-hosted embedding / STT / TTS servers, served by `/v1/embeddings` and `/v1/audio/*`. Chat and `auto` never route to them.
+- **Web & Deep Search (`POST /v1/search`, `POST /v1/fetch`, `x-eay-web-search`):**
+  - Added 14 search & page-fetch providers (Tavily, Exa, Brave Search, Serper, SearchAPI, Google PSE, Linkup, You.com, SearXNG, TinyFish, Ollama Web Search, Xquik, Jina Reader, Firecrawl) with normalized responses and automatic failover.
+  - Added built-in `eay_web` agent tools (`web_search` and `web_fetch`) activated via `x-eay-web-search: true` (and inherited by delegated subagents) with current-date awareness in the system prompt.
+  - Zero-key out-of-the-box fallback: `web_search` falls back to live `bing-news` → `google-news` → `wikipedia` → `duckduckgo` when no paid search API key is configured, and `web_fetch` uses `jina-reader` automatically unless paused.
+- **21 New Chat & LLM API-Key Providers:** `alicode`, `alicode-intl`, `alims-intl`, `alitp-intl`, `api-airforce`, `bai`, `baidu`, `bazaarlink`, `bedrock` (AWS Bedrock OpenAI-compatible endpoint), `bluesminds`, `deeprelay`, `kilo-gateway`, `llm7`, `morph`, `opendesign-go`, `qwencloud`, `sensenova`, `sensenova-intl`, `synthetic`, `tencent`, `tokenrouter`. See `docs/providers.md`.
+- **21 Native Media, Audio & Embeddings Providers:**
+  - **TTS & STT (`/v1/audio/*`):** ElevenLabs, Cartesia, PlayHT, Fish Audio, Inworld, Deepgram, AssemblyAI, Coqui, Tortoise, and self-hosted STT/TTS servers.
+  - **Image Generation (`/v1/images/generations`):** Black Forest Labs (FLUX), Stability AI (SD 3.5), fal.ai, Runway (Gen-4), SD WebUI, NanoBanana, and Recraft.
+  - **Embeddings (`/v1/embeddings`):** Voyage AI, Jina AI, and self-hosted embedding servers. All keep OpenAI-compatible request/reply shapes and are never picked for chat or `auto`.
+- **5 New OAuth Subscription Logins:** CodeBuddy China (`cbcn`), CodeBuddy Intl (`cbi`), Z.ai GLM Coding Plan (`zc`), Trae SOLO (`trae`, experimental, with raw `Cloud-IDE-JWT` paste-token fallback), and Zed (`zed`, experimental).
+- **Hybrid Dual-Store Project Footprint (`.eay/`):** auto-syncs project sessions (Markdown + JSON) and `.eay/rules.md` into `<project.root>/.eay/` alongside SQLite for portable re-hydration across machines.
+- **Live Plan Checklist & Rich Tool Activity Metadata:**
+  - Added built-in `eay_project/update_steps` tool emitting `plan_steps` SSE events for real-time task checklists.
+  - Enriched `ActivityMeta` with full relative `path`, `from_path`, compact `diff` previews, `output_preview`, `steps`, and `Created` vs `Edited` detection for `write_file`.
+- **Provider Roadmap (`docs/roadmap.md`):** documents providers not supported yet and why.
+
+### Fixed
+- **Reasoning Models & SSE Forwarding:** `json_reply_to_sse` now preserves `reasoning_content` (and `reasoning`) plus `usage` after non-streaming MCP/tool loops; SSE aggregator and activity emitter accept both `delta.reasoning_content` and `delta.reasoning`.
+- **Tool Loop Wrap-Up:** raised `MAX_MCP_ROUNDS` from `8` to `12` and added an explicit wrap-up directive before the final turn so open-weights models (Nemotron, Qwen, DeepSeek) summarize cleanly instead of emitting raw `<tool_call>` XML.
+- **OAuth Local Callback CORS:** local callback listener now responds to `OPTIONS` preflight requests and includes `Access-Control-Allow-Origin` and `Access-Control-Allow-Private-Network: true`.
+- **Antigravity Model Routing:** preserved exact model name for Antigravity `gemini-3.8-flash` models.
 
 ## [0.8.0] - 2026-11-22
 

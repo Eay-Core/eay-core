@@ -2,17 +2,16 @@
 
 All notable changes to **eay-gateway** are listed below.
 
-## Unreleased
+## v0.9.0 — 2026-11-24
 
-- **20 new API-key providers:** Alibaba (Coding, Model Studio, Token Plan), API.airforce, B.AI, Baidu Qianfan, Bazaarlink, BluesMinds, DeepRelay, Kilo Gateway, LLM7, Morph, OpenDesign Go, QwenCloud, SenseNova, Synthetic, Tencent Hunyuan, and TokenRouter. See [Providers](providers.md).
-- **Web search and fetch:** new `POST /v1/search` and `POST /v1/fetch` over 14 search providers (Tavily, Exa, Brave, Serper, Jina Reader, Firecrawl, …).
-- **TTS, STT and image providers:** ElevenLabs, Cartesia, PlayHT, Fish Audio, Inworld, Deepgram, AssemblyAI, Coqui, Tortoise, Black Forest Labs, Stability AI, fal.ai, Runway, SD WebUI, NanoBanana and Recraft, all through the usual OpenAI endpoints.
-- **Trae SOLO:** sign in with Trae for text chat with its hosted models.
+- **Web & Deep Search (`POST /v1/search`, `POST /v1/fetch`, `x-eay-web-search`):** 14 search & fetch providers (Tavily, Exa, Brave, Serper, Jina Reader, Firecrawl, …) plus built-in `web_search` & `web_fetch` agent tools enabled via `x-eay-web-search: true` with zero-key live fallback (`bing-news` → `google-news` → `wikipedia` + `jina-reader`) and automatic current-date context.
+- **21 New Chat & LLM API-Key Providers:** Alibaba (Coding, Model Studio, Token Plan), API.airforce, AWS Bedrock, B.AI, Baidu Qianfan, Bazaarlink, BluesMinds, DeepRelay, Kilo Gateway, LLM7, Morph, OpenDesign Go, QwenCloud, SenseNova, Synthetic, Tencent Hunyuan, and TokenRouter. See [Providers](providers.md).
+- **21 Native Media, Audio & Embeddings Providers:** ElevenLabs, Cartesia, PlayHT, Fish Audio, Inworld, Deepgram, AssemblyAI, Coqui, Tortoise, Black Forest Labs, Stability AI, fal.ai, Runway, SD WebUI, NanoBanana, Recraft, Voyage AI, Jina AI, and self-hosted embedding / STT / TTS servers — all via standard OpenAI `/v1/audio/*`, `/v1/images/generations`, and `/v1/embeddings` endpoints.
+- **5 New OAuth Subscription Logins:** CodeBuddy (China & Intl), Z.ai GLM Coding Plan, Trae SOLO (experimental, with `Cloud-IDE-JWT` paste-token fallback), and Zed (experimental), plus CORS/Private Network Access support on the local OAuth callback listener.
+- **Hybrid Dual-Store Project Footprint (`.eay/`):** automatically flushes project sessions and `.eay/rules.md` to `<project.root>/.eay/` alongside SQLite.
+- **Live Plan Checklist & Rich Tool Diffs:** built-in `update_steps` tool emitting `plan_steps` SSE events, plus `path`, `from_path`, compact `diff` previews, and `output_preview` in `ActivityMeta`.
+- **Reasoning & Tool Loop Fixes:** preserved `reasoning_content` / `reasoning` and `usage` in `json_reply_to_sse`, raised `MAX_MCP_ROUNDS` to 12 with a clean wrap-up directive, and preserved exact Antigravity `gemini-3.8-flash` model names.
 - **[Provider roadmap](roadmap.md):** what's not supported yet, and why.
-- **Zed:** sign in with Zed and use its hosted Claude, GPT, Gemini and Grok models.
-- **New subscription logins:** CodeBuddy (China and international) and the Z.ai GLM Coding Plan.
-- **AWS Bedrock** (OpenAI-compatible endpoint, Bedrock API key).
-- **Embedding and audio providers:** Voyage AI, Jina AI, and self-hosted embedding / speech-to-text / text-to-speech servers.
 
 ## v0.8.0 — 2026-11-22
 

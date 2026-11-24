@@ -353,6 +353,13 @@ pub fn spawn_callback_listener(
                         if let Ok(Ok(n)) = read {
                             let req_text = String::from_utf8_lossy(&buffer[..n]);
                             let first_line = req_text.lines().next().unwrap_or("");
+                            let method = first_line.split_whitespace().next().unwrap_or("");
+                            if method == "OPTIONS" {
+                                let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                                let _ = stream.write_all(resp.as_bytes()).await;
+                                let _ = stream.flush().await;
+                                continue;
+                            }
                             let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("");
 
                             if let Some(pos) = path_and_query.find('?') {
@@ -409,7 +416,7 @@ pub fn spawn_callback_listener(
                                     match exchange_res {
                                         Ok(_) => {
                                             let body = format_oauth_result_page(true, "Your account is now connected to eay-gateway.<br>You can close this tab and return to your app.");
-                                            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+                                            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
                                             let _ = stream.write_all(resp.as_bytes()).await;
                                             let _ = stream.flush().await;
                                             tracing::info!("[oauth] Callback completed successfully for {}", provider);

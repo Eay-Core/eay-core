@@ -47,15 +47,22 @@ fn candidates(engine: &GatewayEngine, ops: &[&str], wanted: Option<&str>) -> Res
         .iter()
         .filter(|p| p.family == SEARCH && ops.contains(&p.id) && wanted.map(|w| w == p.id).unwrap_or(true))
         .filter_map(|p| {
-            let rec = engine.store.get_provider_record(p.id)?;
-            if !rec.enabled {
-                return None;
+            let rec = engine.store.get_provider_record(p.id);
+            // Public HTTPS zero-key readers (like `jina-reader`) work out of the box unless explicitly paused.
+            let is_public_zero_key = !p.needs_key && p.base_url.starts_with("https://");
+            match &rec {
+                Some(r) if !r.enabled => return None,
+                None if !is_public_zero_key => return None,
+                _ => {}
             }
             let key = engine.store.get_provider_key(p.id).unwrap_or_default();
             if p.needs_key && key.is_empty() {
                 return None;
             }
-            let base = rec.base_url.filter(|b| !b.trim().is_empty()).unwrap_or_else(|| p.base_url.to_string());
+            let base = rec
+                .and_then(|r| r.base_url)
+                .filter(|b| !b.trim().is_empty())
+                .unwrap_or_else(|| p.base_url.to_string());
             Some((p, key, base.trim_end_matches('/').to_string()))
         })
         .collect();
@@ -209,6 +216,278 @@ async fn first_ok<T>(
     Err(err(502, format!("No search provider could respond: {last}")))
 }
 
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_basic_html(input: &str) -> String {
+    let mut no_tags = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => no_tags.push(ch),
+            _ => {}
+        }
+    }
+    no_tags
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_xml_tag<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let end = block[start..].find(&close)? + start;
+    Some(block[start..end].trim())
+}
+
+/// Fast, ISP-friendly zero-key search fallback:
+/// 1. Bing News RSS (`bing.com/news/search?format=rss`) — real articles with unwrapped direct URLs & dates.
+/// 2. Google News RSS (`news.google.com/rss/search`) — secondary live news & current events index.
+/// 3. Wikipedia API (`en.wikipedia.org/w/api.php`) — reliable general/technical knowledge fallback.
+/// 4. DuckDuckGo HTML — final fallback in regions where DuckDuckGo is reachable.
+/// (Never uses `www.bing.com/search?format=rss`, which serves anti-bot decoy results.)
+async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -> Result<(&'static str, Vec<Value>), ChatError> {
+    let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+    // 1. Bing News RSS (direct unwrapped URLs, real snippets & timestamps)
+    if let Ok(resp) = client
+        .get("https://www.bing.com/news/search")
+        .header("User-Agent", ua)
+        .query(&[("q", q), ("format", "rss"), ("count", &n.to_string())])
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(xml) = resp.text().await {
+                let mut items = Vec::new();
+                for item_block in xml.split("<item>").skip(1) {
+                    if items.len() >= n {
+                        break;
+                    }
+                    let Some(end_idx) = item_block.find("</item>") else { continue };
+                    let inner = &item_block[..end_idx];
+                    let Some(raw_link) = extract_xml_tag(inner, "link").map(decode_basic_html) else {
+                        continue;
+                    };
+                    let url = if let Some(u_pos) = raw_link.find("url=") {
+                        let enc = raw_link[u_pos + 4..].split('&').next().unwrap_or("");
+                        percent_decode(enc)
+                    } else {
+                        raw_link
+                    };
+                    if !url.starts_with("http") {
+                        continue;
+                    }
+                    let title = extract_xml_tag(inner, "title").map(decode_basic_html).unwrap_or_default();
+                    let snippet = extract_xml_tag(inner, "description").map(decode_basic_html).unwrap_or_default();
+                    let published = extract_xml_tag(inner, "pubDate").map(decode_basic_html);
+                    items.push(json!({
+                        "title": title,
+                        "url": url,
+                        "snippet": snippet,
+                        "published_at": published,
+                        "score": Value::Null
+                    }));
+                }
+                if !items.is_empty() {
+                    return Ok(("bing-news", items));
+                }
+            }
+        }
+    }
+
+    // 2. Google News RSS
+    if let Ok(resp) = client
+        .get("https://news.google.com/rss/search")
+        .header("User-Agent", ua)
+        .query(&[("q", q), ("hl", "en-US"), ("gl", "US"), ("ceid", "US:en")])
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(xml) = resp.text().await {
+                let mut items = Vec::new();
+                for item_block in xml.split("<item>").skip(1) {
+                    if items.len() >= n {
+                        break;
+                    }
+                    let Some(end_idx) = item_block.find("</item>") else { continue };
+                    let inner = &item_block[..end_idx];
+                    let Some(url) = extract_xml_tag(inner, "link").map(decode_basic_html).filter(|u| u.starts_with("http")) else {
+                        continue;
+                    };
+                    let title = extract_xml_tag(inner, "title").map(decode_basic_html).unwrap_or_default();
+                    let snippet = extract_xml_tag(inner, "description").map(decode_basic_html).unwrap_or_default();
+                    let published = extract_xml_tag(inner, "pubDate").map(decode_basic_html);
+                    items.push(json!({
+                        "title": title,
+                        "url": url,
+                        "snippet": snippet,
+                        "published_at": published,
+                        "score": Value::Null
+                    }));
+                }
+                if !items.is_empty() {
+                    return Ok(("google-news", items));
+                }
+            }
+        }
+    }
+
+    // 3. Wikipedia Search API (general/technical knowledge when no news hits)
+    if let Ok(resp) = client
+        .get("https://en.wikipedia.org/w/api.php")
+        .header("User-Agent", "eay-gateway/0.8 (https://github.com/nannndev/eay-gateway)")
+        .query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", q),
+            ("srlimit", &n.to_string()),
+            ("format", "json"),
+        ])
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                let items: Vec<Value> = v["query"]["search"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take(n)
+                    .map(|it| {
+                        let title = it["title"].as_str().unwrap_or("").to_string();
+                        let slug = title.replace(' ', "_");
+                        let url = format!("https://en.wikipedia.org/wiki/{slug}");
+                        let snippet = decode_basic_html(it["snippet"].as_str().unwrap_or(""));
+                        json!({
+                            "title": title,
+                            "url": url,
+                            "snippet": snippet,
+                            "published_at": it["timestamp"].as_str(),
+                            "score": Value::Null
+                        })
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    return Ok(("wikipedia", items));
+                }
+            }
+        }
+    }
+
+    let ddg = duckduckgo_fallback(client, q, n).await?;
+    Ok(("duckduckgo", ddg))
+}
+async fn duckduckgo_fallback(client: &reqwest::Client, q: &str, n: usize) -> Result<Vec<Value>, ChatError> {
+    let html = client
+        .post("https://html.duckduckgo.com/html/")
+        .header(
+            "User-Agent",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .form(&[("q", q)])
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| err(502, format!("Web search fallback failed: {e}")))?
+        .text()
+        .await
+        .map_err(|e| err(502, format!("Web search fallback unreadable: {e}")))?;
+
+    let mut out = Vec::new();
+    for block in html.split("class=\"result__body\"").skip(1) {
+        if out.len() >= n {
+            break;
+        }
+        let Some(a_idx) = block.find("class=\"result__a\"") else { continue };
+        let after_a = &block[a_idx..];
+        let href = after_a
+            .find("href=\"")
+            .and_then(|h| {
+                let s = &after_a[h + 6..];
+                s.find('"').map(|end| &s[..end])
+            })
+            .unwrap_or("")
+            .replace("&amp;", "&");
+        if href.is_empty() {
+            continue;
+        }
+        let url = if let Some(uddg_pos) = href.find("uddg=") {
+            let enc = href[uddg_pos + 5..].split('&').next().unwrap_or("");
+            percent_decode(enc)
+        } else if href.starts_with("//") {
+            format!("https:{href}")
+        } else {
+            href
+        };
+        if !url.starts_with("http") {
+            continue;
+        }
+        let title_raw = after_a
+            .find('>')
+            .and_then(|gt| {
+                let s = &after_a[gt + 1..];
+                s.find("</a>").map(|end| &s[..end])
+            })
+            .unwrap_or("");
+        let title = decode_basic_html(title_raw);
+        let snippet_raw = block
+            .find("class=\"result__snippet\"")
+            .and_then(|sn| {
+                let s = &block[sn..];
+                let gt = s.find('>')?;
+                let inner = &s[gt + 1..];
+                inner.find("</a>").or_else(|| inner.find("</div>")).map(|end| &inner[..end])
+            })
+            .unwrap_or("");
+        let snippet = decode_basic_html(snippet_raw);
+        out.push(json!({
+            "title": title,
+            "url": url,
+            "snippet": snippet,
+            "published_at": Value::Null,
+            "score": Value::Null
+        }));
+    }
+    Ok(out)
+}
+
 pub async fn web_search(engine: &GatewayEngine, req: SearchRequest) -> Result<Value, ChatError> {
     let q = req.query.trim();
     if q.is_empty() {
@@ -216,15 +495,114 @@ pub async fn web_search(engine: &GatewayEngine, req: SearchRequest) -> Result<Va
     }
     let n = req.max_results.unwrap_or(5).clamp(1, 20);
     let news = req.search_type.as_deref() == Some("news");
-    let cands = candidates(engine, SEARCH_PROVIDERS, req.provider.as_deref())?;
-    let (p, results) = first_ok(
-        engine,
-        cands,
-        |c, p, key, base| search_request(c, p.id, key, base, q, n, news),
-        |p, body| serde_json::from_str::<Value>(body).ok().map(|v| normalize_search(p.id, &v, news, n as usize)),
-    )
-    .await?;
-    Ok(json!({ "provider": p.id, "query": q, "results": results }))
+    match candidates(engine, SEARCH_PROVIDERS, req.provider.as_deref()) {
+        Ok(cands) => {
+            let (p, results) = first_ok(
+                engine,
+                cands,
+                |c, p, key, base| search_request(c, p.id, key, base, q, n, news),
+                |p, body| serde_json::from_str::<Value>(body).ok().map(|v| normalize_search(p.id, &v, news, n as usize)),
+            )
+            .await?;
+            Ok(json!({ "provider": p.id, "query": q, "results": results }))
+        }
+        Err(_) if req.provider.as_deref().map(str::trim).unwrap_or("").is_empty() => {
+            let (prov, results) = zero_key_search_fallback(&engine.http_client, q, n as usize).await?;
+            Ok(json!({ "provider": prov, "query": q, "results": results }))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub const WEB_SERVER: &str = "eay_web";
+
+/// Built-in `eay_web` agent tools (`web_search` and `web_fetch`) exposed when `x-eay-web-search: true`.
+pub fn tools() -> (Vec<Value>, crate::mcp::McpToolIndex) {
+    let mut index = crate::mcp::McpToolIndex::default();
+    let search_name = index.insert_with(WEB_SERVER, "web_search", true);
+    let fetch_name = index.insert_with(WEB_SERVER, "web_fetch", true);
+    let defs = vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": search_name,
+                "description": "Search the live web for up-to-date facts, documentation, news, or libraries. Returns ranked titles, URLs, and snippets.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Concise search query" },
+                        "max_results": { "type": "integer", "description": "Number of results to return (default 6, max 15)" },
+                        "search_type": { "type": "string", "enum": ["web", "news"], "description": "General web search (default) or recent news" }
+                    },
+                    "required": ["query"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": fetch_name,
+                "description": "Read the full content of a web page URL as clean Markdown. Use this to inspect promising search results, documentation pages, or user-provided links.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": { "type": "string", "description": "Full http:// or https:// URL to read" }
+                    },
+                    "required": ["url"]
+                }
+            }
+        }),
+    ];
+    (defs, index)
+}
+
+pub async fn call_tool(engine: &GatewayEngine, tool: &str, args: &Value) -> String {
+    match tool {
+        "web_search" => {
+            let query = args["query"].as_str().unwrap_or("").to_string();
+            let max_results = args["max_results"].as_u64().map(|n| n.clamp(1, 15) as u32).or(Some(6));
+            let search_type = args["search_type"].as_str().map(String::from);
+            match web_search(engine, SearchRequest { query, provider: None, max_results, search_type }).await {
+                Ok(val) => {
+                    let prov = val["provider"].as_str().unwrap_or("web");
+                    let items = val["results"].as_array().cloned().unwrap_or_default();
+                    if items.is_empty() {
+                        return format!("No web search results found (via {prov}). Try a broader query.");
+                    }
+                    let mut out = format!("Web search results (via {prov}):\n\n");
+                    for (idx, it) in items.iter().enumerate() {
+                        let title = it["title"].as_str().unwrap_or("(untitled)");
+                        let url = it["url"].as_str().unwrap_or("");
+                        let snippet = it["snippet"].as_str().unwrap_or("");
+                        out.push_str(&format!("{}. [{}]({})\n", idx + 1, title, url));
+                        if !snippet.is_empty() {
+                            out.push_str(&format!("   {}\n", snippet));
+                        }
+                    }
+                    out
+                }
+                Err(e) => format!("Web search error: {}", e.body["error"]["message"].as_str().unwrap_or("failed")),
+            }
+        }
+        "web_fetch" => {
+            let url = args["url"].as_str().unwrap_or("").to_string();
+            match web_fetch(engine, FetchRequest { url: url.clone(), provider: None, format: Some("markdown".into()) }).await {
+                Ok(val) => {
+                    let title = val["title"].as_str().unwrap_or("");
+                    let content = val["content"].as_str().unwrap_or("");
+                    let clipped: String = content.chars().take(24_000).collect();
+                    let suffix = if content.chars().count() > 24_000 { "\n\n… [content truncated at 24,000 chars]" } else { "" };
+                    if title.is_empty() {
+                        format!("Source: {url}\n\n{clipped}{suffix}")
+                    } else {
+                        format!("# {title}\nSource: {url}\n\n{clipped}{suffix}")
+                    }
+                }
+                Err(e) => format!("Web fetch error for {url}: {}", e.body["error"]["message"].as_str().unwrap_or("failed")),
+            }
+        }
+        other => format!("Unknown web tool: {other}"),
+    }
 }
 
 pub async fn web_fetch(engine: &GatewayEngine, req: FetchRequest) -> Result<Value, ChatError> {

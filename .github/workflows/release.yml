@@ -73,6 +73,7 @@ jobs:
     # No Mac needed: llvm-lipo builds the universal binary on Linux.
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -90,10 +91,27 @@ jobs:
           [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || { echo "universal binary is missing an arch"; exit 1; }
           chmod +x eay-gateway-*-darwin eay-gateway-*-linux-*
           sha256sum eay-gateway-* > SHA256SUMS.txt
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          ver="${GITHUB_REF_NAME#v}"
+          awk -v ver="$ver" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            rm -f release-notes.md
+          fi
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          if [ -s release-notes.md ]; then
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+          fi
 
   docker:
     name: Container image (ghcr.io)

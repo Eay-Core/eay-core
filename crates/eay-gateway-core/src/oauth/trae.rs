@@ -144,9 +144,26 @@ pub async fn complete_trae_flow(
     if let Some(e) = field(&["error", "error_code", "errorCode"]) {
         return Err(format!("Trae login failed: {e}"));
     }
-    let refresh = field(&["refreshToken", "refresh_token", "RefreshToken"]).ok_or("Trae callback has no refresh token")?;
-    let cloudide = field(&["x-cloudide-token", "xCloudideToken", "accessToken", "access_token", "token"]);
-    let (at, rt, exp) = exchange(client, &refresh, cloudide.as_deref(), now_ms).await?;
+    let trimmed = query.trim();
+    let looks_like_callback = (trimmed.contains('?') || trimmed.contains('=') || trimmed.contains('&'))
+        && (trimmed.contains("refreshToken") || trimmed.contains("refresh_token") || trimmed.contains("RefreshToken"));
+    let (at, rt, exp) = if looks_like_callback {
+        let refresh = field(&["refreshToken", "refresh_token", "RefreshToken"]).ok_or("Trae callback has no refresh token")?;
+        let cloudide = field(&["x-cloudide-token", "xCloudideToken", "accessToken", "access_token", "token"]);
+        exchange(client, &refresh, cloudide.as_deref(), now_ms).await?
+    } else {
+        // Paste-token fallback: allow pasting a raw Cloud-IDE-JWT or Bearer token directly
+        let clean = trimmed
+            .strip_prefix("Cloud-IDE-JWT ")
+            .or_else(|| trimmed.strip_prefix("Bearer "))
+            .or_else(|| trimmed.strip_prefix("bearer "))
+            .unwrap_or(trimmed)
+            .trim();
+        if clean.is_empty() {
+            return Err("Trae callback has no refresh token or Cloud-IDE-JWT".into());
+        }
+        (clean.to_string(), String::new(), now_ms + 14 * 86_400_000)
+    };
     let info = post_first(client, "/cloudide/api/v3/trae/GetUserInfo", &json!({}), Some(&at), &[&["Result"]]).await.unwrap_or(json!({}));
     let ai_region = pick(&info, &[&["Result", "AIRegion"], &["Result", "aiRegion"]]).unwrap_or_else(|| "US-East".into());
     let r = ai_region.to_lowercase();
