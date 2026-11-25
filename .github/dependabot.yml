@@ -4,14 +4,34 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
     labels:
       - "dependencies"
+    groups:
+      cargo-patch-minor:
+        update-types:
+          - "patch"
+    ignore:
+      # Ignore breaking 0.x major transitions until upstream ecosystems align
+      - dependency-name: "rusqlite"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "aes-gcm"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "sha2"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "base64"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "parking_lot"
+        update-types: ["version-update:semver-minor"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 1
     labels:
       - "dependencies"
+    groups:
+      github-actions:
+        patterns:
+          - "*"

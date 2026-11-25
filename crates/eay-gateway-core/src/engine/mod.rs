@@ -1829,7 +1829,7 @@ impl GatewayEngine {
         if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
             msgs.insert(0, json!({ "role": "system", "content": combined }));
         }
-        true
+        has_catalog
     }
 }
 
