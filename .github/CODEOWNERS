@@ -1,0 +1,7 @@
+# Default owners for everything in eay-core
+* @nannndev @Eay-Core/core-maintainers
+
+# Core Rust engine, OAuth, store & security cipher
+/crates/eay-gateway-core/ @nannndev @Eay-Core/core-maintainers
+/crates/eay-gateway/ @nannndev @Eay-Core/core-maintainers
+/.github/workflows/ @nannndev @Eay-Core/core-maintainers
