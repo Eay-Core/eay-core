@@ -1,6 +1,6 @@
 # Provider roadmap
 
-Providers that other gateways support but eay-gateway does not yet, and why. Everything already
+Providers that other gateways support but `eay-core` does not yet, and why. Everything already
 supported is listed under [Providers](providers.md).
 
 ## Next up

@@ -30,17 +30,20 @@ jobs:
       - run: npm ci
       - run: npm run docs:build
         env:
-          DOCS_BASE: /eay-gateway/
-      - uses: actions/upload-pages-artifact@v3
+          DOCS_BASE: /eay-core/
+      - uses: actions/upload-pages-artifact@v4
         with:
           path: docs/.vitepress/dist
 
   deploy:
+    if: ${{ !github.event.repository.private }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - id: deployment
+      - name: Deploy to GitHub Pages
+        id: deployment
         uses: actions/deploy-pages@v4
+

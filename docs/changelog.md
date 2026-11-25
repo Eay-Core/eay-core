@@ -1,6 +1,14 @@
 # Changelog
 
-All notable changes to **eay-gateway** are listed below.
+All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
+
+## v0.10.0 — 2026-11-25
+
+- **Rebrand to `eay-core` (Every AI, Yours):** repository renamed from `eay-gateway` to `eay-core` as the core engine of the `eay-*` ecosystem (`eay-core`, `eay-workspace`, `eay-battle`), keeping the `eay-gateway` CLI binary and `~/.eay-gateway` data directory backward-compatible.
+- **Interactive Follow-Up Questions (`eay_ask_user`):** built-in `eay_ask_user` tool allowing root agents (`depth == 0`) in interactive sessions to pause execution and request structured answers (`GET /gateway/questions`, `POST /gateway/questions/:id`) with `awaiting_answer` / `answered` SSE events and Q&A summary metadata.
+- **Smart Tool Loop Guard:** replaced the fixed `MAX_MCP_ROUNDS = 12` limit with an adaptive loop guard (ceiling 100 rounds, stuck-loop detection after 3 identical rounds or 4 consecutive error rounds, and periodic context compaction every 12 rounds).
+- **Generic MCP OAuth 2.0, Progressive Skills & Per-Account Usage:** generic MCP OAuth 2.0 discovery, Gemini JSON schema sanitizer, progressive on-demand skill loading (`mcp__eay_skills__read_skill`), subagent skill inheritance, and skill `source` column metadata.
+- **Local Provider Status Fix:** no-key local providers (Ollama, Coqui, SearXNG) only report `connected: true` when a custom base URL is configured or a health check has succeeded.
 
 ## v0.9.0 — 2026-11-24
 

@@ -400,7 +400,7 @@ async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -
     // 3. Wikipedia Search API (general/technical knowledge when no news hits)
     if let Ok(resp) = client
         .get("https://en.wikipedia.org/w/api.php")
-        .header("User-Agent", "eay-gateway/0.8 (https://github.com/nannndev/eay-gateway)")
+        .header("User-Agent", "eay-gateway/0.10 (https://github.com/Eay-Core/eay-core)")
         .query(&[("action", "query"), ("list", "search"), ("srsearch", q), ("srlimit", &n.to_string()), ("format", "json")])
         .timeout(Duration::from_secs(15))
         .send()

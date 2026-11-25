@@ -115,7 +115,7 @@ Full module and API reference: [Core library](/core).
 
 ```toml
 [dependencies]
-eay-gateway-core = { git = "https://github.com/nannndev/eay-gateway" }
+eay-gateway-core = { git = "https://github.com/Eay-Core/eay-core" }
 ```
 
 ```rust

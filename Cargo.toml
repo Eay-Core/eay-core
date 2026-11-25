@@ -6,7 +6,7 @@ members = ["crates/eay-gateway-core", "crates/eay-gateway"]
 version = "0.10.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/nannndev/eay-gateway"
+repository = "https://github.com/Eay-Core/eay-core"
 
 [workspace.dependencies]
 eay-gateway-core = { path = "crates/eay-gateway-core" }

@@ -1,7 +1,7 @@
 # Integrations
 
-eay-gateway is a local HTTP server. Anything that can call the OpenAI or Anthropic API can use it:
-change the base URL, keep your code. The gateway picks a connected account, fails over when one is
+**`eay-core`** (running as the local `eay-gateway` daemon) is a local HTTP server. Anything that can call the OpenAI or Anthropic API can use it:
+change the base URL, keep your code. The runtime picks a connected account, fails over when one is
 rate-limited, and tracks usage.
 
 | | Base URL | Protocol |
@@ -159,7 +159,7 @@ Your users never install eay-gateway themselves; your app brings it.
 | Your app | How it gets the gateway |
 |---|---|
 | Desktop or CLI app | Bundle the binary for each OS you ship (below) |
-| Self-hosted web app (users install it on their own server) | Add the `ghcr.io/nannndev/eay-gateway` service to your `docker-compose.yml`, or have your installer download the static Linux binary |
+| Self-hosted web app (users install it on their own server) | Add the `ghcr.io/eay-core/eay-core` service to your `docker-compose.yml`, or have your installer download the static Linux binary |
 | Hosted web app, mobile app, browser extension | Run one gateway on your server; your app calls your server |
 
 Pin a version (for example `v0.3.1`) and check downloads against the release's `SHA256SUMS.txt`.

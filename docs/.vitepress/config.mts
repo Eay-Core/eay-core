@@ -1,8 +1,8 @@
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
-  title: 'eay-gateway',
-  description: 'One local, OpenAI-compatible endpoint for all your AI subscriptions and API keys.',
+  title: 'eay-core',
+  description: 'Every AI, Yours. One local, OpenAI- and Anthropic-compatible runtime for all your AI subscriptions, API keys, agents, and tools.',
   base: process.env.DOCS_BASE || '/',
   appearance: 'force-dark',
   head: [
@@ -11,13 +11,15 @@ export default defineConfig({
   ],
   themeConfig: {
     logo: '/logo.svg',
-    siteTitle: 'eay-gateway',
+    siteTitle: 'eay-core',
     nav: [
       { text: 'Home', link: '/' },
+      { text: 'Brand', link: '/brand' },
       { text: 'Getting Started', link: '/getting-started' },
       {
         text: 'Guides',
         items: [
+          { text: 'Brand & Ecosystem', link: '/brand' },
           { text: 'Integrations', link: '/integrations' },
           { text: 'Routing & Failover', link: '/routing' },
           { text: 'Providers & Logins', link: '/providers' },
@@ -37,8 +39,9 @@ export default defineConfig({
     ],
     sidebar: [
       {
-        text: 'Getting Started',
+        text: 'Overview',
         items: [
+          { text: 'Brand & Ecosystem', link: '/brand' },
           { text: 'Quick Start', link: '/getting-started' },
           { text: 'Integrations', link: '/integrations' },
           { text: 'Configuration', link: '/configuration' },
@@ -64,11 +67,11 @@ export default defineConfig({
       },
     ],
     socialLinks: [
-      { icon: 'github', link: 'https://github.com/nannndev/eay-gateway' },
+      { icon: 'github', link: 'https://github.com/Eay-Core/eay-core' },
     ],
     footer: {
-      message: 'Released under the MIT License.',
-      copyright: 'Copyright © 2026 eay-gateway contributors',
+      message: 'Every AI, Yours. Released under the MIT License.',
+      copyright: 'Copyright © 2026 EAY contributors',
     },
     search: {
       provider: 'local',

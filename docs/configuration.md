@@ -15,11 +15,9 @@
 | `service install\|uninstall\|status` | | | Start at login (see [Getting started](getting-started.md#start-at-login)) |
 | `-h`, `--help` | | | |
 
-## Web console and browser access
+## Web workspace and browser access
 
-The gateway has no web UI of its own; `GET /` returns a short JSON description. The web console is
-a separate app, [eay-console](https://github.com/nannndev/eay-console), that calls the gateway's API
-from the browser.
+The daemon has no embedded web UI of its own; `GET /` returns a short JSON description. The flagship workspace UI is a separate app, [eay-workspace](https://github.com/Eay-Core/eay-workspace), that calls the daemon's API from the browser.
 
 Browsers send an `Origin` header, and the gateway only answers origins it trusts:
 

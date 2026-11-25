@@ -1,34 +1,61 @@
-# eay-gateway
+# eay-core
 
-One local, OpenAI-, Anthropic-, and Responses-compatible AI gateway for all your subscriptions and API keys — with multimodal routing, reusable Skills/Agents, guardrails, MCP tools, and live subagent activity. The web console is a separate app: [eay-console](https://github.com/nannndev/eay-console).
+> **Every AI, Yours.** — One Core. Every AI Tool.
 
-Point **Claude Code**, **Codex**, **Cursor**, **OpenNotchi**, or any OpenAI/Anthropic SDK at `http://127.0.0.1:20129`.
-The gateway sends each request to one of your connected accounts and automatically fails over to the next one when an account is rate-limited, out of quota, or down.
+**`eay-core`** (formerly `eay-gateway`) is the local-first AI runtime, multi-provider routing engine, and multi-agent orchestrator at the heart of the **EAY** ecosystem.
+
+It exposes a single local, OpenAI-, Anthropic-, and Responses-compatible endpoint (`http://127.0.0.1:20129`) unifying all your AI subscriptions and API keys — complete with automatic failover, progressive Skills, Agent Teams, project workspaces, MCP tools, guardrails, and real-time subagent activity over SSE.
+
+Point **[eay-workspace](https://github.com/Eay-Core/eay-workspace)**, **Claude Code**, **Codex**, **Cursor**, **OpenNotchi**, or any OpenAI/Anthropic SDK at `http://127.0.0.1:20129`. **`eay-core`** routes every turn to your best available account and automatically fails over when an account hits a rate limit, runs out of quota, or goes down.
+
+---
+
+## Why EAY?
+
+**EAY** is a pure brand mark — phonetically close to *"AI"*, short, fast to type in a terminal, and free from forced acronyms:
+
+- **Every AI, Yours.** — Combine subscription logins and pay-per-token API keys under one endpoint you fully control.
+- **Own Your AI Stack.** — Local-first, self-hosted, BYOK & OAuth subscriptions, AES-256-GCM encrypted credentials at rest, zero vendor lock-in.
+- **One Core. Every AI Tool.** — One central engine (`eay-core`) powering first-party apps and external developer tools alike.
+- **AI, On Your Terms.** — Custom routing combos, per-key token/USD budgets, tool approval gates, and portable `.eay/` project memory.
+
+### The `eay-*` Ecosystem
+
+| Project | Role |
+|---|---|
+| **`eay-core`** | The brain & local Rust runtime (routing engine, OAuth/API providers, MCP host, agents, skills, project workspace APIs). Ships the `eay-gateway` daemon binary and `eay-gateway-core` Rust library. |
+| **`eay-workspace`** | Flagship workspace for vibe coding, deep research, multi-agent orchestration, and live preview. |
+| **`eay-battle`** | Side-by-side multi-model arena and prompt evaluation studio powered by `eay-core`. |
+| **`eay-*`** | Modular ecosystem convention (`eay-cli`, `eay-flow`, `eay-studio`, …) built on top of `eay-core`. |
+
+---
 
 ## Key Features
 
-- **14 subscription logins** (Claude, ChatGPT/Codex, GitHub Copilot, Gemini CLI, Kimi, Cline, Kiro, …)
-  and **52 API-key providers** (OpenAI, Anthropic, DeepSeek, OpenRouter, Groq, NVIDIA, …)
+- **19 subscription logins** (Claude, ChatGPT/Codex, GitHub Copilot, Gemini CLI, Antigravity, Kimi, Cline, Kiro, CodeBuddy, GLM Coding Plan, Trae, Zed, …) and **70+ API-key, search & media providers** (OpenAI, Anthropic, DeepSeek, OpenRouter, Groq, NVIDIA, AWS Bedrock, Tavily, Exa, ElevenLabs, FLUX, …)
 - **Multi-protocol endpoints:**
   - `POST /v1/chat/completions` (OpenAI Chat Completions)
   - `POST /v1/messages` (Anthropic native — plug-and-play for Claude Code & Anthropic SDKs)
   - `POST /v1/responses` (OpenAI Responses API)
   - `POST /v1/embeddings`, `/v1/images/generations`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/audio/translations`
-- **Thinking everywhere:** Claude Code's "think hard", OpenAI `reasoning_effort` and Codex `reasoning.effort` reach Claude, Codex, Gemini and OpenAI-compatible providers; reasoning streams back to the client
-- **Smart Routing & Failover:** `auto`, `<alias>/auto`, custom combos (`auto/coding`), priority / round-robin / fill-first, and automatic cooldowns after rate limits
-- **Multimodal & Code-Ready:** Translates images, PDFs, video, and audio across Anthropic, Gemini, and Codex; automatically decodes plain-text/code file attachments for text-only models and skips text-only providers when `auto` receives binary media
-- **Agents, Skills & Session Memory:**
-  - Reusable **Skills** (`+skill`, `x-eay-skills` including `*` for all enabled skills, `SKILL.md` upload, and `skills.sh` leaderboard marketplace)
-  - **Agent Profiles** (`agent/<name>`) combining model/combo, skills, personality, tuning and a tool policy
-  - **Session Memory** via `x-eay-session-id`, private per key, browsable through `GET /gateway/sessions`. A session can remember a roster (`x-eay-team`); two sessions may share that roster and still keep separate chats
-- **Project Workspaces:** attach a local folder (`root`) to a project for confined file CRUD, recursive `@file` indexing, global search, full Git source control (status, diffs, stage/commit/branches/stash/log), an interactive project terminal, and built-in `eay_project` tools
-- **Multi-agent:** subagents you start (cancel, wait, parent trees, history) or that the model starts itself with the `eay_delegate` tool, including several at once and saved agents (`agent/reviewer`). Cancelling a run stops the runs under it. Children never get more permission than their parent and stop at three levels
-- **Tool control for gateway-run tools:** per agent, virtual key, or per-request headers (`x-eay-tool-mode`, `x-eay-approval`), with `read_only` / allow / deny lists and **manual approval** (`manual` or `manual_for_writes`) with Approve/Deny in the console. Coding apps keep their own permission modes
-- **Guardrails & Budgets:** Virtual keys (`gw-sk-…`) with per-key `allowed_providers`, `rate_limit_per_min`, `max_concurrent`, `max_tokens_budget`, `max_cost_usd`, private session memory, plus optional secret redaction (`x-eay-redact: true`) and context trimming (`x-eay-max-context-chars`)
-- **External MCP Connectors (`x-eay-mcp`):** Connect local `stdio` MCP servers (Filesystem, GitHub, Postgres) and Streamable HTTP remote MCP servers (Notion, Linear, Figma) with custom auth headers and automatic tool execution loops; local servers stay running between calls, and configs import straight from Claude Desktop, Claude Code, Cursor or VS Code
-- **Web Console & Live Activity:** [eay-console](https://github.com/nannndev/eay-console) (a separate web app) logs in via OAuth, shows live quotas, configures routing & combos, manages skills/agents/MCP/keys, has a Playground, and watches **real-time subagent & request phases** (`preparing`, `routing`, `thinking`, `calling_tool` with file/line/diff metadata, `awaiting_approval`, `generating`, `failover`, `completed`) over SSE
+  - `POST /v1/search` & `POST /v1/fetch` (Web & deep search with zero-key live fallback)
+- **Thinking everywhere:** Claude Code's "think hard", OpenAI `reasoning_effort`, and Codex `reasoning.effort` translate seamlessly across Claude, Codex, Gemini, and OpenAI-compatible providers; reasoning streams back to the client
+- **Smart Routing & Failover:** `auto`, `<alias>/auto`, custom combos (`auto/coding`), priority / round-robin / fill-first account strategies, and automatic quarantine cooldowns after rate limits
+- **Multimodal & Code-Ready:** Translates images, PDFs, video, and audio across Anthropic, Gemini, and Codex; automatically decodes plain-text/code attachments for text-only models and skips text-only providers when `auto` receives binary media
+- **Agents, Progressive Skills & Interactive Follow-Ups:**
+  - **Progressive Skills** (`x-eay-skills: *`, `@skill` / `/skill` mentions, `SKILL.md` upload, and live `skills.sh` leaderboard marketplace) with on-demand `mcp__eay_skills__read_skill` loading
+  - **Interactive Follow-Up Questions (`eay_ask_user`)** allowing agents to pause mid-run, ask structured multiple-choice or custom questions, and resume immediately upon user answer
+  - **Agent Profiles (`agent/<name>`) & Teams (`x-eay-team`)** combining model/combo, skills, personality, tuning, and tool policies
+  - **Session Memory** via `x-eay-session-id` + portable `.eay/` dual-store project footprint
+- **Project Workspaces:** attach a local folder (`root`) to a project for confined file CRUD, recursive `@file` indexing, global search, full Git source control (status, diffs, stage/commit/branches/stash/log), an interactive project terminal, and built-in `eay_project` tools (including live `update_steps` plan checklists)
+- **Multi-Agent Orchestration & Smart Loop Guard:** parallel subagent delegation (`eay_delegate`), shared team threads (`eay_say`), adaptive tool-loop guard (up to 100 rounds with stuck-loop detection and automatic context compaction), and hierarchical run cancellation
+- **Tool Policies & Approval Gates:** per agent, virtual key, or per-request headers (`x-eay-tool-mode`, `x-eay-approval`), with `read_only` / allow / deny lists and **manual approval** (`manual` or `manual_for_writes`)
+- **Guardrails & Budgets:** Virtual keys (`gw-sk-…`) with per-key `allowed_providers`, `rate_limit_per_min`, `max_concurrent`, `max_tokens_budget`, `max_cost_usd`, private session memory, secret redaction (`x-eay-redact: true`), and context trimming (`x-eay-max-context-chars`)
+- **External MCP Connectors (`x-eay-mcp`):** Connect local `stdio` MCP servers (Filesystem, GitHub, Postgres) and Streamable HTTP remote MCP servers (Notion, Linear, Figma) with OAuth 2.0 discovery and one-click config import from Claude Desktop, Claude Code, Cursor, or VS Code
 
-## Quick start
+---
+
+## Quick Start
 
 ```sh
 brew install nannndev/tap/eay-gateway && brew services start eay-gateway
@@ -42,10 +69,10 @@ curl -X POST http://127.0.0.1:20129/gateway/providers/deepseek/connect \
   -H 'content-type: application/json' -d '{"api_key":"sk-..."}'
 
 curl http://127.0.0.1:20129/v1/chat/completions -H 'content-type: application/json' \
-  -d '{"model":"auto","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"auto","messages":[{"role":"user","content":"Hello from eay-core!"}]}'
 ```
 
-Or point Claude Code CLI directly at the gateway:
+Or point Claude Code CLI directly at `eay-core`:
 
 ```sh
 export ANTHROPIC_BASE_URL="http://127.0.0.1:20129"
@@ -53,42 +80,46 @@ export ANTHROPIC_API_KEY="gw-sk-local"
 claude
 ```
 
-Prebuilt binaries for macOS, Windows and Linux are on the
-[releases page](https://github.com/nannndev/eay-gateway/releases). For a home server, NAS or
-Raspberry Pi there is a Docker image: see [Getting started](docs/getting-started.md#on-a-server-nas-or-raspberry-pi-docker).
+Prebuilt binaries for macOS (Universal), Windows, and Linux (static musl x64 & ARM64) are on the
+[Releases page](https://github.com/Eay-Core/eay-core/releases). For a home server, NAS, or
+Raspberry Pi, use the Docker image (`ghcr.io/eay-core/eay-core`): see [Getting started](docs/getting-started.md#on-a-server-nas-or-raspberry-pi-docker).
+
+---
 
 ## Documentation
 
-| | |
+| Guide | Description |
 |---|---|
-| [Getting started](docs/getting-started.md) | Install, run, connect accounts and keys, use it from your tools |
-| [Integrations](docs/integrations.md) | Claude Code, Codex, Cursor, Cline, SDKs (Python, TS, Go), desktop and web apps, agents, delegation and approval |
-| [Configuration](docs/configuration.md) | Flags, environment variables, data folder, sharing one gateway between apps |
-| [Routing](docs/routing.md) | Model ids, auto modes, combos, strategies, fallback and cooldown |
-| [Providers](docs/providers.md) | Every provider, its alias, how to log in, quotas and model sync |
-| [HTTP API](docs/api.md) | `/v1` inference APIs and `/gateway/<resource>` management: keys, agents, tool policies, subagents, approvals, sessions & live activity |
-| [Architecture](docs/architecture.md) | Crates and modules, request flow, storage, embedding the core in Rust |
-| [Core library](docs/core.md) | `eay-gateway-core` reference: modules, engine API, limits, store, translators, tests |
-| [Development](docs/development.md) | Building, testing, releasing, adding a provider |
+| [Brand & Ecosystem](docs/brand.md) | **EAY** brand identity, taglines, `eay-*` product architecture, and monochrome brand marks |
+| [Getting started](docs/getting-started.md) | Install, run as a login service or Docker container, connect accounts and keys |
+| [Integrations](docs/integrations.md) | `eay-workspace`, Claude Code, Codex, Cursor, Cline, SDKs (Python, TS, Go), agents & delegation |
+| [Configuration](docs/configuration.md) | CLI flags, environment variables, data folder (`~/.eay-gateway`), sharing one runtime across apps |
+| [Routing](docs/routing.md) | Model IDs, `auto` modes, combos, account strategies, fallback order, and cooldowns |
+| [Providers](docs/providers.md) | All subscription OAuth logins, API-key providers, search providers, and native media/audio endpoints |
+| [HTTP API](docs/api.md) | `/v1` inference APIs and `/gateway/<resource>` admin routes: keys, agents, projects, questions, approvals, SSE |
+| [Architecture](docs/architecture.md) | Workspace crates, request flow, tool loop, SQLite schema, and embedding in Rust |
+| [Core library](docs/core.md) | `eay-gateway-core` Rust crate reference: modules, engine API, limits, store, translators, tests |
+| [Development](docs/development.md) | Building, testing, releasing, and adding new providers |
 
-To preview the VitePress documentation & landing page locally:
+To preview the VitePress documentation site locally:
+
 ```sh
 npm install
 npm run docs:dev    # http://localhost:5173
 ```
 
+---
+
 ## Security
 
-- By default the gateway binds to `127.0.0.1` without admin authentication, and admin routes accept only loopback `Host` headers. If you expose it beyond localhost, pass `--admin-token <TOKEN>` (or set `EAY_GATEWAY_ADMIN_TOKEN`) to protect management routes such as `/gateway/keys` and `/gateway/agents`. `/v1`, `/gateway/v1`, and `/gateway/health` stay open. Add `--admin-read-token <TOKEN>` for a token that can only read (dashboards, monitors).
-- Browser pages can only call the gateway from `http://localhost:<port>` or origins you allow with `--console-origin` (for a hosted [eay-console](https://github.com/nannndev/eay-console)); other sites get `403`.
-- API keys and OAuth tokens are encrypted on disk with AES-256-GCM, using a key file in the data folder.
-- Clients of `/v1/*` may present gateway-issued virtual keys (`gw-sk-…`) with per-key provider limits, rate limits, token/USD budgets, and default skills.
+- By default `eay-core` binds to `127.0.0.1` and admin routes accept only loopback `Host` headers (preventing DNS rebinding). If you expose it beyond localhost, pass `--admin-token <TOKEN>` (or set `EAY_GATEWAY_ADMIN_TOKEN`) to protect management routes. Add `--admin-read-token <TOKEN>` for read-only dashboards.
+- Browser pages can only call the daemon from `http://localhost:<port>`, `http://127.0.0.1:<port>`, or origins explicitly allowed via `--console-origin`; other origins receive `403`.
+- API keys and OAuth tokens are encrypted on disk with **AES-256-GCM** using a local `0600` key file (`gateway.key`).
+- Clients of `/v1/*` can authenticate with virtual keys (`gw-sk-…`) enforcing per-key provider allowlists, rate limits, concurrency caps, token/USD budgets, and tool policies.
 
-## Experimental providers
+## Experimental Providers
 
-Antigravity, Grok CLI, Kiro and MiniMax Code identify as their official clients to reach private
-endpoints. They can stop working whenever those clients change, and using them may break the
-provider's terms of service or get an account flagged.
+Antigravity, Grok CLI, Kiro, CodeBuddy, Trae, Zed, and MiniMax Code identify as their official clients to reach private endpoints. They can stop working whenever those clients change, and using them may violate a provider's terms of service or get an account flagged.
 
 ## License
 

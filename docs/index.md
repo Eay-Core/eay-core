@@ -2,49 +2,49 @@
 layout: home
 
 hero:
-  name: "eay-gateway"
-  text: "One Unified AI Gateway for Subscriptions & API Keys"
-  tagline: "Point Claude Code, Cursor, Codex, or any OpenAI client to a single local endpoint. Auto-failover across 14 subscriptions and 52 providers."
+  name: "eay-core"
+  text: "Every AI, Yours. One Core for Every AI Tool."
+  tagline: "Own your AI stack. Point eay-workspace, Claude Code, Cursor, Codex, or any OpenAI/Anthropic client to one local Rust runtime with auto-failover across 19 subscriptions and 70+ providers."
   image:
     src: /logo.svg
-    alt: eay-gateway logo
+    alt: eay-core logo
   actions:
     - theme: brand
       text: Quick Start →
       link: /getting-started
     - theme: alt
-      text: Routing & Auto Modes
-      link: /routing
+      text: Brand & Ecosystem
+      link: /brand
     - theme: alt
       text: GitHub Repo
-      link: https://github.com/nannndev/eay-gateway
+      link: https://github.com/Eay-Core/eay-core
 
 features:
   - icon: ⇄
     title: Intelligent Auto-Routing
-    details: Automatically routes requests with priority, round-robin, or fill-first. Failed or rate-limited accounts enter cooldown while healthy accounts take over seamlessly.
+    details: Automatically routes requests with priority, round-robin, or fill-first. Rate-limited or exhausted accounts enter quarantine cooldown while healthy accounts take over seamlessly.
   - icon: ⌘
-    title: 14 Subscriptions + 52 Providers
-    details: Mix subscription logins (Claude, ChatGPT/Codex, Copilot, Kimi, Cline...) with API keys (DeepSeek, OpenAI, Groq, NVIDIA...) under custom combos like auto/coding.
+    title: 19 Subscriptions + 70+ Providers
+    details: Mix subscription logins (Claude, ChatGPT/Codex, Copilot, Gemini, Antigravity, Kimi, Cline, Kiro...) with API keys, web search, and media providers under custom combos like auto/coding.
   - icon: ◈
-    title: Real-time Quotas & Cost Tracking
-    details: Per-account quota, reset windows and plan on /gateway/accounts/usage. All-time totals, daily charts and estimated cost on /gateway/stats, /gateway/analytics and /gateway/usage.
+    title: Real-Time Quotas & Cost Tracking
+    details: Per-account quota windows and plans on /gateway/accounts/usage. All-time totals, daily charts, per-project breakdowns, and estimated USD cost on /gateway/stats and /gateway/analytics.
   - icon: ⚡
-    title: Multi-Protocol & Multimodal
-    details: Speaks /v1/chat/completions, /v1/messages (Anthropic native), /v1/responses, /v1/embeddings, images, and audio. Translates images, PDFs, video and thinking settings for every provider.
+    title: Multi-Protocol, Search & Multimodal
+    details: Speaks /v1/chat/completions, /v1/messages (Anthropic native), /v1/responses, /v1/embeddings, images, audio, and /v1/search. Translates images, PDFs, video, and thinking effort across every upstream.
   - icon: ⛨
     title: Budgets, Guardrails & Encryption
-    details: AES-256-GCM encrypted credentials, virtual keys with token/USD budgets, optional secret redaction, context trimming, and --admin-token protection.
+    details: AES-256-GCM encrypted credentials at rest, virtual keys with token/USD budgets, secret redaction, context compaction, and --admin-token protection.
   - icon: ◫
-    title: Agents That Delegate
-    details: Agent profiles with skills and tool policies, session memory, and subagents the model can start itself. Tools that change things can wait for your approval in eay-console.
+    title: Agents, Progressive Skills & Workspaces
+    details: Agent teams, on-demand SKILL.md loading, interactive eay_ask_user follow-ups, project file/Git/terminal tools, and real-time SSE activity trees.
 ---
 
 <div class="custom-section">
 
 ## Quick Connect in Seconds
 
-Point any client or coding assistant to `http://127.0.0.1:20129/v1` and use model `auto`.
+Point any client, SDK, or coding assistant to `http://127.0.0.1:20129/v1` and use model `auto`.
 
 ::: code-group
 
@@ -59,7 +59,7 @@ curl http://127.0.0.1:20129/v1/chat/completions \
   -H 'content-type: application/json' \
   -d '{
     "model": "auto",
-    "messages": [{"role": "user", "content": "Explain rust ownership"}]
+    "messages": [{"role": "user", "content": "Explain Rust ownership"}]
   }'
 ```
 
@@ -87,7 +87,7 @@ client = OpenAI(
 
 response = client.chat.completions.create(
     model="auto",
-    messages=[{"role": "user", "content": "Hello gateway!"}]
+    messages=[{"role": "user", "content": "Hello eay-core!"}]
 )
 print(response.choices[0].message.content)
 ```
@@ -103,12 +103,12 @@ print(response.choices[0].message.content)
 Mix and rotate dozens of accounts across both subscription logins and pay-per-token API providers.
 
 <div class="provider-chips">
-  <span class="provider-chip highlight">◆ Claude Pro / Team</span>
-  <span class="provider-chip highlight">◆ ChatGPT Plus / Team</span>
+  <span class="provider-chip highlight">◆ Claude Pro / Max</span>
+  <span class="provider-chip highlight">◆ ChatGPT Plus / Pro</span>
   <span class="provider-chip highlight">◆ GitHub Copilot</span>
-  <span class="provider-chip highlight">◆ Gemini CLI</span>
+  <span class="provider-chip highlight">◆ Gemini CLI &amp; Antigravity</span>
   <span class="provider-chip highlight">◆ Kimi / Moonshot</span>
-  <span class="provider-chip highlight">◆ Cline & Kiro</span>
+  <span class="provider-chip highlight">◆ Cline, Kiro &amp; Zed</span>
   <span class="provider-chip">OpenAI</span>
   <span class="provider-chip">Anthropic</span>
   <span class="provider-chip">DeepSeek</span>
@@ -116,11 +116,11 @@ Mix and rotate dozens of accounts across both subscription logins and pay-per-to
   <span class="provider-chip">Groq</span>
   <span class="provider-chip">Mistral</span>
   <span class="provider-chip">NVIDIA NIM</span>
+  <span class="provider-chip">AWS Bedrock</span>
   <span class="provider-chip">Together AI</span>
-  <span class="provider-chip">Cohere</span>
   <span class="provider-chip">Azure OpenAI</span>
   <span class="provider-chip">Cloudflare Workers AI</span>
-  <span class="provider-chip">+ 40 more</span>
+  <span class="provider-chip">+ 55 more</span>
 </div>
 
 </div>
@@ -129,18 +129,18 @@ Mix and rotate dozens of accounts across both subscription logins and pay-per-to
 
 ## How Request Routing Works
 
-Requests come in from your tools through the standard OpenAI `/v1` format. The gateway identifies your model intent, validates quota state, and routes to an available backend.
+Requests arrive from your tools in standard OpenAI `/v1`, Anthropic `/v1/messages`, or Responses `/v1/responses` format. `eay-core` resolves model intent, checks live quota & cooldown state, and routes to the healthiest backend.
 
 ```
-Client (Cursor, Claude, IDE)
-            │
-            ▼
+Client (eay-workspace, Claude Code, Cursor, SDKs)
+                       │
+                       ▼
 ┌──────────────────────────────────────────────┐
-│       eay-gateway (127.0.0.1:20129)          │
+│         eay-core (127.0.0.1:20129)           │
 │                                              │
 │  1. Format Translation (OpenAI/Anthropic/...)│
 │  2. Strategy (Priority / Round-Robin / Fill) │
-│  3. Cooldown & Live Quota Check              │
+│  3. Cooldown, Live Quota & Tool Loop Engine  │
 └──────────────────────┬───────────────────────┘
                        │
          ┌─────────────┼─────────────┐
@@ -153,33 +153,33 @@ Client (Cursor, Claude, IDE)
 
 <div class="custom-section">
 
-## Vision & Roadmap
+## The `eay-*` Ecosystem
 
-`eay-gateway` starts as a lightweight, zero-overhead background daemon. As the project evolves, the architecture is designed to support rich management experiences and deeper system integrations.
+`eay-core` is the foundational runtime powering the **EAY** product family (**Every AI, Yours**).
 
 <div class="roadmap-grid">
   <div class="roadmap-card">
-    <span class="tag tag-ready">Current Core</span>
-    <h3>Headless Daemon</h3>
-    <p>Single Rust binary with AES-256 store, /v1/chat/completions, /v1/messages, /v1/responses, /v1/embeddings, multimodal routing, and an admin API. The web console is a separate app (eay-console).</p>
+    <span class="tag tag-ready">Core Runtime</span>
+    <h3>eay-core</h3>
+    <p>Single Rust binary and embeddable library with AES-256-GCM store, multi-protocol inference, multimodal routing, web search, and project workspace APIs.</p>
   </div>
 
   <div class="roadmap-card">
-    <span class="tag tag-ready">Current Core</span>
-    <h3>Agents, Delegation &amp; Approval</h3>
-    <p>Agent profiles (agent/&lt;name&gt;) with skills and tool policies, session memory, subagents the model can start itself, manual approval for tools, and real-time SSE activity.</p>
+    <span class="tag tag-ready">Flagship App</span>
+    <h3>eay-workspace</h3>
+    <p>Full-featured vibe coding, research, and writing workspace with live preview canvas, file explorer, Git integration, and interactive follow-up cards.</p>
   </div>
 
   <div class="roadmap-card">
-    <span class="tag tag-upcoming">Future Direction</span>
-    <h3>Desktop Tray &amp; Vibecoding Studio</h3>
-    <p>Native macOS/Windows menubar wrapper and workspace-aware AI vibecoding IDE powered directly by eay-gateway-core.</p>
+    <span class="tag tag-ready">Multi-Agent</span>
+    <h3>Agents, Skills &amp; Orchestration</h3>
+    <p>Agent profiles (agent/&lt;name&gt;), progressive on-demand SKILL.md catalog, parallel subagent delegation, interactive eay_ask_user prompts, and real-time SSE activity.</p>
   </div>
 
   <div class="roadmap-card">
-    <span class="tag tag-ready">Current Core</span>
-    <h3>Local Models</h3>
-    <p>Ollama, and any OpenAI-compatible local server (vLLM, llama.cpp, LM Studio) through the custom provider, sit in the same routing and combos as cloud accounts.</p>
+    <span class="tag tag-ready">Local &amp; Cloud</span>
+    <h3>Local + Cloud Unified</h3>
+    <p>Ollama and any OpenAI-compatible local server (vLLM, llama.cpp, LM Studio) sit in the same routing tables and fallback combos as cloud subscriptions.</p>
   </div>
 </div>
 

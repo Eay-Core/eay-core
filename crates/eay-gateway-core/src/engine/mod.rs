@@ -1818,7 +1818,7 @@ impl GatewayEngine {
         let has_catalog = !catalog_lines.is_empty();
         if has_catalog {
             blocks.push(format!(
-                "[Available Gateway Skills]\nIMPORTANT: Before planning, editing code, or answering, check if any skill below matches the user's request. If one or more skills apply, you MUST call `eay_skills__read_skill` with the skill `name` first and strictly follow its instructions:\n{}",
+                "[Available Gateway Skills]\nThe following Gateway Skills are enabled and ready to load on-demand via `mcp__eay_skills__read_skill`:\n{}\n\nSKILL & FOLLOW-UP DECISION RULES:\n1. Before planning, editing code, or answering, check if any skill above matches the user's request (or if the user mentioned `@skill-name` / `/skill-name`). If one or more skills apply, you MUST call `mcp__eay_skills__read_skill` with the skill `name` first and follow its instructions.\n2. If the user asks what skills are available or enabled, list the skills from `[Available Gateway Skills]` above.\n3. Smart Follow-Up Decision (`eay_ask_user`): If the request is clear and actionable, execute directly without unnecessary questions. If key requirements are ambiguous, or an active skill/workflow (such as `grill-me`, `grilling`, discovery, or spec planning) requires interviewing the user, ALWAYS call the `eay_ask_user` tool (putting your recommended option first) instead of writing plain-text `Q1/Q2` lists.",
                 catalog_lines.join("\n")
             ));
         }
@@ -1829,7 +1829,7 @@ impl GatewayEngine {
         if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
             msgs.insert(0, json!({ "role": "system", "content": combined }));
         }
-        has_catalog
+        true
     }
 }
 

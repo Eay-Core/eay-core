@@ -367,12 +367,28 @@ impl ActivityHub {
             _ => None,
         };
         self.questions.lock().remove(&id);
-        let (phase, msg) = if answer.is_some() {
-            ("answered", "User answered follow-up questions".to_string())
+        if let Some(ref val) = answer {
+            let preview = summarize_user_answers(val);
+            let skipped = val.get("_skipped").is_some();
+            let msg =
+                if skipped { "User skipped follow-up questions".to_string() } else { "User answered follow-up questions".to_string() };
+            self.emit_with_meta(
+                run_id,
+                parent,
+                agent,
+                "answered",
+                msg,
+                None,
+                Some("eay_ask_user"),
+                if preview.is_empty() {
+                    None
+                } else {
+                    Some(ActivityMeta { action: Some("Answered".into()), output_preview: Some(preview), ..Default::default() })
+                },
+            );
         } else {
-            ("question_timeout", "Timed out waiting for user answer".to_string())
-        };
-        self.emit_phase(run_id, parent, agent, phase, msg, None, Some("eay_ask_user"));
+            self.emit_phase(run_id, parent, agent, "question_timeout", "Timed out waiting for user answer", None, Some("eay_ask_user"));
+        }
         answer
     }
 
@@ -389,7 +405,32 @@ impl ActivityHub {
             None => false,
         }
     }
+}
 
+fn summarize_user_answers(val: &Value) -> String {
+    let Some(obj) = val.as_object() else {
+        return String::new();
+    };
+    let mut lines = Vec::new();
+    for (k, v) in obj {
+        if k == "_skipped" {
+            continue;
+        }
+        let ans = match v {
+            Value::String(s) => s.trim().to_string(),
+            Value::Array(arr) => {
+                arr.iter().filter_map(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+            }
+            other => other.to_string(),
+        };
+        if !ans.is_empty() {
+            lines.push(format!("• {k}\n  → {ans}"));
+        }
+    }
+    lines.join("\n")
+}
+
+impl ActivityHub {
     pub fn attach_task(&self, id: &str, handle: tokio::task::AbortHandle) {
         self.tasks.lock().insert(id.to_string(), handle);
     }

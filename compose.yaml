@@ -2,8 +2,8 @@
 # Set EAY_GATEWAY_ADMIN_TOKEN in a .env file next to this one; the admin API refuses
 # requests without it, because inside a container nothing looks like localhost.
 services:
-  eay-gateway:
-    image: ghcr.io/nannndev/eay-gateway:latest
+  eay-core:
+    image: ghcr.io/eay-core/eay-core:latest
     build: .
     restart: unless-stopped
     ports:

@@ -1,6 +1,6 @@
-# eay-gateway-core
+# Core Library (`eay-core`)
 
-`eay-gateway-core` is the library behind the `eay-gateway` binary. It contains everything that
+`eay-gateway-core` is the embeddable Rust library inside the `eay-core` repository (powering the `eay-gateway` daemon binary). It contains everything that
 isn't HTTP: the provider catalog, encrypted storage, OAuth logins, routing with failover,
 wire-format translators, MCP tools, quotas and pricing. The server crate (`crates/eay-gateway`)
 is a thin axum layer over it. Use this page when you change the core or embed it in a Rust app.
@@ -8,7 +8,7 @@ For the big picture, see [Architecture](/architecture).
 
 ```toml
 [dependencies]
-eay-gateway-core = { git = "https://github.com/nannndev/eay-gateway" }
+eay-gateway-core = { git = "https://github.com/Eay-Core/eay-core" }
 ```
 
 Crate-root re-exports:
@@ -118,10 +118,11 @@ recorded. `session_storage_id(key, sid)` returns the session key (`key:<id>:<sid
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `MAX_MCP_ROUNDS` | 8 | Tool-call rounds per request (the body is forced to `stream:false` inside the loop) |
+| `HARD_SAFETY_ROUNDS` | 100 | Adaptive tool-call safety ceiling (stops after 3 identical rounds or 4 consecutive error rounds; compacts old outputs every 12 rounds) |
 | `MAX_DELEGATE_DEPTH` | 3 | Deepest `eay_delegate` chain |
 | `MAX_CONCURRENT_SUBAGENTS` | 8 | Running subagents at once |
 | `APPROVAL_TIMEOUT_SECS` | 300 | An unanswered approval counts as denied |
+| `QUESTION_TIMEOUT_SECS` | 600 | How long an `eay_ask_user` interactive follow-up waits for user answers |
 | `DELEGATE_WAIT_SECS` | 600 | How long a delegate call waits for its children |
 | MCP `tools/list` cache | 300 s | Per server |
 

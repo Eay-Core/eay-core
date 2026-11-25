@@ -1,43 +1,78 @@
 ---
-title: Brand & Logo Options
-sidebar: false
+title: Brand & Ecosystem
 ---
 
-# Brand Mark Options — Deep Dark Monochrome
+# EAY — Brand Identity & Ecosystem
 
-Empat opsi logo kustom untuk **eay-gateway** dengan karakter industrial, tajam, dan monokrom. Saat ini **Option 1 (E-Gate Monogram)** aktif sebagai `logo.svg`.
+> **Every AI, Yours.**
+
+**EAY** is a pure, standalone brand name — phonetically close to *"AI"*, short, effortless to type in a terminal, and intentionally free from rigid acronyms.
+
+Because **EAY** stands on its own as a brand mark, our messaging focuses directly on user ownership, multi-provider freedom, and a unified local architecture.
+
+---
+
+## Brand Positioning & Taglines
+
+- **Every AI, Yours.** *(Primary Tagline)* — Captures multi-provider power (19 OAuth subscriptions + 70+ API, search, and media providers) with full control in the user's hands.
+- **Own Your AI Stack.** — Built for developers and teams who reject vendor lock-in and prefer local-first, self-hosted, BYOK + subscription freedom.
+- **One Core. Every AI Tool.** — Explains our technical architecture in five words: one central engine (`eay-core`) powering every AI workspace, CLI, and IDE.
+- **AI, On Your Terms.** — Long-horizon positioning as EAY expands beyond coding tools into research, media, and autonomous workflows.
+
+---
+
+## The `eay-*` Product Architecture
+
+Every product in the ecosystem follows a clean, predictable `eay-<slug>` naming convention:
+
+| Slug | Role | Description |
+|---|---|---|
+| **`eay-core`** | **Core Runtime & Engine** | The brain of the ecosystem (formerly `eay-gateway`). Local Rust daemon and embeddable library handling multi-protocol translation (`/v1/chat/completions`, `/v1/messages`, `/v1/responses`), OAuth & API-key routing, failover, MCP tools, progressive Skills, Agent Teams, and Project Workspaces. |
+| **`eay-workspace`** | **Flagship Workspace** | Vibe coding, deep research, and writing studio with live canvas preview, file explorer, Git integration, agent tree visualizer, and interactive follow-up prompts. |
+| **`eay-battle`** | **Model Arena** | Side-by-side multi-model comparison and evaluation studio connected directly to `eay-core`. |
+| **`eay-*`** | **Future Modules** | Extensible product family (`eay-cli`, `eay-flow`, `eay-studio`, …) — each plugging into the same local `eay-core` daemon and shared `~/.eay-gateway` encrypted store. |
+
+::: info Backward-Compatible Binary & Paths
+To keep existing installations, Homebrew services, LaunchAgents, and desktop integrations working without disruption, `eay-core` continues to build the `eay-gateway` daemon executable and uses `~/.eay-gateway` as its default data directory.
+:::
+
+---
+
+## Official Brand Mark — EAY Hexagonal Monogram
+
+The official **EAY Hexagonal Monogram** (`/logo.svg`, background-free vector SVG) weaves **E – A – Y** vertically through concentric hexagonal routing conduits.
 
 <div class="logo-options-grid">
   <div class="logo-option-card">
-    <img src="/logos/option-1-egate.svg" alt="Option 1: E-Gate Monogram" />
-    <h4>1. E-Gate Monogram (Active)</h4>
-    <p>Monogram <strong>E</strong> industrial di dalam frame chamfered. Bilah tengah berbentuk panah routing yang menembak ke depan.</p>
-  </div>
-
-  <div class="logo-option-card">
-    <img src="/logos/option-2-conduit.svg" alt="Option 2: Monolith Conduit" />
-    <h4>2. Monolith Conduit</h4>
-    <p>Hexagon brutalist yang terbelah oleh jalur routing diagonal dengan node inti di tengah. Tegas dan arsitektural.</p>
-  </div>
-
-  <div class="logo-option-card">
-    <img src="/logos/option-3-portal.svg" alt="Option 3: Obsidian Gate" />
-    <h4>3. Obsidian Gate</h4>
-    <p>Dua pilar monolitik membentuk gerbang/portal literal yang ditembus oleh beam data horizontal berkecepatan tinggi.</p>
-  </div>
-
-  <div class="logo-option-card">
-    <img src="/logos/option-4-aperture.svg" alt="Option 4: Tactical Aperture" />
-    <h4>4. Tactical Aperture</h4>
-    <p>Crosshair multiplexer presisi dengan busur orbital asimetris dan inti berlian. Terasa seperti radar & engine routing.</p>
+    <img src="/logo.svg" alt="Official EAY Hexagonal Monogram" />
+    <h4>EAY Hexagonal Monogram (Official)</h4>
+    <p>Background-free geometric <strong>E–A–Y</strong> monogram nested inside concentric hexagonal routing conduits. Built with semantic SVG groups (<code>#eay-letters</code> and <code>#eay-hex-ribs</code>) for dynamic theming.</p>
   </div>
 </div>
 
-## Cara Ganti Logo Aktif
+### Customizing the SVG Mark
 
-Semua file vektor tersimpan di `docs/public/logos/`. Untuk mengganti logo utama, cukup salin salah satu file tersebut ke `docs/public/logo.svg`:
+Because the letters (`#eay-letters`) and hexagonal conduits (`#eay-hex-ribs`) are separated into semantic SVG groups using `currentColor` and CSS custom properties (`--eay-letters-color`, `--eay-ribs-color`), you can style or theme the mark dynamically without editing the vector paths:
 
-```sh
-# Contoh memilih Option 3 (Obsidian Gate)
-cp docs/public/logos/option-3-portal.svg docs/public/logo.svg
+```html
+<!-- 1. Default monochrome (transparent background, pure white paths) -->
+<img src="/logo.svg" alt="EAY" />
+
+<!-- 2. Custom two-tone theming via CSS variables on inline SVG -->
+<svg style="--eay-letters-color: #FFFFFF; --eay-ribs-color: #A78BFA;" viewBox="0 0 100 100">
+  <!-- paths from docs/public/logo.svg -->
+</svg>
+```
+
+In **`eay-workspace`**, the `<EayLogo />` React component exposes first-class props for customization:
+
+```tsx
+// Monochrome (adapts automatically to active theme text color)
+<EayLogo size={32} />
+
+// Two-tone (white/primary E-A-Y letters + theme accent hexagonal ribs)
+<EayLogo size={32} accentRibs />
+
+// Custom hex/CSS colors
+<EayLogo size={40} lettersColor="#FFFFFF" ribsColor="#38BDF8" />
 ```

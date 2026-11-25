@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to `eay-gateway` are documented in this file.
+All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
 ## [0.10.0] - 2026-11-25
 

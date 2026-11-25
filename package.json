@@ -1,8 +1,8 @@
 {
-  "name": "eay-gateway-docs",
+  "name": "eay-core-docs",
   "version": "0.1.0",
   "private": true,
-  "description": "Documentation and landing page for eay-gateway",
+  "description": "Documentation and landing page for eay-core (Every AI, Yours)",
   "scripts": {
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",

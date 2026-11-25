@@ -331,13 +331,16 @@ Cursor) are not affected; their permission modes stay in the client.
 | `approval` | `auto` (default) runs tools at once; `manual` waits for a person to approve every call; `manual_for_writes` waits only for tools the server does not mark read-only |
 | `max_subagents` | Lets the model start subagents with the `eay_delegate` tool, up to this many per request. Unset or 0: off |
 
-#### Approval
+#### Approval & Interactive Follow-Up Questions (`eay_ask_user`)
 
 A tool call that needs approval stops and emits an `awaiting_approval` event with the approval
-`id`. Answer it with `POST /gateway/approvals/:id` (eay-console shows Approve/Deny buttons).
-With no answer in 5 minutes it counts as denied, and the model is told not to retry. The request
-stays open while it waits, so approval fits subagents and background jobs best; an interactive
-client may time out first.
+`id`. Answer it with `POST /gateway/approvals/:id` (`eay-workspace` shows Approve/Deny buttons).
+With no answer in 5 minutes it counts as denied, and the model is told not to retry.
+
+Similarly, in interactive sessions (`x-eay-session-id`, `depth == 0`), the root agent can call the built-in `eay_ask_user` tool to pause execution and ask the user 1–5 structured follow-up questions (single-select, multi-select, or custom text). This emits an `awaiting_answer` SSE event:
+
+- `GET /gateway/questions` lists pending follow-up question prompts (`id`, `run_id`, `agent`, `questions`, `created_at`, `expires_at`).
+- `POST /gateway/questions/:id` with `{"answers": {"Question text": "Selected answer"}}` resumes the paused agent turn immediately and emits an `answered` SSE event containing the Q&A summary in `meta.output_preview`.
 
 #### Subagents started by the model
 

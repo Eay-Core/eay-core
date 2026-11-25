@@ -2,7 +2,7 @@
 
 ## Build and check
 
-The web console is a separate app: [eay-console](https://github.com/nannndev/eay-console).
+The flagship web workspace is a separate app: [eay-workspace](https://github.com/Eay-Core/eay-workspace).
 
 ```sh
 cargo build --workspace

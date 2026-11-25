@@ -10,7 +10,7 @@ brew services start eay-gateway     # start now and at login
 ```
 
 **Prebuilt binary:** download `eay-gateway-<platform>` from the
-[releases page](https://github.com/nannndev/eay-gateway/releases) and check it against `SHA256SUMS.txt`.
+[releases page](https://github.com/Eay-Core/eay-core/releases) and check it against `SHA256SUMS.txt`.
 
 | Platform | File |
 |---|---|
@@ -25,12 +25,12 @@ distribution (Ubuntu 20.04+, Debian, Alpine, …).
 **From source** (Rust 1.89 or newer):
 
 ```sh
-git clone https://github.com/nannndev/eay-gateway && cd eay-gateway
+git clone https://github.com/Eay-Core/eay-core && cd eay-core
 cargo build --release --bin eay-gateway
 ./target/release/eay-gateway
 ```
 
-It prints `eay-gateway v0.3.0 listening on http://127.0.0.1:20129 (data: ~/.eay-gateway)`.
+It prints `eay-gateway v0.10.0 listening on http://127.0.0.1:20129 (data: ~/.eay-gateway)`.
 Check it with `curl http://127.0.0.1:20129/health`.
 
 ### Start at login
@@ -89,9 +89,9 @@ server, NAS or VPS and is shared by your machines or a team. On a single machine
 binary plus `eay-gateway service install` does the same job with less setup.
 
 ```sh
-docker run -d --name eay-gateway --restart unless-stopped \
+docker run -d --name eay-core --restart unless-stopped \
   -p 127.0.0.1:20129:20129 -v eay-data:/data \
-  -e EAY_GATEWAY_ADMIN_TOKEN=change-me ghcr.io/nannndev/eay-gateway
+  -e EAY_GATEWAY_ADMIN_TOKEN=change-me ghcr.io/eay-core/eay-core
 ```
 
 Or use `compose.yaml` from the repo with `EAY_GATEWAY_ADMIN_TOKEN` in a `.env` file. The image is

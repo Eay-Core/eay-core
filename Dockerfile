@@ -1,7 +1,7 @@
-# eay-gateway in a container. Build: docker build -t eay-gateway .
+# eay-core (eay-gateway daemon) in a container. Build: docker build -t eay-core .
 # Run (admin API needs a token because the container listens on all interfaces):
 #   docker run -d -p 127.0.0.1:20129:20129 -v eay-data:/data \
-#     -e EAY_GATEWAY_ADMIN_TOKEN=change-me ghcr.io/nannndev/eay-gateway
+#     -e EAY_GATEWAY_ADMIN_TOKEN=change-me ghcr.io/eay-core/eay-core
 
 FROM rust:1-slim-bookworm AS build
 WORKDIR /src
