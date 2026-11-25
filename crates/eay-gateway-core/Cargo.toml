@@ -10,7 +10,7 @@ repository.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
 aes-gcm = "0.10"
 base64 = "0.22"
-sha2 = "0.10"
+sha2 = "0.11"
 # Zed signs in by encrypting its token to a keypair we generate.
 rsa = "0.9"
 serde.workspace = true
