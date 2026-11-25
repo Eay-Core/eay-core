@@ -186,6 +186,7 @@ pub fn chat_request(client: &Client, cred: &Value, model: &str, body: &Value) ->
         _ => {
             let mut b = body.clone();
             crate::translate::strip_gateway_fields(&mut b);
+            crate::translate::strip_unsupported_reasoning(&mut b, model);
             b["model"] = json!(model);
             b["stream"] = json!(true);
             (b, "zed-openai")

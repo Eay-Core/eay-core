@@ -163,6 +163,7 @@ impl GatewayStore {
         )
         .map_err(|e| format!("Failed to init gateway schema: {}", e))?;
         let _ = conn.execute("ALTER TABLE accounts ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1", []);
+        let _ = conn.execute("ALTER TABLE skills ADD COLUMN source TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE keys ADD COLUMN default_skills TEXT", []);
         let _ = conn.execute("ALTER TABLE keys ADD COLUMN max_tokens_budget INTEGER", []);
         let _ = conn.execute("ALTER TABLE keys ADD COLUMN max_cost_usd REAL", []);
@@ -189,6 +190,9 @@ impl GatewayStore {
         let _ = conn.execute("ALTER TABLE projects ADD COLUMN root TEXT", []);
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN source TEXT", []);
+        let _ = conn.execute("ALTER TABLE usage ADD COLUMN account_id TEXT", []);
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS usage_account ON usage(account_id, ts)", []);
+        let _ = conn.execute("ALTER TABLE mcp_servers ADD COLUMN account_label TEXT", []);
         Ok(())
     }
 }

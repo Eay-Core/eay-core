@@ -6,6 +6,7 @@ pub struct UsageEntry<'a> {
     pub key_id: Option<&'a str>,
     pub key_name: Option<&'a str>,
     pub provider: Option<&'a str>,
+    pub account_id: Option<&'a str>,
     pub model: Option<&'a str>,
     pub input_tokens: i64,
     pub output_tokens: i64,
@@ -180,6 +181,8 @@ pub struct SkillRecord {
     pub prompt: String,
     pub enabled: bool,
     pub updated_at: f64,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -246,6 +249,8 @@ pub struct McpServerRecord {
     pub url: Option<String>,
     #[serde(default)]
     pub headers: std::collections::HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_label: Option<String>,
     pub enabled: bool,
     pub updated_at: f64,
 }

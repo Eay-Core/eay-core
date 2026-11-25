@@ -86,3 +86,48 @@ pub fn trim_context_messages(body: &mut Value, max_chars: usize) {
     msgs.extend(sys);
     msgs.extend(kept_rev);
 }
+
+/// Compacts oversized outputs from *older* turns before starting a new turn's tool loop,
+/// preventing 80k–170k token context explosions without breaking mid-turn prompt caching.
+///
+/// - No-op unless total message characters exceed `120_000` (~30k tokens).
+/// - Always preserves all `system`/`developer` messages and the last 6 non-system messages in full.
+/// - For older messages, trims large `tool` outputs (> 1,200 chars) and huge `user`/`assistant`
+///   blocks (> 8,000 chars) while keeping head + tail context.
+pub fn compact_old_tool_outputs(body: &mut Value) {
+    const TRIGGER_CHARS: usize = 120_000;
+    const KEEP_RECENT_NON_SYS: usize = 6;
+    const TOOL_LIMIT: usize = 1_200;
+    const TEXT_LIMIT: usize = 8_000;
+
+    let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else { return };
+    let total: usize = msgs.iter().map(|m| m["content"].to_string().len()).sum();
+    if total <= TRIGGER_CHARS {
+        return;
+    }
+
+    let non_sys_indices: Vec<usize> =
+        msgs.iter().enumerate().filter(|(_, m)| !matches!(m["role"].as_str(), Some("system" | "developer"))).map(|(i, _)| i).collect();
+    if non_sys_indices.len() <= KEEP_RECENT_NON_SYS {
+        return;
+    }
+    let cutoff = non_sys_indices.len() - KEEP_RECENT_NON_SYS;
+
+    for &idx in &non_sys_indices[..cutoff] {
+        let role = msgs[idx]["role"].as_str().unwrap_or("").to_string();
+        let Some(content) = msgs[idx].get("content").and_then(|c| c.as_str()) else { continue };
+        let char_count = content.chars().count();
+        let (limit, head_n, tail_n, note) = if role == "tool" {
+            (TOOL_LIMIT, 400, 200, "from earlier turn; re-read/re-run tool if needed")
+        } else {
+            (TEXT_LIMIT, 2_500, 800, "from earlier turn")
+        };
+        if char_count <= limit {
+            continue;
+        }
+        let head: String = content.chars().take(head_n).collect();
+        let tail: String = content.chars().skip(char_count.saturating_sub(tail_n)).collect();
+        let omitted = char_count.saturating_sub(head_n + tail_n);
+        msgs[idx]["content"] = json!(format!("{head}\n\n... [trimmed {omitted} chars {note}] ...\n\n{tail}"));
+    }
+}

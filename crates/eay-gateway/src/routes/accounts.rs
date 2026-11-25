@@ -87,9 +87,14 @@ pub struct UsageQuery {
 pub async fn handle_accounts_usage(State(engine): State<GatewayEngine>, Query(q): Query<UsageQuery>) -> Json<Value> {
     let days = q.days.unwrap_or(7).clamp(1, 90);
     let offset = q.tz_offset_min.unwrap_or(0) * 60;
+    let by_account = engine.store.daily_tokens_by_account(days, offset);
     let by_provider = engine.store.daily_tokens_by_provider(days, offset);
     let accounts: Vec<_> =
         engine.store.list_accounts().into_iter().filter(|a| eay_gateway_core::providers::find_oauth_by_id(&a.provider).is_some()).collect();
+    let mut accounts_per_provider: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for a in &accounts {
+        *accounts_per_provider.entry(a.provider.as_str()).or_insert(0) += 1;
+    }
     // Paused accounts still show their quota: it's how users decide when to turn them back on.
     let quotas = futures::future::join_all(accounts.iter().map(|a| {
         let engine = engine.clone();
@@ -101,7 +106,19 @@ pub async fn handle_accounts_usage(State(engine): State<GatewayEngine>, Query(q)
         .iter()
         .zip(quotas)
         .map(|(a, live)| {
-            let days_tokens = by_provider.get(&a.provider).cloned().unwrap_or_else(|| vec![0; days as usize]);
+            // Prefer exact per-account token logs; fall back to legacy provider totals only when
+            // this provider has a single account (prevents duplicating totals across sibling accounts).
+            let days_tokens = by_account
+                .get(&a.id)
+                .cloned()
+                .or_else(|| {
+                    if accounts_per_provider.get(a.provider.as_str()).copied().unwrap_or(0) == 1 {
+                        by_provider.get(&a.provider).cloned()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| vec![0; days as usize]);
             let plan = live.as_ref().and_then(|l| l.plan.clone()).unwrap_or_else(|| a.display_plan());
             json!({
                 "provider": a.provider,
@@ -216,6 +233,10 @@ pub async fn handle_oauth_poll(
     Path(provider): Path<String>,
     Json(payload): Json<OAuthPollPayload>,
 ) -> (StatusCode, Json<Value>) {
+    // Overlapping polls (slow token exchange, UI timer) must not redeem the device code twice.
+    let Some(_poll_guard) = engine.oauth.begin_poll(&payload.session_id) else {
+        return (StatusCode::OK, Json(json!({ "status": "pending" })));
+    };
     let polled = if provider == "copilot" {
         eay_gateway_core::oauth::poll_copilot_device_flow(&engine.http_client, &engine.oauth, &engine.store, &payload.session_id).await
     } else {

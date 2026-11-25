@@ -81,6 +81,8 @@ pub struct SaveSkillPayload {
     prompt: String,
     #[serde(default = "default_true")]
     enabled: bool,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -415,6 +417,7 @@ pub async fn handle_marketplace_fetch(
         "description": fm_desc.unwrap_or_else(|| format!("Imported from {source}")),
         "prompt": body,
         "raw": raw,
+        "source": source,
         "source_url": source_url,
         "github_url": format!("https://github.com/{source}/blob/HEAD/{path}"),
         "path": path,
@@ -430,7 +433,10 @@ pub async fn handle_save_skill(
     Json(payload): Json<SaveSkillPayload>,
 ) -> Result<Json<Value>, GatewayError> {
     let name = payload.name.as_deref().unwrap_or("");
-    let skill = engine.store.save_skill(name, &payload.description, &payload.prompt, payload.enabled).map_err(GatewayError::BadRequest)?;
+    let skill = engine
+        .store
+        .save_skill(name, &payload.description, &payload.prompt, payload.enabled, payload.source.as_deref())
+        .map_err(GatewayError::BadRequest)?;
     Ok(Json(json!({ "skill": skill })))
 }
 
@@ -439,7 +445,10 @@ pub async fn handle_put_skill(
     Path(name): Path<String>,
     Json(payload): Json<SaveSkillPayload>,
 ) -> Result<Json<Value>, GatewayError> {
-    let skill = engine.store.save_skill(&name, &payload.description, &payload.prompt, payload.enabled).map_err(GatewayError::BadRequest)?;
+    let skill = engine
+        .store
+        .save_skill(&name, &payload.description, &payload.prompt, payload.enabled, payload.source.as_deref())
+        .map_err(GatewayError::BadRequest)?;
     Ok(Json(json!({ "skill": skill })))
 }
 

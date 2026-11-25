@@ -476,6 +476,7 @@ impl GatewayEngine {
             key_id: key.map(|k| k.id.as_str()),
             key_name: Some(key_name),
             provider: Some(&target.provider),
+            account_id: acc.map(|a| a.id.as_str()),
             model: Some(&target.model),
             input_tokens: 0,
             output_tokens: 0,
@@ -546,6 +547,7 @@ impl GatewayEngine {
         } else {
             let mut b = body.clone();
             crate::translate::strip_gateway_fields(&mut b);
+            crate::translate::strip_unsupported_reasoning(&mut b, &target.model);
             b["model"] = json!(target.model);
             b["stream"] = json!(true);
             b["stream_options"] = json!({ "include_usage": true });
@@ -596,6 +598,7 @@ impl GatewayEngine {
                             key_id: key.as_ref().map(|k| k.id.as_str()),
                             key_name: Some(&key_name),
                             provider: Some(&target.provider),
+                            account_id: acc.as_ref().map(|a| a.id.as_str()),
                             model: Some(&target.model),
                             input_tokens: 0,
                             output_tokens: 0,
@@ -668,6 +671,7 @@ impl GatewayEngine {
                 key_id: key.as_ref().map(|k| k.id.as_str()),
                 key_name: Some(&key_name),
                 provider: Some(&target.provider),
+                account_id: acc.as_ref().map(|a| a.id.as_str()),
                 model: Some(&target.model),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -904,7 +908,7 @@ impl GatewayEngine {
                 msgs.insert(at, json!({ "role": "system", "content": format!("[Agent Personality: {name}]\n{persona}") }));
             }
         }
-        self.inject_skills(&mut body, &combined_skills);
+        let has_skill_catalog = self.inject_skills(&mut body, &combined_skills);
         if opts.web_search {
             if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                 let today = chrono::Local::now().format("%Y-%m-%d");
@@ -920,6 +924,8 @@ impl GatewayEngine {
         if opts.redact_secrets {
             guardrails::redact_secrets_in_body(&mut body);
         }
+        // Compact oversized outputs from older turns once before the tool loop (keeps mid-turn prompt cache intact).
+        guardrails::compact_old_tool_outputs(&mut body);
         if opts.max_context_chars > 0 {
             guardrails::trim_context_messages(&mut body, opts.max_context_chars);
         }
@@ -953,7 +959,7 @@ impl GatewayEngine {
             delegation_limit(opts.depth, &agent_tool_policy, &key_policy, opts.inherited_policy.as_ref(), running_agent.is_some());
         // A worker can talk to its lead and siblings even when it is not allowed to delegate further.
         let in_team = opts.depth > 0 || delegate_budget > 0;
-        if !mcp_records.is_empty() || in_team || project_root.is_some() || opts.web_search {
+        if !mcp_records.is_empty() || in_team || project_root.is_some() || opts.web_search || has_skill_catalog {
             let mut merged_tools = body.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
             let mut mcp_index = crate::mcp::McpToolIndex::default();
             if in_team {
@@ -1000,11 +1006,32 @@ impl GatewayEngine {
                 }
                 mcp_index.extend(index);
             }
+            if has_skill_catalog {
+                let (tools, index) = skill_tools();
+                merged_tools.extend(tools);
+                mcp_index.extend(index);
+            }
+            if !merged_tools.is_empty() && opts.depth == 0 && opts.session_id.is_some() {
+                merged_tools.push(ask_user_tool());
+            }
             if !merged_tools.is_empty() {
                 body["tools"] = Value::Array(merged_tools);
                 body["stream"] = json!(false);
-                const MAX_MCP_ROUNDS: usize = 12;
-                for _ in 0..MAX_MCP_ROUNDS {
+                // Smart loop guard: allow complex multi-file coding sessions to finish naturally
+                // (up to a high safety ceiling) while stopping real doom-loops (identical repeated
+                // tool calls or consecutive failing rounds) and periodically compacting old outputs.
+                const HARD_SAFETY_ROUNDS: usize = 100;
+                const MAX_IDENTICAL_ROUNDS: usize = 3;
+                const MAX_ERROR_ROUNDS: usize = 4;
+                let mut last_round_sig: Option<String> = None;
+                let mut repeat_rounds: usize = 0;
+                let mut consecutive_error_rounds: usize = 0;
+                let mut stop_reason = "maximum safety rounds reached";
+
+                for round in 0..HARD_SAFETY_ROUNDS {
+                    if round > 0 && round % 12 == 0 {
+                        guardrails::compact_old_tool_outputs(&mut body);
+                    }
                     let ChatReply::Json(reply) = self
                         .execute_chat_turn(
                             key.as_ref(),
@@ -1027,9 +1054,9 @@ impl GatewayEngine {
                         .into_iter()
                         .flatten()
                         .filter(|tc| {
-                            tc["function"]["name"]
-                                .as_str()
-                                .is_some_and(|n| n == DELEGATE_TOOL || n == SAY_TOOL || mcp_index.resolve(n).is_some())
+                            tc["function"]["name"].as_str().is_some_and(|n| {
+                                n == DELEGATE_TOOL || n == SAY_TOOL || n == ASK_USER_TOOL || mcp_index.resolve(n).is_some()
+                            })
                         })
                         .cloned()
                         .collect();
@@ -1040,6 +1067,28 @@ impl GatewayEngine {
                         }
                         return Ok(if caller_stream { json_reply_to_sse(&reply) } else { ChatReply::Json(reply) });
                     }
+                    let round_sig: String = mcp_calls
+                        .iter()
+                        .map(|tc| {
+                            format!(
+                                "{}:{}",
+                                tc["function"]["name"].as_str().unwrap_or(""),
+                                tc["function"]["arguments"].as_str().unwrap_or("")
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|");
+                    if last_round_sig.as_deref() == Some(round_sig.as_str()) {
+                        repeat_rounds += 1;
+                    } else {
+                        last_round_sig = Some(round_sig);
+                        repeat_rounds = 1;
+                    }
+                    if repeat_rounds >= MAX_IDENTICAL_ROUNDS {
+                        stop_reason = "repeated identical tool calls detected";
+                        break;
+                    }
+                    let mut round_had_success = false;
                     if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                         msgs.push(msg.clone());
                         // Tool messages are text-only in chat/completions; images follow as one user turn.
@@ -1095,6 +1144,7 @@ impl GatewayEngine {
                                 team_id.as_deref(),
                                 usage_tags.project.as_deref(),
                                 opts.web_search,
+                                &opts.skills,
                             );
                             runs.push(async move { (call_id.clone(), fut.await) });
                         }
@@ -1124,6 +1174,25 @@ impl GatewayEngine {
                                 serde_json::from_str(tc["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
                             if full_name == DELEGATE_TOOL || full_name == SAY_TOOL {
                                 let output = delegate_outputs.remove(call_id).unwrap_or_default();
+                                round_had_success = true;
+                                msgs.push(json!({ "role": "tool", "tool_call_id": call_id, "content": output }));
+                                continue;
+                            }
+                            if full_name == ASK_USER_TOOL {
+                                let questions = args.get("questions").cloned().unwrap_or_else(|| json!([]));
+                                let output = match self
+                                    .activity
+                                    .request_user_answer(&run_id, parent_id.as_deref(), agent_label.as_deref(), questions)
+                                    .await
+                                {
+                                    Some(answers) => {
+                                        round_had_success = true;
+                                        format!("User answered:\n{}", serde_json::to_string_pretty(&answers).unwrap_or_default())
+                                    }
+                                    None => {
+                                        "The user did not answer in time or skipped the interactive prompt. Proceed with sensible defaults or ask briefly in plain text.".into()
+                                    }
+                                };
                                 msgs.push(json!({ "role": "tool", "tool_call_id": call_id, "content": output }));
                                 continue;
                             }
@@ -1163,6 +1232,13 @@ impl GatewayEngine {
                                         None => "This project has no folder.".into(),
                                     },
                                     _ if srv_name == crate::search::WEB_SERVER => crate::search::call_tool(self, tool_name, &args).await,
+                                    _ if srv_name == SKILLS_SERVER => {
+                                        let skill_name = args["name"].as_str().unwrap_or("").trim();
+                                        match self.store.get_skill(skill_name).filter(|s| s.enabled) {
+                                            Some(sk) => format!("[Gateway Skill: {}]\n{}", sk.name, sk.prompt),
+                                            None => format!("Skill '{skill_name}' not found or disabled."),
+                                        }
+                                    }
                                     Some(srv) => match crate::mcp::call_tool_rich(&self.http_client, srv, tool_name, args).await {
                                         Ok(out) => {
                                             tool_images.extend(
@@ -1196,6 +1272,11 @@ impl GatewayEngine {
                             } else {
                                 "Unknown MCP tool".into()
                             };
+                            let is_err_output =
+                                output.starts_with("Error") || output.starts_with("MCP error") || output.starts_with("Unknown MCP tool");
+                            if !is_err_output {
+                                round_had_success = true;
+                            }
                             msgs.push(json!({ "role": "tool", "tool_call_id": call_id, "content": output }));
                         }
                         if !tool_images.is_empty() {
@@ -1204,14 +1285,23 @@ impl GatewayEngine {
                             msgs.push(json!({ "role": "user", "content": parts }));
                         }
                     }
+                    if round_had_success {
+                        consecutive_error_rounds = 0;
+                    } else {
+                        consecutive_error_rounds += 1;
+                        if consecutive_error_rounds >= MAX_ERROR_ROUNDS {
+                            stop_reason = "consecutive tool errors detected";
+                            break;
+                        }
+                    }
                 }
-                // Exhausted MAX_MCP_ROUNDS without a final text reply: strip tools, inject a wrap-up
-                // directive so open-weights models (Nemotron/Qwen/DeepSeek) don't emit raw `<tool_call>`
-                // XML, and restore caller_stream so the wrap-up turn summarizes findings cleanly.
+                // Loop guard triggered or safety ceiling reached without a final text reply: strip tools,
+                // inject a wrap-up directive so models don't emit raw `<tool_call>` XML, and restore
+                // caller_stream so the wrap-up turn summarizes findings cleanly.
                 if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                     msgs.push(json!({
                         "role": "user",
-                        "content": "[System: Maximum tool rounds reached. Tools are now disabled. Do NOT output <tool_call> tags or call any more tools. Using only the information already gathered above, write your complete final answer now.]"
+                        "content": format!("[System: Tool loop paused ({stop_reason}). Tools are now disabled. Do NOT output <tool_call> tags or call any more tools. Using only the information already gathered above, write your complete final answer now.]")
                     }));
                 }
                 if let Some(obj) = body.as_object_mut() {
@@ -1504,6 +1594,7 @@ impl GatewayEngine {
                 key_id: key.map(|k| k.id.clone()),
                 key_name: key_name.clone(),
                 provider: target.provider.clone(),
+                account_id: acc.as_ref().map(|a| a.id.clone()),
                 model: target.model.clone(),
                 tags: tags.clone(),
                 t0,
@@ -1608,6 +1699,7 @@ impl GatewayEngine {
         team_id: Option<&str>,
         project: Option<&str>,
         web_search: bool,
+        skills: &[String],
     ) -> String {
         let task = args["task"].as_str().unwrap_or("").trim();
         if task.is_empty() {
@@ -1640,6 +1732,7 @@ impl GatewayEngine {
             team_members: team_members.map(|m| m.to_vec()),
             project: project.map(str::to_string),
             web_search,
+            skills: skills.to_vec(),
             ..Default::default()
         };
         let root = self.activity.team_root(parent_run);
@@ -1684,17 +1777,20 @@ impl GatewayEngine {
         self.activity.restore_runs(self.store.list_subagent_runs(200));
     }
 
-    fn inject_skills(&self, body: &mut Value, skill_names: &[String]) {
+    /// Injects requested skills into the system prompt.
+    ///
+    /// - Explicitly named skills (e.g. `["rust"]`) are injected in full.
+    /// - Wildcard `"*"` (All enabled) uses **progressive disclosure**: only a compact catalog of
+    ///   skill names and short descriptions is injected (~150 tokens instead of thousands), and the
+    ///   built-in `eay_skills__read_skill` tool is attached so the agent loads full instructions
+    ///   on-demand only when relevant.
+    ///
+    /// Returns `true` when at least one skill was placed in the progressive-disclosure catalog.
+    fn inject_skills(&self, body: &mut Value, skill_names: &[String]) -> bool {
         let mut seen = std::collections::HashSet::new();
         let mut blocks = Vec::new();
         let include_all = skill_names.iter().any(|raw| raw.trim() == "*");
-        if include_all {
-            for skill in self.store.list_skills() {
-                if skill.enabled && seen.insert(skill.name.clone()) {
-                    blocks.push(format!("[Gateway Skill: {}]\n{}", skill.name, skill.prompt));
-                }
-            }
-        }
+        // Explicitly named skills are always injected in full.
         for raw in skill_names {
             let name = raw.trim();
             if name.is_empty() || name == "*" || !seen.insert(name.to_string()) {
@@ -1704,14 +1800,102 @@ impl GatewayEngine {
                 blocks.push(format!("[Gateway Skill: {}]\n{}", skill.name, skill.prompt));
             }
         }
+        // Wildcard `"*"` lists remaining enabled skills as a compact index for on-demand loading.
+        let mut catalog_lines = Vec::new();
+        if include_all {
+            for skill in self.store.list_skills() {
+                if skill.enabled && seen.insert(skill.name.clone()) {
+                    let desc = skill.description.trim();
+                    if desc.is_empty() {
+                        catalog_lines.push(format!("- {}", skill.name));
+                    } else {
+                        let short: String = desc.chars().take(180).collect();
+                        catalog_lines.push(format!("- {}: {}", skill.name, short));
+                    }
+                }
+            }
+        }
+        let has_catalog = !catalog_lines.is_empty();
+        if has_catalog {
+            blocks.push(format!(
+                "[Available Gateway Skills]\nIMPORTANT: Before planning, editing code, or answering, check if any skill below matches the user's request. If one or more skills apply, you MUST call `eay_skills__read_skill` with the skill `name` first and strictly follow its instructions:\n{}",
+                catalog_lines.join("\n")
+            ));
+        }
         if blocks.is_empty() {
-            return;
+            return false;
         }
         let combined = blocks.join("\n\n");
         if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
             msgs.insert(0, json!({ "role": "system", "content": combined }));
         }
+        has_catalog
     }
+}
+
+const SKILLS_SERVER: &str = "eay_skills";
+const ASK_USER_TOOL: &str = "eay_ask_user";
+
+/// Built-in interactive follow-up question tool (renders a structured UI card in eay-workspace and waits for user answers).
+fn ask_user_tool() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": ASK_USER_TOOL,
+            "description": "Ask the user one or more structured follow-up questions in an interactive UI card (multiple-choice options, multi-select, or short text inputs) and wait for their answers. Prefer this tool over plain-text numbered questions whenever clarifying requirements, conducting a discovery/grill interview, or confirming design preferences.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "questions": {
+                        "type": "array",
+                        "description": "1 to 5 concise questions to present in the interactive card.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "question": { "type": "string", "description": "Clear, concise question text." },
+                                "options": {
+                                    "type": "array",
+                                    "items": { "type": "string" },
+                                    "description": "Optional list of choices (put recommended option first). Omit for free-text input."
+                                },
+                                "multi_select": {
+                                    "type": "boolean",
+                                    "description": "Set true if the user can select multiple options."
+                                },
+                                "placeholder": {
+                                    "type": "string",
+                                    "description": "Optional hint/placeholder for free-text or custom 'Other' input."
+                                }
+                            },
+                            "required": ["question"]
+                        }
+                    }
+                },
+                "required": ["questions"]
+            }
+        }
+    })
+}
+
+/// Built-in read-only `eay_skills__read_skill` tool for progressive disclosure of Gateway Skills.
+fn skill_tools() -> (Vec<Value>, crate::mcp::McpToolIndex) {
+    let mut index = crate::mcp::McpToolIndex::default();
+    let read_name = index.insert_with(SKILLS_SERVER, "read_skill", true);
+    let defs = vec![json!({
+        "type": "function",
+        "function": {
+            "name": read_name,
+            "description": "Load the full instructions of an enabled Gateway Skill by name from [Available Gateway Skills]. Call this before applying a specialized skill.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Exact skill name from [Available Gateway Skills]" }
+                },
+                "required": ["name"]
+            }
+        }
+    })];
+    (defs, index)
 }
 
 fn split_model_and_skills(raw: &str) -> (&str, Vec<String>) {
@@ -1808,6 +1992,7 @@ mod tests {
             env: Default::default(),
             url: None,
             headers: Default::default(),
+            account_label: None,
             enabled: true,
             updated_at: 1.0,
         };
@@ -1914,6 +2099,7 @@ mod tests {
                 key_id: Some(&k.id),
                 key_name: Some("k"),
                 provider: Some("openai"),
+                account_id: None,
                 model: Some("m"),
                 input_tokens: 0,
                 output_tokens: 0,
@@ -2327,18 +2513,35 @@ mod tests {
         fn injects_enabled_skills_and_skips_disabled_or_missing() {
             let dir = tempfile::tempdir().unwrap();
             let store = GatewayStore::new(dir.path()).unwrap();
-            store.save_skill("rust", "Rust rules", "Use idiomatic Rust.", true).unwrap();
-            store.save_skill("off", "Disabled", "Should not appear.", true).unwrap();
+            store.save_skill("rust", "Rust rules", "Use idiomatic Rust.", true, None).unwrap();
+            store.save_skill("off", "Disabled", "Should not appear.", true, None).unwrap();
             store.toggle_skill("off").unwrap();
             let engine = GatewayEngine::new(store);
 
             let mut body = json!({ "messages": [{ "role": "user", "content": "Hi" }] });
-            engine.inject_skills(&mut body, &["rust".into(), "off".into(), "missing".into(), "rust".into()]);
+            let has_cat = engine.inject_skills(&mut body, &["rust".into(), "off".into(), "missing".into(), "rust".into()]);
+            assert!(!has_cat);
             let msgs = body["messages"].as_array().unwrap();
             assert_eq!(msgs.len(), 2);
             assert_eq!(msgs[0]["role"], "system");
             assert!(msgs[0]["content"].as_str().unwrap().contains("Use idiomatic Rust."));
             assert!(!msgs[0]["content"].as_str().unwrap().contains("Should not appear."));
+        }
+
+        #[test]
+        fn wildcard_skills_uses_progressive_disclosure_catalog() {
+            let dir = tempfile::tempdir().unwrap();
+            let store = GatewayStore::new(dir.path()).unwrap();
+            store.save_skill("rust", "Idiomatic Rust conventions", "VERY LONG RUST INSTRUCTIONS BODY", true, None).unwrap();
+            let engine = GatewayEngine::new(store);
+
+            let mut body = json!({ "messages": [{ "role": "user", "content": "Hi" }] });
+            let has_cat = engine.inject_skills(&mut body, &["*".into()]);
+            assert!(has_cat);
+            let sys = body["messages"][0]["content"].as_str().unwrap();
+            assert!(sys.contains("[Available Gateway Skills]"));
+            assert!(sys.contains("rust: Idiomatic Rust conventions"));
+            assert!(!sys.contains("VERY LONG RUST INSTRUCTIONS BODY"));
         }
     }
 

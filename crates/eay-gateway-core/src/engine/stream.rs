@@ -29,6 +29,7 @@ pub(super) struct UsageGuard {
     pub(super) key_id: Option<String>,
     pub(super) key_name: String,
     pub(super) provider: String,
+    pub(super) account_id: Option<String>,
     pub(super) model: String,
     /// Agent, roster and project written on the usage row. `agent` above is only the activity label.
     pub(super) tags: super::UsageTags,
@@ -47,6 +48,7 @@ impl Drop for UsageGuard {
             key_id: self.key_id.as_deref(),
             key_name: Some(&self.key_name),
             provider: Some(&self.provider),
+            account_id: self.account_id.as_deref(),
             model: Some(&self.model),
             input_tokens: inp,
             output_tokens: out,

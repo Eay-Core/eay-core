@@ -20,6 +20,8 @@ pub struct SaveMcpPayload {
     url: Option<String>,
     #[serde(default)]
     headers: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    account_label: Option<String>,
     #[serde(default = "default_true")]
     enabled: bool,
 }
@@ -34,10 +36,14 @@ pub async fn handle_list_mcp(State(engine): State<GatewayEngine>) -> Json<Value>
 
 pub async fn handle_save_mcp(State(engine): State<GatewayEngine>, Json(p): Json<SaveMcpPayload>) -> Result<Json<Value>, GatewayError> {
     let name = p.name.as_deref().unwrap_or("");
-    let rec = engine
+    let prev_label = engine.store.get_mcp_server(name).and_then(|s| s.account_label);
+    let mut rec = engine
         .store
         .save_mcp_server(name, &p.transport, p.command.as_deref(), &p.args, &p.env, p.url.as_deref(), &p.headers, p.enabled)
         .map_err(GatewayError::BadRequest)?;
+    let final_label = p.account_label.or(prev_label);
+    engine.store.set_mcp_account_label(&rec.name, final_label.as_deref());
+    rec.account_label = final_label.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     Ok(Json(json!({ "mcp_server": rec })))
 }
 
@@ -98,6 +104,23 @@ pub async fn handle_mcp_tools(State(engine): State<GatewayEngine>, Path(name): P
     let srv = engine.store.get_mcp_server(&name).ok_or_else(|| GatewayError::NotFound("MCP server not found".into()))?;
     let tools = eay_gateway_core::mcp::list_tools_openai(&engine.http_client, &srv).await.map_err(GatewayError::BadGateway)?;
     Ok(Json(json!({ "tools": tools })))
+}
+
+#[derive(Deserialize)]
+pub struct StartMcpOAuthPayload {
+    name: String,
+    url: String,
+}
+
+/// Starts a generic MCP OAuth 2.0 browser sign-in flow (RFC 9728 / 8414 / 7591 + PKCE).
+pub async fn handle_mcp_oauth_start(
+    State(engine): State<GatewayEngine>,
+    Json(p): Json<StartMcpOAuthPayload>,
+) -> Result<Json<Value>, GatewayError> {
+    let res = eay_gateway_core::mcp_oauth::start_mcp_oauth(&engine.http_client, &engine.store, &p.name, &p.url)
+        .await
+        .map_err(GatewayError::BadRequest)?;
+    Ok(Json(res))
 }
 
 fn default_true() -> bool {

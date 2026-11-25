@@ -7,7 +7,7 @@ impl GatewayStore {
     // ---- Usage & Stats ---------------------------------------------
     pub fn list_usage(&self, limit: i64) -> Vec<Value> {
         let conn = self.conn.lock();
-        query_rows(&conn, "SELECT id, ts, key_id, key_name, provider, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, agent, team, source FROM usage ORDER BY ts DESC LIMIT ?1", params![limit], |r| {
+        query_rows(&conn, "SELECT id, ts, key_id, key_name, provider, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, agent, team, source, cached_tokens, account_id FROM usage ORDER BY ts DESC LIMIT ?1", params![limit], |r| {
                 Ok(json!({
                     "id": r.get::<_, String>(0)?,
                     "ts": r.get::<_, f64>(1)?,
@@ -25,6 +25,8 @@ impl GatewayStore {
                     "agent": r.get::<_, Option<String>>(13)?,
                     "team": r.get::<_, Option<String>>(14)?,
                     "source": r.get::<_, Option<String>>(15)?,
+                    "cached_tokens": r.get::<_, Option<i64>>(16)?.unwrap_or(0),
+                    "account_id": r.get::<_, Option<String>>(17)?,
                 }))
             })
     }
@@ -44,13 +46,35 @@ impl GatewayStore {
         let project = clip_usage_label(u.project);
         let source = clip_usage_label(u.source);
         let _ = conn.execute(
-            "INSERT INTO usage (id, ts, key_id, key_name, provider, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
-                id, now(), u.key_id, u.key_name, u.provider, u.model,
+                id, now(), u.key_id, u.key_name, u.provider, u.account_id, u.model,
                 u.input_tokens, u.output_tokens, u.duration_ms, u.status, u.status_code, u.error,
                 i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source
             ],
         );
+    }
+
+    /// Tokens per account per local day for the last `days` days (oldest first, today last).
+    pub fn daily_tokens_by_account(&self, days: u32, utc_offset_secs: i64) -> HashMap<String, Vec<i64>> {
+        let conn = self.conn.lock();
+        let today = (now() as i64 + utc_offset_secs).div_euclid(86_400);
+        let first = today - i64::from(days.max(1)) + 1;
+        let rows = query_rows(
+            &conn,
+            "SELECT account_id, CAST((ts + ?1) / 86400 AS INTEGER) AS d, SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0))
+             FROM usage WHERE account_id IS NOT NULL AND account_id != '' AND (ts + ?1) >= ?2 * 86400 GROUP BY account_id, d",
+            params![utc_offset_secs, first],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+        );
+        let mut out: HashMap<String, Vec<i64>> = HashMap::new();
+        for (account_id, day, tokens) in rows {
+            let idx = day - first;
+            if (0..i64::from(days.max(1))).contains(&idx) {
+                out.entry(account_id).or_insert_with(|| vec![0; days.max(1) as usize])[idx as usize] += tokens;
+            }
+        }
+        out
     }
 
     /// Tokens per provider per local day for the last `days` days (oldest first, today last).
@@ -209,6 +233,7 @@ impl GatewayStore {
         let mut stats = json!({
             "requests": 0,
             "input_tokens": 0,
+            "cached_tokens": 0,
             "output_tokens": 0,
             "errors": 0,
             "active_keys": 0,
@@ -216,13 +241,14 @@ impl GatewayStore {
         });
 
         let _ = conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(CASE WHEN status = 'error' OR status_code >= 400 THEN 1 ELSE 0 END), 0) FROM usage",
+            "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(cached_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(CASE WHEN status = 'error' OR status_code >= 400 THEN 1 ELSE 0 END), 0) FROM usage",
             [],
             |r| {
                 stats["requests"] = json!(r.get::<_, i64>(0)?);
                 stats["input_tokens"] = json!(r.get::<_, i64>(1)?);
-                stats["output_tokens"] = json!(r.get::<_, i64>(2)?);
-                stats["errors"] = json!(r.get::<_, i64>(3)?);
+                stats["cached_tokens"] = json!(r.get::<_, i64>(2)?);
+                stats["output_tokens"] = json!(r.get::<_, i64>(3)?);
+                stats["errors"] = json!(r.get::<_, i64>(4)?);
                 Ok(())
             },
         );
