@@ -134,6 +134,15 @@ fn admin_access(full: Option<&str>, read: Option<&str>, provided: Option<&str>, 
     }
 }
 
+/// Browsers cannot set headers on a WebSocket, so upgrades may pass `?admin_token=` instead.
+/// shortcut: no percent-decoding, so tokens must be URL-safe; decode if tokens ever need `%`/`&`.
+fn ws_query_token(req: &Request) -> Option<&str> {
+    if !req.headers().get(header::UPGRADE).and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
+        return None;
+    }
+    req.uri().query()?.split('&').find_map(|kv| kv.strip_prefix("admin_token="))
+}
+
 async fn admin_auth_middleware(req: Request, next: Next) -> Response {
     let env_token = |name: &str| std::env::var(name).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     let (full, read) = (env_token("EAY_GATEWAY_ADMIN_TOKEN"), env_token("EAY_GATEWAY_ADMIN_READ_TOKEN"));
@@ -143,6 +152,7 @@ async fn admin_auth_middleware(req: Request, next: Next) -> Response {
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("bearer ")))
         .or_else(|| req.headers().get("x-admin-token").and_then(|v| v.to_str().ok()))
+        .or_else(|| ws_query_token(&req))
         .map(str::trim);
     let access =
         admin_access(full.as_deref(), read.as_deref(), provided, req.method() == axum::http::Method::GET, is_loopback_host(req.headers()));
@@ -277,6 +287,7 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/diff", get(projects::handle_project_diff))
         .route("/gateway/projects/:id/git", post(projects::handle_project_git))
         .route("/gateway/projects/:id/terminal", post(projects::handle_project_terminal))
+        .route("/gateway/projects/:id/pty", get(projects::handle_project_pty))
         .route("/gateway/projects/:id/footprint", get(projects::handle_get_project_footprint))
         .route("/gateway/projects/:id/footprint/sync", post(projects::handle_sync_project_footprint))
         // Combos

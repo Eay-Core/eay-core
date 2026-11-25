@@ -845,6 +845,43 @@ impl GatewayEngine {
         // Sessions are namespaced by caller so one key cannot read or extend another key's memory.
         let session_key = opts.session_id.as_deref().map(|sid| session_storage_id(key.as_ref(), sid));
         let project = self.resolve_project(key.as_ref(), &opts, session_key.as_deref())?;
+
+        // Cascade per-project defaults stored in `project.metadata.defaults` (Project → Agent → Session).
+        let mut project_mcp: Vec<String> = Vec::new();
+        let mut effective_web_search = opts.web_search;
+        if let Some(defaults) = project.as_ref().and_then(|p| p.metadata.get("defaults")).and_then(|v| v.as_object()) {
+            let skills_disabled = combined_skills.iter().any(|s| matches!(s.trim(), "none" | "-"));
+            if !skills_disabled {
+                let mode = defaults.get("skillsMode").and_then(|v| v.as_str()).unwrap_or("inherit");
+                match mode {
+                    "auto" => {
+                        if !combined_skills.iter().any(|s| s.trim() == "*") {
+                            combined_skills.push("*".to_string());
+                        }
+                    }
+                    "custom" => {
+                        if let Some(arr) = defaults.get("skills").and_then(|v| v.as_array()) {
+                            for item in arr.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                                if !combined_skills.iter().any(|s| s == item) {
+                                    combined_skills.push(item.to_string());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(arr) = defaults.get("mcpServers").and_then(|v| v.as_array()) {
+                for srv in arr.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    if !project_mcp.iter().any(|m| m == srv) {
+                        project_mcp.push(srv.to_string());
+                    }
+                }
+            }
+            if !effective_web_search && defaults.get("webSearch").and_then(|v| v.as_bool()) == Some(true) {
+                effective_web_search = true;
+            }
+        }
         let roster = self.resolve_team(&opts, session_key.as_deref())?;
         let team_id = roster.as_ref().and_then(|t| t.id.clone());
         let team_members = roster.map(|t| t.members);
@@ -909,7 +946,7 @@ impl GatewayEngine {
             }
         }
         let has_skill_catalog = self.inject_skills(&mut body, &combined_skills);
-        if opts.web_search {
+        if effective_web_search {
             if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                 let today = chrono::Local::now().format("%Y-%m-%d");
                 msgs.insert(
@@ -947,7 +984,13 @@ impl GatewayEngine {
         let req_model = base_model;
         let caller_stream = body.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
 
-        let mcp_servers = merge_mcp(&opts.mcp_servers, &agent_mcp, opts.mcp_allowed);
+        let mut combined_req_mcp = project_mcp;
+        for srv in &opts.mcp_servers {
+            if !combined_req_mcp.iter().any(|m| m == srv) {
+                combined_req_mcp.push(srv.clone());
+            }
+        }
+        let mcp_servers = merge_mcp(&combined_req_mcp, &agent_mcp, opts.mcp_allowed);
         let mcp_records = self.resolve_mcp_servers(&mcp_servers);
         // The agent's, the key's and the parent run's tool policies all apply; the strictest wins.
         let key_policy = key.as_ref().map(|k| k.tool_policy.clone()).unwrap_or_default();
@@ -959,7 +1002,7 @@ impl GatewayEngine {
             delegation_limit(opts.depth, &agent_tool_policy, &key_policy, opts.inherited_policy.as_ref(), running_agent.is_some());
         // A worker can talk to its lead and siblings even when it is not allowed to delegate further.
         let in_team = opts.depth > 0 || delegate_budget > 0;
-        if !mcp_records.is_empty() || in_team || project_root.is_some() || opts.web_search || has_skill_catalog {
+        if !mcp_records.is_empty() || in_team || project_root.is_some() || effective_web_search || has_skill_catalog {
             let mut merged_tools = body.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
             let mut mcp_index = crate::mcp::McpToolIndex::default();
             if in_team {
@@ -996,7 +1039,7 @@ impl GatewayEngine {
                 }
                 mcp_index.extend(index);
             }
-            if opts.web_search {
+            if effective_web_search {
                 let (tools, index) = crate::search::tools();
                 for t in tools {
                     let shown = t["function"]["name"].as_str().unwrap_or("");

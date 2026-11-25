@@ -31,6 +31,8 @@ uuid = { version = "1.8", features = ["v4", "serde"] }
 hex = "0.4"
 futures.workspace = true
 bytes = "1"
+# Real interactive shell for the workspace terminal (WezTerm's cross-platform PTY).
+portable-pty = "0.9"
 
 [dev-dependencies]
 tempfile.workspace = true
