@@ -39,7 +39,7 @@ pub fn strip_gateway_fields(body: &mut Value) {
 pub fn model_supports_reasoning_effort(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     let base = m.rsplit('/').next().unwrap_or(&m);
-    if base.starts_with("gpt-4.1")
+    !(base.starts_with("gpt-4.1")
         || base.starts_with("gpt-4o")
         || base == "gpt-4"
         || base.starts_with("gpt-4-")
@@ -50,11 +50,7 @@ pub fn model_supports_reasoning_effort(model: &str) -> bool {
         || base.starts_with("claude-3-sonnet")
         || base.starts_with("claude-3-opus")
         || base.starts_with("gemini-1.5")
-        || (base.starts_with("gemini-2.0") && !base.contains("thinking"))
-    {
-        return false;
-    }
-    true
+        || (base.starts_with("gemini-2.0") && !base.contains("thinking")))
 }
 
 /// Strips `reasoning_effort` and `reasoning` when forwarding to a model that does not accept them
