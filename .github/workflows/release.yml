@@ -23,7 +23,7 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, zig: true, asset: x86_64-unknown-linux-gnu }
           - { os: ubuntu-latest, target: aarch64-unknown-linux-musl, zig: true }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.targets && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
@@ -62,7 +62,7 @@ jobs:
           src="target/${{ matrix.target }}/release/eay-gateway$ext"
           # Same binary under the old name, for links and installers written for earlier releases.
           if [ -n "${{ matrix.asset }}" ]; then cp "$src" "dist/eay-gateway-${{ matrix.asset }}$ext"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: eay-gateway-${{ matrix.target }}
           path: dist/*
@@ -73,8 +73,8 @@ jobs:
     # No Mac needed: llvm-lipo builds the universal binary on Linux.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           # Only the binaries; the docker job also uploads a .dockerbuild record that fails to extract.
@@ -120,23 +120,23 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -156,7 +156,7 @@ jobs:
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: if [ -n "$TAP_TOKEN" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "HOMEBREW_TAP_TOKEN not set; skipping"; fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.tap.outputs.ok == 'true'
       - name: Render formula and push to nannndev/homebrew-tap
         if: steps.tap.outputs.ok == 'true'
