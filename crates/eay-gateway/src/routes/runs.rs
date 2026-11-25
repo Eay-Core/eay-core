@@ -137,6 +137,27 @@ pub async fn handle_resolve_approval(
     Ok(Json(json!({ "status": if d.approve { "approved" } else { "denied" } })))
 }
 
+/// Interactive follow-up questions waiting for the user (`eay_ask_user`).
+pub async fn handle_list_questions(State(engine): State<GatewayEngine>) -> Json<Value> {
+    Json(json!({ "questions": engine.activity.list_questions() }))
+}
+
+#[derive(Deserialize)]
+pub struct QuestionAnswerPayload {
+    answers: Value,
+}
+
+pub async fn handle_resolve_question(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+    Json(payload): Json<QuestionAnswerPayload>,
+) -> Result<Json<Value>, GatewayError> {
+    if !engine.activity.resolve_question(&id, payload.answers) {
+        return Err(GatewayError::NotFound("No pending question with that id (already answered or expired)".into()));
+    }
+    Ok(Json(json!({ "status": "answered" })))
+}
+
 pub async fn handle_cancel_subagent(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
     if engine.activity.get_run(&id).is_none() {
         return Err(GatewayError::NotFound("Subagent not found".into()));

@@ -181,6 +181,8 @@ pub struct SkillRecord {
     pub prompt: String,
     pub enabled: bool,
     pub updated_at: f64,
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

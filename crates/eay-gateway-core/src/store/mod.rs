@@ -163,6 +163,7 @@ impl GatewayStore {
         )
         .map_err(|e| format!("Failed to init gateway schema: {}", e))?;
         let _ = conn.execute("ALTER TABLE accounts ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1", []);
+        let _ = conn.execute("ALTER TABLE skills ADD COLUMN source TEXT NOT NULL DEFAULT ''", []);
         let _ = conn.execute("ALTER TABLE keys ADD COLUMN default_skills TEXT", []);
         let _ = conn.execute("ALTER TABLE keys ADD COLUMN max_tokens_budget INTEGER", []);
         let _ = conn.execute("ALTER TABLE keys ADD COLUMN max_cost_usd REAL", []);

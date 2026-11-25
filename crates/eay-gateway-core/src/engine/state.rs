@@ -85,11 +85,13 @@ pub fn build_gateway_providers(store: &GatewayStore) -> Vec<Value> {
         } else {
             None
         };
-        let connected = has_primary_key || !p.needs_key || !extra_keys.is_empty();
         let base_url = rec.and_then(|r| r.base_url.clone());
         let verified_at = rec.and_then(|r| r.verified_at);
         let latency_ms = rec.and_then(|r| r.latency_ms);
         let error = rec.and_then(|r| r.error.clone());
+        let has_custom_base_url = rec.and_then(|r| r.base_url.as_ref()).is_some();
+        let is_verified = verified_at.is_some() && error.is_none();
+        let connected = has_primary_key || !extra_keys.is_empty() || (!p.needs_key && (has_custom_base_url || is_verified));
         let custom_models: Vec<String> = rec.map(|r| r.models.clone()).unwrap_or_default();
         let models = store.display_models(p.id, p.seed_models);
         let (synced, synced_at) = store.get_synced_models(p.id);

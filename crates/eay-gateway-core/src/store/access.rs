@@ -191,32 +191,43 @@ impl GatewayStore {
     // ---- Skills (Context Presets) ----------------------------------
     pub fn list_skills(&self) -> Vec<SkillRecord> {
         let conn = self.conn.lock();
-        query_rows(&conn, "SELECT name, description, prompt, enabled, updated_at FROM skills ORDER BY name ASC", [], |r| {
+        query_rows(&conn, "SELECT name, description, prompt, enabled, updated_at, source FROM skills ORDER BY name ASC", [], |r| {
+            let src: Option<String> = r.get(5).ok();
             Ok(SkillRecord {
                 name: r.get(0)?,
                 description: r.get(1)?,
                 prompt: r.get(2)?,
                 enabled: r.get::<_, i64>(3)? != 0,
                 updated_at: r.get(4)?,
+                source: src.filter(|s| !s.trim().is_empty()),
             })
         })
     }
 
     pub fn get_skill(&self, name: &str) -> Option<SkillRecord> {
         let conn = self.conn.lock();
-        conn.query_row("SELECT name, description, prompt, enabled, updated_at FROM skills WHERE name = ?1", params![name], |r| {
+        conn.query_row("SELECT name, description, prompt, enabled, updated_at, source FROM skills WHERE name = ?1", params![name], |r| {
+            let src: Option<String> = r.get(5).ok();
             Ok(SkillRecord {
                 name: r.get(0)?,
                 description: r.get(1)?,
                 prompt: r.get(2)?,
                 enabled: r.get::<_, i64>(3)? != 0,
                 updated_at: r.get(4)?,
+                source: src.filter(|s| !s.trim().is_empty()),
             })
         })
         .ok()
     }
 
-    pub fn save_skill(&self, name: &str, description: &str, prompt: &str, enabled: bool) -> Result<SkillRecord, String> {
+    pub fn save_skill(
+        &self,
+        name: &str,
+        description: &str,
+        prompt: &str,
+        enabled: bool,
+        source: Option<&str>,
+    ) -> Result<SkillRecord, String> {
         let name = name.trim();
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
             return Err("Skill name must be non-empty and use only letters, digits, '-' or '_'".into());
@@ -226,10 +237,18 @@ impl GatewayStore {
             return Err("Skill prompt cannot be empty".into());
         }
         let updated_at = now();
+        let src_clean = source.map(|s| s.trim()).filter(|s| !s.is_empty());
         let conn = self.conn.lock();
         conn.execute(
-            "INSERT OR REPLACE INTO skills (name, description, prompt, enabled, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![name, description.trim(), prompt_trimmed, i64::from(enabled), updated_at],
+            "INSERT INTO skills (name, description, prompt, enabled, updated_at, source)
+             VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, ''))
+             ON CONFLICT(name) DO UPDATE SET
+               description = excluded.description,
+               prompt = excluded.prompt,
+               enabled = excluded.enabled,
+               updated_at = excluded.updated_at,
+               source = CASE WHEN excluded.source != '' THEN excluded.source ELSE skills.source END",
+            params![name, description.trim(), prompt_trimmed, i64::from(enabled), updated_at, src_clean],
         )
         .map_err(|e| e.to_string())?;
         Ok(SkillRecord {
@@ -238,6 +257,7 @@ impl GatewayStore {
             prompt: prompt_trimmed.to_string(),
             enabled,
             updated_at,
+            source: src_clean.map(String::from),
         })
     }
 

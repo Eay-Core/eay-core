@@ -308,6 +308,8 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/subagents/:id/cancel", post(runs::handle_cancel_subagent))
         .route("/gateway/approvals", get(runs::handle_list_approvals))
         .route("/gateway/approvals/:id", post(runs::handle_resolve_approval))
+        .route("/gateway/questions", get(runs::handle_list_questions))
+        .route("/gateway/questions/:id", post(runs::handle_resolve_question))
         // External MCP Connectors
         .route("/gateway/mcp", get(connectors::handle_list_mcp).post(connectors::handle_save_mcp))
         .route("/gateway/mcp/import", post(connectors::handle_import_mcp))

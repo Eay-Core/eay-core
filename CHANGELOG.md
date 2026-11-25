@@ -2,6 +2,23 @@
 
 All notable changes to `eay-gateway` are documented in this file.
 
+## [0.10.0] - 2026-11-25
+
+### Added
+- **Interactive Follow-Up Questions (`eay_ask_user`):**
+  - Added built-in `eay_ask_user` tool allowing root agents (`depth == 0`) to pause execution and request structured answers (single-select, multi-select, or custom text) from the user before continuing.
+  - Added `GET /gateway/questions` and `POST /gateway/questions/:id` endpoints backed by `ActivityHub`, emitting `awaiting_answer`, `answered`, and `question_timeout` SSE phases.
+- **Smart Tool Loop Guard:**
+  - Replaced the fixed `MAX_MCP_ROUNDS = 12` cap with an adaptive loop guard (safety ceiling of 100 rounds) that detects genuine stalls (3 identical tool-call rounds or 4 consecutive error rounds) and periodically compacts old tool outputs every 12 rounds.
+- **Generic MCP OAuth 2.0, Progressive Skills & Per-Account Usage:**
+  - Added generic MCP OAuth 2.0 discovery/authorization, Gemini JSON schema sanitization, progressive on-demand skill loading (`eay_skills__read_skill`), and per-account OAuth usage tracking.
+- **Skill `source` Metadata:**
+  - Added `source` column to SQLite `skills` table (`ALTER TABLE` migration), preserved on save, and returned from `POST /gateway/skills/marketplace/fetch`.
+
+### Fixed
+- **Subagent Skill Inheritance:** `run_delegate` now forwards `opts.skills` to delegated child runs and strengthens the `eay_skills__read_skill` prompt directive.
+- **Local Provider Connection Status:** No-key local providers (such as Ollama, Coqui, and SearXNG) are only reported as `connected: true` when a custom base URL is configured or a health check has succeeded without error.
+
 ## [0.9.0] - 2026-11-24
 
 ### Added

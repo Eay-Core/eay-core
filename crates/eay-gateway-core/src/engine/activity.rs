@@ -102,6 +102,7 @@ pub struct ActivityHub {
     pub slots: Arc<tokio::sync::Semaphore>,
     done: Arc<tokio::sync::Notify>,
     approvals: Arc<Mutex<HashMap<String, PendingSlot>>>,
+    questions: Arc<Mutex<HashMap<String, QuestionSlot>>>,
     /// Notes posted inside one run, keyed by the root run id. Shared by the lead and its workers only.
     notes: Arc<Mutex<TeamLog>>,
 }
@@ -121,13 +122,27 @@ pub struct PendingApproval {
     pub expires_at: f64,
 }
 
+/// Interactive follow-up question(s) raised by `eay_ask_user` waiting for the user's answer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingQuestion {
+    pub id: String,
+    pub run_id: String,
+    pub agent: Option<String>,
+    pub questions: Value,
+    pub created_at: f64,
+    pub expires_at: f64,
+}
+
 type PendingSlot = (PendingApproval, tokio::sync::oneshot::Sender<bool>);
+type QuestionSlot = (PendingQuestion, tokio::sync::oneshot::Sender<Value>);
 /// Who posted a line on a run's team thread, and the text.
 type TeamNote = (String, String);
 type TeamLog = HashMap<String, Vec<TeamNote>>;
 
 /// How long a tool call waits for approval before it counts as denied.
 pub const APPROVAL_TIMEOUT_SECS: u64 = 300;
+/// How long `eay_ask_user` waits for the user to submit answers before timing out.
+pub const QUESTION_TIMEOUT_SECS: u64 = 600;
 
 impl Default for ActivityHub {
     fn default() -> Self {
@@ -140,6 +155,7 @@ impl Default for ActivityHub {
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_SUBAGENTS)),
             done: Default::default(),
             approvals: Default::default(),
+            questions: Default::default(),
             notes: Default::default(),
         }
     }
@@ -317,6 +333,59 @@ impl ActivityHub {
     pub fn resolve_approval(&self, id: &str, approve: bool) -> bool {
         match self.approvals.lock().remove(id) {
             Some((_, tx)) => tx.send(approve).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Parks an `eay_ask_user` tool call until the user submits answers or it times out.
+    pub async fn request_user_answer(&self, run_id: &str, parent: Option<&str>, agent: Option<&str>, questions: Value) -> Option<Value> {
+        let timeout = std::time::Duration::from_secs(QUESTION_TIMEOUT_SECS);
+        let id = format!("ask_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let created_at = now();
+        let pending = PendingQuestion {
+            id: id.clone(),
+            run_id: run_id.to_string(),
+            agent: agent.map(String::from),
+            questions,
+            created_at,
+            expires_at: created_at + timeout.as_secs_f64(),
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.questions.lock().insert(id.clone(), (pending, tx));
+        self.emit_with_meta(
+            run_id,
+            parent,
+            agent,
+            "awaiting_answer",
+            format!("Waiting for user answer ({id})"),
+            None,
+            Some("eay_ask_user"),
+            None,
+        );
+        let answer = match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(val)) => Some(val),
+            _ => None,
+        };
+        self.questions.lock().remove(&id);
+        let (phase, msg) = if answer.is_some() {
+            ("answered", "User answered follow-up questions".to_string())
+        } else {
+            ("question_timeout", "Timed out waiting for user answer".to_string())
+        };
+        self.emit_phase(run_id, parent, agent, phase, msg, None, Some("eay_ask_user"));
+        answer
+    }
+
+    pub fn list_questions(&self) -> Vec<PendingQuestion> {
+        let mut v: Vec<PendingQuestion> = self.questions.lock().values().map(|(q, _)| q.clone()).collect();
+        v.sort_by(|a, b| a.created_at.partial_cmp(&b.created_at).unwrap_or(std::cmp::Ordering::Equal));
+        v
+    }
+
+    /// Delivers user answers to a pending `eay_ask_user` call; false if unknown or expired.
+    pub fn resolve_question(&self, id: &str, answers: Value) -> bool {
+        match self.questions.lock().remove(id) {
+            Some((_, tx)) => tx.send(answers).is_ok(),
             None => false,
         }
     }
