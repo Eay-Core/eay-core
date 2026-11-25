@@ -62,7 +62,7 @@ jobs:
           src="target/${{ matrix.target }}/release/eay-gateway$ext"
           # Same binary under the old name, for links and installers written for earlier releases.
           if [ -n "${{ matrix.asset }}" ]; then cp "$src" "dist/eay-gateway-${{ matrix.asset }}$ext"; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: eay-gateway-${{ matrix.target }}
           path: dist/*
