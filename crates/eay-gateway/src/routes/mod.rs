@@ -44,13 +44,16 @@ fn allowed_origins() -> Vec<String> {
         .collect()
 }
 
-/// Whether `origin` may call the gateway from a browser. `http://localhost:<port>` and
-/// `http://127.0.0.1:<port>` are always allowed so the console can be run locally.
+/// Whether `origin` may call the gateway from a browser. `http://localhost:<port>`,
+/// `http://127.0.0.1:<port>`, and Tauri desktop webview origins (`tauri://localhost`,
+/// `http://tauri.localhost`, `https://tauri.localhost`) are always allowed so local
+/// consoles and desktop apps work out of the box.
 fn origin_allowed(origin: &str, allowed: &[String]) -> bool {
     let local = ["http://localhost:", "http://127.0.0.1:", "http://[::1]:"]
         .iter()
         .any(|p| origin.strip_prefix(p).is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())));
-    local || allowed.iter().any(|a| a == origin)
+    let tauri = matches!(origin, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost");
+    local || tauri || allowed.iter().any(|a| a == origin)
 }
 
 /// CORS for the console. Requests without an `Origin` (CLIs, SDKs, desktop apps calling from
@@ -342,6 +345,17 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/elo/match", post(battles::handle_record_elo_match))
         .route("/gateway/benchmarks", get(battles::handle_list_benchmarks).post(battles::handle_save_benchmark))
         .route("/gateway/benchmarks/:id", delete(battles::handle_delete_benchmark))
+        // eay-workspace chat sessions (full UI state)
+        .route("/gateway/workspace/sessions", get(battles::handle_list_workspace_sessions))
+        .route("/gateway/workspace/prefs", get(battles::handle_get_workspace_prefs))
+        .route("/gateway/workspace/prefs/:key", put(battles::handle_set_workspace_pref))
+        .route(
+            "/gateway/workspace/sessions/:id",
+            put(battles::handle_save_workspace_session)
+                .delete(battles::handle_delete_workspace_session)
+                // Sessions carry inline images and canvas artifacts; axum's 2 MB default is too small.
+                .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES)),
+        )
         .layer(middleware::from_fn(admin_auth_middleware));
 
     // CORS sits outside every other layer so preflights never reach auth or concurrency checks.
@@ -391,6 +405,9 @@ mod tests {
         assert!(origin_allowed("https://nannndev.github.io", &allowed));
         assert!(origin_allowed("http://localhost:5173", &allowed));
         assert!(origin_allowed("http://127.0.0.1:4173", &allowed));
+        assert!(origin_allowed("tauri://localhost", &allowed));
+        assert!(origin_allowed("http://tauri.localhost", &allowed));
+        assert!(origin_allowed("https://tauri.localhost", &allowed));
         assert!(!origin_allowed("https://evil.example", &allowed));
         assert!(!origin_allowed("https://nannndev.github.io.evil.example", &allowed));
         assert!(!origin_allowed("http://localhost.evil.example:80", &allowed));

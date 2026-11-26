@@ -40,6 +40,9 @@ pub struct ChatOptions {
     pub source: Option<String>,
     /// When true (`x-eay-web-search: true`), attach built-in `eay_web` (`web_search` & `web_fetch`) tools.
     pub web_search: bool,
+    /// `x-eay-web-search: deep`: web search plus a research protocol (several queries, several
+    /// sources read in full, cited report). Implies `web_search`.
+    pub deep_research: bool,
 }
 
 /// Who a usage row is billed to. Cloned into stream guards, so it owns its strings.
@@ -848,7 +851,9 @@ impl GatewayEngine {
 
         // Cascade per-project defaults stored in `project.metadata.defaults` (Project → Agent → Session).
         let mut project_mcp: Vec<String> = Vec::new();
-        let mut effective_web_search = opts.web_search;
+        let mut effective_web_search = opts.web_search || opts.deep_research;
+        // Only the top-level run follows the research protocol; its subagents just get web tools.
+        let deep_research = opts.deep_research && opts.depth == 0;
         if let Some(defaults) = project.as_ref().and_then(|p| p.metadata.get("defaults")).and_then(|v| v.as_object()) {
             let skills_disabled = combined_skills.iter().any(|s| matches!(s.trim(), "none" | "-"));
             if !skills_disabled {
@@ -949,13 +954,12 @@ impl GatewayEngine {
         if effective_web_search {
             if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                 let today = chrono::Local::now().format("%Y-%m-%d");
-                msgs.insert(
-                    0,
-                    json!({
-                        "role": "system",
-                        "content": format!("[Web & Deep Search Enabled · Today is {today}]\nYou have live internet access via web_search and web_fetch tools. Always trust fresh search results over your training cutoff for current events, news, market data, and recent releases. Fetch promising URLs to verify details and cite sources with clickable Markdown links.")
-                    }),
-                );
+                let content = if deep_research {
+                    crate::search::deep_research_prompt(&today.to_string())
+                } else {
+                    format!("[Web Search Enabled · Today is {today}]\nYou have live internet access via web_search and web_fetch tools. Always trust fresh search results over your training cutoff for current events, news, market data, and recent releases. Fetch promising URLs to verify details and cite sources with clickable Markdown links.")
+                };
+                msgs.insert(0, json!({ "role": "system", "content": content }));
             }
         }
         if opts.redact_secrets {
@@ -1070,6 +1074,10 @@ impl GatewayEngine {
                 let mut repeat_rounds: usize = 0;
                 let mut consecutive_error_rounds: usize = 0;
                 let mut stop_reason = "maximum safety rounds reached";
+                // Deep research: pages actually read, and how often we sent the model back for more.
+                let mut pages_read: usize = 0;
+                let mut fetch_failures: usize = 0;
+                let mut research_nudges: usize = 0;
 
                 for round in 0..HARD_SAFETY_ROUNDS {
                     if round > 0 && round % 12 == 0 {
@@ -1103,6 +1111,26 @@ impl GatewayEngine {
                         })
                         .cloned()
                         .collect();
+                    // Do not push for more reading when page fetching itself keeps failing.
+                    let fetch_broken = fetch_failures >= 2 && pages_read == 0;
+                    if mcp_calls.is_empty() && deep_research && !fetch_broken && pages_read < crate::search::DEEP_MIN_SOURCES && research_nudges < 1 {
+                        // Answered from snippets or memory: send it back to read sources first.
+                        research_nudges += 1;
+                        self.activity.emit_phase(
+                            &run_id,
+                            parent_id.as_deref(),
+                            agent_label.as_deref(),
+                            "thinking",
+                            format!("Deep research: {pages_read}/{} sources read, continuing", crate::search::DEEP_MIN_SOURCES),
+                            None,
+                            None,
+                        );
+                        if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                            msgs.push(msg.clone());
+                            msgs.push(json!({ "role": "user", "content": crate::search::deep_research_nudge(pages_read) }));
+                        }
+                        continue;
+                    }
                     if mcp_calls.is_empty() {
                         team.settle_json(&reply);
                         if let Some(ref sid) = session_key {
@@ -1274,7 +1302,17 @@ impl GatewayEngine {
                                         Some(root) => crate::workspace::call(root.clone(), tool_name.to_string(), args).await,
                                         None => "This project has no folder.".into(),
                                     },
-                                    _ if srv_name == crate::search::WEB_SERVER => crate::search::call_tool(self, tool_name, &args).await,
+                                    _ if srv_name == crate::search::WEB_SERVER => {
+                                        let out = crate::search::call_tool(self, tool_name, &args).await;
+                                        if tool_name == "web_fetch" {
+                                            if out.starts_with("Web fetch error") {
+                                                fetch_failures += 1;
+                                            } else {
+                                                pages_read += 1;
+                                            }
+                                        }
+                                        out
+                                    }
                                     _ if srv_name == SKILLS_SERVER => {
                                         let skill_name = args["name"].as_str().unwrap_or("").trim();
                                         match self.store.get_skill(skill_name).filter(|s| s.enabled) {

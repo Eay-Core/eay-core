@@ -92,3 +92,41 @@ pub async fn handle_delete_benchmark(State(engine): State<GatewayEngine>, Path(i
     let deleted = engine.store.delete_benchmark(&id).unwrap_or(false);
     Json(json!({ "status": if deleted { "deleted" } else { "not_found" } }))
 }
+
+// ---- eay-workspace sessions --------------------------------------
+
+/// `GET /gateway/workspace/sessions?limit=`: full workspace chat sessions, newest first.
+pub async fn handle_list_workspace_sessions(State(engine): State<GatewayEngine>, Query(q): Query<ListLimitQuery>) -> Json<Value> {
+    Json(json!({ "sessions": engine.store.list_workspace_sessions(q.limit.unwrap_or(500)) }))
+}
+
+/// `PUT /gateway/workspace/sessions/:id`: upsert one session (body is the session JSON).
+pub async fn handle_save_workspace_session(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+    Json(data): Json<Value>,
+) -> Result<Json<Value>, GatewayError> {
+    engine.store.save_workspace_session(&id, &data).map_err(GatewayError::BadRequest)?;
+    Ok(Json(json!({ "ok": true, "id": id })))
+}
+
+/// `DELETE /gateway/workspace/sessions/:id`.
+pub async fn handle_delete_workspace_session(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
+    let deleted = engine.store.delete_workspace_session(&id).map_err(GatewayError::Internal)?;
+    Ok(Json(json!({ "ok": true, "deleted": deleted })))
+}
+
+/// `GET /gateway/workspace/prefs`: `{ "prefs": { key: value } }`.
+pub async fn handle_get_workspace_prefs(State(engine): State<GatewayEngine>) -> Json<Value> {
+    Json(json!({ "prefs": engine.store.workspace_prefs() }))
+}
+
+/// `PUT /gateway/workspace/prefs/:key` with any JSON value as the body.
+pub async fn handle_set_workspace_pref(
+    State(engine): State<GatewayEngine>,
+    Path(key): Path<String>,
+    Json(value): Json<Value>,
+) -> Result<Json<Value>, GatewayError> {
+    engine.store.set_workspace_pref(&key, &value).map_err(GatewayError::BadRequest)?;
+    Ok(Json(json!({ "ok": true, "key": key })))
+}
