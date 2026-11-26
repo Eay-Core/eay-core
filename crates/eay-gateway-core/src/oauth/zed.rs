@@ -1,6 +1,7 @@
 //! Zed hosted models (cloud.zed.dev). Zed has no OAuth client: we generate an RSA keypair, the user
 //! signs in at zed.dev, and Zed redirects to our local port with the access token encrypted to our
 //! public key. Chat uses a short-lived LLM token minted from that access token.
+use super::error::OAuthError;
 
 use super::{spawn_callback_listener, urlencoding_decode, urlencoding_encode, OAuthManager, OAuthSession};
 use crate::store::GatewayStore;
@@ -26,14 +27,14 @@ pub async fn start_zed_flow(
     mgr: &OAuthManager,
     store: &GatewayStore,
     account_id: Option<String>,
-) -> Result<Value, String> {
+) -> Result<Value, OAuthError> {
     // 2048-bit keygen takes a moment; keep it off the async workers.
     let key = tokio::task::spawn_blocking(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048))
         .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("Zed: {e}"))?;
-    let public = RsaPublicKey::from(&key).to_pkcs1_der().map_err(|e| format!("Zed: {e}"))?;
-    let pem = key.to_pkcs1_pem(LineEnding::LF).map_err(|e| format!("Zed: {e}"))?.to_string();
+        .map_err(|e| OAuthError::provider("Zed", e.to_string()))?
+        .map_err(|e| OAuthError::provider("Zed", e.to_string()))?;
+    let public = RsaPublicKey::from(&key).to_pkcs1_der().map_err(|e| OAuthError::provider("Zed", e.to_string()))?;
+    let pem = key.to_pkcs1_pem(LineEnding::LF).map_err(|e| OAuthError::provider("Zed", e.to_string()))?.to_string();
     let system_id = Uuid::new_v4().to_string();
     let auth_url = format!(
         "{ZED_WEB}/native_app_signin?native_app_port={ZED_PORT}&native_app_public_key={}&system_id={system_id}",
@@ -56,15 +57,17 @@ pub async fn start_zed_flow(
 }
 
 /// Decrypts the callback token: OAEP-SHA256 first, then PKCS#1 v1.5 (older Zed servers).
-fn decrypt_token(pem: &str, encrypted: &str) -> Result<String, String> {
-    let key = RsaPrivateKey::from_pkcs1_pem(pem).map_err(|e| format!("Zed: {e}"))?;
-    let bytes = URL_SAFE_NO_PAD.decode(encrypted.trim_end_matches('=')).map_err(|e| format!("Zed token is not base64: {e}"))?;
+fn decrypt_token(pem: &str, encrypted: &str) -> Result<String, OAuthError> {
+    let key = RsaPrivateKey::from_pkcs1_pem(pem).map_err(|e| OAuthError::provider("Zed", e.to_string()))?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encrypted.trim_end_matches('='))
+        .map_err(|e| OAuthError::provider("Zed", format!("token is not base64: {e}")))?;
     let plain = key
         .decrypt(Oaep::new::<sha2::Sha256>(), &bytes)
         .or_else(|_| key.decrypt(Pkcs1v15Encrypt, &bytes))
-        .map_err(|e| format!("Zed: cannot decrypt token: {e}"))?;
+        .map_err(|e| OAuthError::provider("Zed", format!("cannot decrypt token: {e}")))?;
     // v1.5 has no integrity check: a wrong key yields garbage, which is not valid UTF-8.
-    String::from_utf8(plain).map_err(|_| "Zed: decrypted token is not valid text; start the login again".into())
+    String::from_utf8(plain).map_err(|_| OAuthError::provider("Zed", "decrypted token is not valid text; start the login again"))
 }
 
 fn user_auth(r: reqwest::RequestBuilder, cred: &Value) -> reqwest::RequestBuilder {
@@ -92,12 +95,12 @@ pub async fn complete_zed_flow(
     session_id: &str,
     query: &str,
     target_account_id: Option<&str>,
-) -> Result<(), String> {
-    let session = mgr.get_session(session_id).ok_or("Zed login expired; start again")?;
+) -> Result<(), OAuthError> {
+    let session = mgr.get_session(session_id).ok_or(OAuthError::SessionNotFound)?;
     let field =
         |name: &str| query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| urlencoding_decode(v)));
     let (Some(user_id), Some(encrypted)) = (field("user_id"), field("access_token")) else {
-        return Err("Zed callback is missing user_id or access_token".into());
+        return Err(OAuthError::provider("Zed", "callback is missing user_id or access_token"));
     };
     let token = decrypt_token(session.code_verifier.as_deref().unwrap_or(""), &encrypted)?;
     let mut cred = json!({ "access_token": token, "user_id": user_id, "system_id": session.device_id });
@@ -114,31 +117,32 @@ pub async fn complete_zed_flow(
     cred["org_id"] = json!(org);
     let email = user["email"].as_str().or(user["github_login"].as_str()).or(user["name"].as_str()).map(String::from);
     cred["email"] = json!(email);
-    store
-        .update_or_save_account("zed", &cred, None, email.as_deref(), target_account_id)
-        .map_err(|e| format!("Failed to save account: {e}"))?;
+    store.update_or_save_account("zed", &cred, None, email.as_deref(), target_account_id).map_err(OAuthError::Store)?;
     mgr.remove_session(session_id);
     Ok(())
 }
 
 /// Mints a fresh LLM token into `cred` when it is missing, expiring, or `force`d. Returns whether it changed.
-pub async fn ensure_llm_token(client: &Client, cred: &mut Value, force: bool, now_ms: i64) -> Result<bool, String> {
+pub async fn ensure_llm_token(client: &Client, cred: &mut Value, force: bool, now_ms: i64) -> Result<bool, OAuthError> {
     let fresh = cred["llm_token"].is_string() && cred["llm_expires_at"].as_i64().is_some_and(|e| e > now_ms);
     if fresh && !force {
         return Ok(false);
     }
-    let org = cred["org_id"].as_str().ok_or("Zed: no organization on this account; log in again")?.to_string();
+    let org =
+        cred["org_id"].as_str().ok_or_else(|| OAuthError::provider("Zed", "no organization on this account; log in again"))?.to_string();
     let r = user_auth(client.post(format!("{ZED_CLOUD}/client/llm_tokens")), cred)
         .header("Accept", "application/json")
         .json(&json!({ "organization_id": org }))
         .send()
         .await
-        .map_err(|e| format!("Zed: {e}"))?;
+        .map_err(OAuthError::transport("Zed"))?;
     if r.status().as_u16() == 401 {
-        return Err("Zed: session expired; log in again".into());
+        return Err(OAuthError::expired("Zed", None));
     }
-    let v: Value = r.error_for_status().map_err(|e| format!("Zed: {e}"))?.json().await.map_err(|e| format!("Zed: {e}"))?;
-    let tok = id_of(&v["token"]).or_else(|| v["token"]["value"].as_str().map(String::from)).ok_or("Zed returned no LLM token")?;
+    let v: Value = r.error_for_status().map_err(OAuthError::transport("Zed"))?.json().await.map_err(OAuthError::transport("Zed"))?;
+    let tok = id_of(&v["token"])
+        .or_else(|| v["token"]["value"].as_str().map(String::from))
+        .ok_or_else(|| OAuthError::provider("Zed", "returned no LLM token"))?;
     cred["llm_token"] = json!(tok);
     cred["llm_expires_at"] = json!(now_ms + LLM_TOKEN_TTL_MS);
     Ok(true)

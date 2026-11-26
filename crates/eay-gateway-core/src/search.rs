@@ -41,17 +41,13 @@ pub struct FetchRequest {
     pub format: Option<String>,
 }
 
-fn err(status: u16, message: String) -> ChatError {
-    ChatError { status, body: json!({ "error": { "message": message, "type": "gateway_error" } }) }
-}
-
 /// Connected providers that support `ops`, as (provider, key, base). A named provider narrows it to that one.
 fn candidates(engine: &GatewayEngine, ops: &[&str], wanted: Option<&str>) -> Result<Vec<(&'static Provider, String, String)>, ChatError> {
     let wanted = match wanted.map(str::trim).filter(|w| !w.is_empty()) {
         Some(w) => {
             let p = find_provider_by_alias(w)
                 .filter(|p| ops.contains(&p.id))
-                .ok_or_else(|| err(400, format!("'{w}' does not support this")))?;
+                .ok_or_else(|| ChatError::BadRequest(format!("'{w}' does not support this")))?;
             Some(p.id)
         }
         None => None,
@@ -77,7 +73,7 @@ fn candidates(engine: &GatewayEngine, ops: &[&str], wanted: Option<&str>) -> Res
         })
         .collect();
     if out.is_empty() {
-        return Err(err(400, "No connected provider can serve this; connect one under Providers".into()));
+        return Err(ChatError::BadRequest("No connected provider can serve this; connect one under Providers".into()));
     }
     Ok(out)
 }
@@ -241,7 +237,7 @@ async fn first_ok<T>(
             Err(e) => last = format!("{}: {e}", p.id),
         }
     }
-    Err(err(502, format!("No search provider could respond: {last}")))
+    Err(ChatError::BadGateway(format!("No search provider could respond: {last}")))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -336,7 +332,7 @@ async fn zero_key_search_fallback(
             return Ok((src, items));
         }
     }
-    Err(err(502, NO_PROVIDER_HINT.into()))
+    Err(ChatError::BadGateway(NO_PROVIDER_HINT.into()))
 }
 
 /// At least a third of the query's meaningful words (3+ chars) appear in the hit's title or snippet.
@@ -496,10 +492,10 @@ async fn duckduckgo_fallback(client: &reqwest::Client, q: &str, n: usize) -> Res
         .timeout(Duration::from_secs(20))
         .send()
         .await
-        .map_err(|e| err(502, format!("Web search fallback failed: {e}")))?
+        .map_err(|e| ChatError::BadGateway(format!("Web search fallback failed: {e}")))?
         .text()
         .await
-        .map_err(|e| err(502, format!("Web search fallback unreadable: {e}")))?;
+        .map_err(|e| ChatError::BadGateway(format!("Web search fallback unreadable: {e}")))?;
 
     let mut out = Vec::new();
     for block in html.split("class=\"result__body\"").skip(1) {
@@ -562,7 +558,7 @@ async fn duckduckgo_fallback(client: &reqwest::Client, q: &str, n: usize) -> Res
 pub async fn web_search(engine: &GatewayEngine, req: SearchRequest) -> Result<Value, ChatError> {
     let q = req.query.trim();
     if q.is_empty() {
-        return Err(err(400, "query is required".into()));
+        return Err(ChatError::BadRequest("query is required".into()));
     }
     let n = req.max_results.unwrap_or(5).clamp(1, 20);
     let news = req.search_type.as_deref() == Some("news");
@@ -675,7 +671,7 @@ pub async fn call_tool(engine: &GatewayEngine, tool: &str, args: &Value) -> Stri
                     }
                     out
                 }
-                Err(e) => format!("Web search error: {}", e.body["error"]["message"].as_str().unwrap_or("failed")),
+                Err(e) => format!("Web search error: {}", e.message()),
             }
         }
         "web_fetch" => {
@@ -692,7 +688,7 @@ pub async fn call_tool(engine: &GatewayEngine, tool: &str, args: &Value) -> Stri
                         format!("# {title}\nSource: {url}\n\n{clipped}{suffix}")
                     }
                 }
-                Err(e) => format!("Web fetch error for {url}: {}", e.body["error"]["message"].as_str().unwrap_or("failed")),
+                Err(e) => format!("Web fetch error for {url}: {}", e.message()),
             }
         }
         other => format!("Unknown web tool: {other}"),
@@ -702,7 +698,7 @@ pub async fn call_tool(engine: &GatewayEngine, tool: &str, args: &Value) -> Stri
 pub async fn web_fetch(engine: &GatewayEngine, req: FetchRequest) -> Result<Value, ChatError> {
     let url = req.url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err(err(400, "url must start with http:// or https://".into()));
+        return Err(ChatError::BadRequest("url must start with http:// or https://".into()));
     }
     let fmt = req.format.as_deref().filter(|f| matches!(*f, "text" | "html")).unwrap_or("markdown");
     let explicit = req.provider.as_deref().map(str::trim).is_some_and(|p| !p.is_empty());
@@ -720,8 +716,8 @@ pub async fn web_fetch(engine: &GatewayEngine, req: FetchRequest) -> Result<Valu
         Err(e) if !explicit && fmt != "html" => match direct_fetch(url).await {
             Ok(out) => ("direct", out),
             Err(direct_err) => {
-                let first = e.body["error"]["message"].as_str().unwrap_or("fetch failed").to_string();
-                return Err(err(502, format!("{first}; direct fetch: {direct_err}")));
+                let first = e.message().to_string();
+                return Err(ChatError::BadGateway(format!("{first}; direct fetch: {direct_err}")));
             }
         },
         Err(e) => return Err(e),

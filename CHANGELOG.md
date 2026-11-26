@@ -2,6 +2,23 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.11.0] - 2026-11-27
+
+### Added
+- **GitHub App Integration & Built-in `eay_github` Agent Tools:**
+  - Added `crates/eay-gateway-core/src/github.rs` and `/gateway/integrations/github/*` routes supporting **GitHub App OAuth Device Flow** (official `EAY Workspace` public Client ID `Iv23liajgjoolPxE6SEx`, overridable via `EAY_GITHUB_CLIENT_ID`), 1-click local `gh` CLI import, and Personal Access Token (PAT) fallback — all stored AES-256-GCM encrypted at rest.
+  - Added repository listing (`GET /gateway/integrations/github/repos`), secure credential-free cloning (`POST /gateway/integrations/github/clone` using transient `http.extraheader`), and per-project GitHub inspection (`GET /gateway/projects/:id/github` returning open PRs, open issues, and recent GitHub Actions workflow runs).
+  - Exposed 6 built-in `eay_github` agent tools (`github_list_repos`, `github_list_prs`, `github_list_issues`, `github_list_runs` as read-only; `github_create_issue` and `github_create_pr` guarded by `read_only` and `manual_for_writes` tool policies).
+
+### Changed / Refactored
+- **Modular OAuth Architecture (#28, #30):**
+  - Split monolithic `crates/eay-gateway-core/src/oauth/mod.rs` (2,877 lines → 61 lines) into focused per-provider modules (`claude.rs`, `codex.rs`, `copilot.rs`, `gemini.rs`, `grok.rs`, `antigravity.rs`, `cline.rs`, `codebuddy.rs`, `kiro.rs`, `minimax.rs`, `muse.rs`, `trae.rs`, `zai.rs`, `zed.rs`), `importers.rs`, `listener.rs`, `manager.rs`, `device.rs`, and `tokens.rs`.
+  - Introduced strongly-typed `OAuthError` (`thiserror::Error`) in `oauth/error.rs`, mapped cleanly to HTTP status codes in `routes/accounts.rs`.
+- **Modular Engine Architecture (#29, #31):**
+  - Reduced `crates/eay-gateway-core/src/engine/mod.rs` (2,734 lines → 868 lines) by extracting `engine/tools.rs`, `engine/policy.rs`, `engine/delegation.rs`, `engine/tool_loop.rs`, `engine/prepare.rs`, `engine/reply.rs`, and typed `ChatError` (`thiserror::Error`) in `engine/error.rs`.
+- **Isolated Core Unit Tests (#32):**
+  - Added comprehensive isolated unit tests across `oauth/tests.rs`, `engine/tests.rs`, `engine/policy.rs`, `engine/delegation.rs`, `engine/error.rs`, `oauth/error.rs`, and `github.rs` (334 unit tests passing).
+
 ## [0.10.1] - 2026-11-26
 
 ### Added

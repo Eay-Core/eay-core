@@ -46,7 +46,7 @@ fn passthrough_response(res: Result<PassthroughReply, ChatError>) -> Response {
             }
             resp
         }
-        Err(e) => (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body)).into_response(),
+        Err(e) => (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body())).into_response(),
     }
 }
 
@@ -176,7 +176,7 @@ pub async fn handle_chat_completions(
             }
             resp
         }
-        Err(e) => (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body)).into_response(),
+        Err(e) => (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body())).into_response(),
     }
 }
 
@@ -256,7 +256,7 @@ pub async fn handle_search(
     };
     match res {
         Ok(v) => Json(v).into_response(),
-        Err(e) => (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body)).into_response(),
+        Err(e) => (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body())).into_response(),
     }
 }
 
@@ -276,7 +276,7 @@ pub async fn handle_fetch(
     };
     match res {
         Ok(v) => Json(v).into_response(),
-        Err(e) => (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body)).into_response(),
+        Err(e) => (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body())).into_response(),
     }
 }
 
@@ -325,9 +325,9 @@ pub async fn handle_anthropic_messages(State(engine): State<GatewayEngine>, head
         }
         Ok(ChatReply::Json(v)) => Json(openai_completion_to_anthropic(&v, &requested_model)).into_response(),
         Err(e) => {
-            let msg = e.body["error"]["message"].as_str().unwrap_or("Gateway error");
+            let msg = e.message();
             let err_body = json!({ "type": "error", "error": { "type": "api_error", "message": msg } });
-            (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(err_body)).into_response()
+            (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(err_body)).into_response()
         }
     }
 }
@@ -360,7 +360,7 @@ pub async fn handle_responses(State(engine): State<GatewayEngine>, headers: Head
             resp
         }
         Ok(ChatReply::Json(v)) => Json(openai_completion_to_responses(&v, &requested_model)).into_response(),
-        Err(e) => (StatusCode::from_u16(e.status).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body)).into_response(),
+        Err(e) => (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(e.body())).into_response(),
     }
 }
 

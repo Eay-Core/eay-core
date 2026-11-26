@@ -383,3 +383,19 @@ out of the request, and a call to one anyway is refused. `read_only` relies on t
 Local (`stdio`) MCP servers are started once and kept running between calls, so stateful servers (browsers, database sessions) keep their state. An idle process exits after 10 minutes; editing, disabling or deleting a server stops it. Calls to one server run one at a time; `tools/call` may take up to 120 s.
 | `POST /gateway/mcp/:name/call` | Run one tool directly: `{"tool":"read_file","arguments":{…}}` → `{"ok":true,"output":"…","duration_ms":12}` |
 | `POST /gateway/mcp/import` | Add every server from a Claude Desktop / Claude Code / Cursor (`mcpServers`) or VS Code (`servers`) config; returns `imported` and per-server `errors` |
+
+## GitHub integration
+
+Credentials are stored AES-256-GCM encrypted in `gateway.db`. When connected, agents automatically receive 6 built-in `eay_github` tools (`github_list_repos`, `github_list_prs`, `github_list_issues`, `github_list_runs` as read-only; `github_create_issue` and `github_create_pr` guarded by `read_only` / `manual_for_writes` tool policies).
+
+| | |
+|---|---|
+| `GET /gateway/integrations/github/status` | `{ connected, login, name, avatar_url, auth_method, scopes, client_id_configured }` |
+| `POST /gateway/integrations/github/device/start` | Begin GitHub App OAuth Device Flow (defaults to official `EAY Workspace` public Client ID, overridable via `EAY_GITHUB_CLIENT_ID` or body `client_id`) → `{ device_code, user_code, verification_uri, expires_in, interval }` |
+| `POST /gateway/integrations/github/device/poll` | `{"device_code":"…"}` → `{"status":"pending"|"slow_down"|"connected", "github":…}` |
+| `POST /gateway/integrations/github/import-cli` | Import the active token from local `gh auth token` (loopback admin only) |
+| `POST /gateway/integrations/github/connect` | `{"token":"github_pat_…"}` — verify and store a Personal Access Token |
+| `DELETE /gateway/integrations/github/disconnect` | Remove stored GitHub credentials |
+| `GET /gateway/integrations/github/repos?q=&page=1` | List accessible repositories sorted by `updated` |
+| `POST /gateway/integrations/github/clone` | `{"full_name":"owner/repo","destination_parent":"/abs/path","folder_name":"…","create_project":true}` — clones via transient `http.extraheader` (no token written to `.git/config`) and optionally registers the folder as a project |
+| `GET /gateway/projects/:id/github` | Auto-detect `git remote origin` for a project and return open PRs, open issues, and recent GitHub Actions workflow runs |

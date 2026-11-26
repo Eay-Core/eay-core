@@ -5,6 +5,7 @@ use axum::{
     Json,
 };
 use eay_gateway_core::engine::{get_oauth_accounts_state, GatewayEngine};
+use eay_gateway_core::oauth::OAuthError;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -150,6 +151,12 @@ pub struct OAuthStartPayload {
     gemini_oauth_client_secret: Option<String>,
 }
 
+/// Client-facing body for a failed OAuth call: the error text under both `error` and `message`.
+fn oauth_error(e: &OAuthError) -> Json<Value> {
+    let text = e.to_string();
+    Json(json!({ "error": text, "message": text }))
+}
+
 pub async fn handle_oauth_start(
     State(engine): State<GatewayEngine>,
     Path(provider): Path<String>,
@@ -166,7 +173,7 @@ pub async fn handle_oauth_start(
         "copilot" => match eay_gateway_core::oauth::start_copilot_device_flow(&engine.http_client, &engine.oauth, payload.account_id).await
         {
             Ok(val) => (StatusCode::OK, Json(val)),
-            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e, "message": e }))),
+            Err(e) => (StatusCode::BAD_REQUEST, oauth_error(&e)),
         },
         "claude" => {
             let val =
@@ -195,26 +202,26 @@ pub async fn handle_oauth_start(
                 .await
             {
                 Ok(val) => (StatusCode::OK, Json(val)),
-                Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e, "message": e }))),
+                Err(e) => (StatusCode::BAD_REQUEST, oauth_error(&e)),
             }
         }
         "zed" => match eay_gateway_core::oauth::zed::start_zed_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id)
             .await
         {
             Ok(val) => (StatusCode::OK, Json(val)),
-            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e, "message": e }))),
+            Err(e) => (StatusCode::BAD_REQUEST, oauth_error(&e)),
         },
         "gemini-cli" => {
             match eay_gateway_core::oauth::start_gemini_cli_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id)
                 .await
             {
                 Ok(val) => (StatusCode::OK, Json(val)),
-                Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e, "message": e }))),
+                Err(e) => (StatusCode::BAD_REQUEST, oauth_error(&e)),
             }
         }
         _ => match eay_gateway_core::oauth::start_device_flow(&engine.http_client, &engine.oauth, &provider, payload.account_id).await {
             Ok(val) => (StatusCode::OK, Json(val)),
-            Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e, "message": e }))),
+            Err(e) => (StatusCode::BAD_REQUEST, oauth_error(&e)),
         },
     }
 }
@@ -238,7 +245,8 @@ pub async fn handle_oauth_poll(
         return (StatusCode::OK, Json(json!({ "status": "pending" })));
     };
     let polled = if provider == "copilot" {
-        eay_gateway_core::oauth::poll_copilot_device_flow(&engine.http_client, &engine.oauth, &engine.store, &payload.session_id).await
+        eay_gateway_core::oauth::poll_copilot_device_flow(&engine.http_client, &engine.oauth, &engine.store, &payload.session_id, None)
+            .await
     } else {
         eay_gateway_core::oauth::poll_device_flow(&engine.http_client, &engine.oauth, &engine.store, &payload.session_id).await
     };
@@ -265,7 +273,7 @@ pub async fn handle_oauth_poll(
                 (StatusCode::OK, Json(res))
             }
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "status": "error", "error": e, "message": e }))),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "status": "error", "error": e.to_string(), "message": e.to_string() }))),
     }
 }
 
@@ -339,7 +347,7 @@ pub async fn handle_oauth_complete(
             }
             (StatusCode::OK, Json(state))
         }
-        Err(err) => (StatusCode::BAD_REQUEST, Json(json!({ "error": err, "message": err }))),
+        Err(err) => (StatusCode::BAD_REQUEST, oauth_error(&err)),
     }
 }
 

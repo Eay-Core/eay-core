@@ -1,0 +1,233 @@
+//! Request preparation: resolves the agent/project/team/session a chat request runs as and
+//! builds the system prompt (project rules, persona, skills, web-search notice, guardrails).
+
+use super::*;
+
+/// Everything later phases need to know about a chat request once its prompt is built.
+pub(super) struct PreparedChat {
+    pub(super) raw_model: String,
+    pub(super) req_model: String,
+    pub(super) media_req: crate::translate::MediaRequirements,
+    pub(super) running_agent: Option<String>,
+    pub(super) agent_label: Option<String>,
+    pub(super) agent_tool_policy: crate::mcp::ToolPolicy,
+    pub(super) agent_mcp: Vec<String>,
+    pub(super) incoming_turns: Vec<Value>,
+    pub(super) session_key: Option<String>,
+    pub(super) project_root: Option<String>,
+    pub(super) project_mcp: Vec<String>,
+    pub(super) effective_web_search: bool,
+    pub(super) deep_research: bool,
+    pub(super) has_skill_catalog: bool,
+    pub(super) team_id: Option<String>,
+    pub(super) team_members: Option<Vec<String>>,
+    pub(super) usage_tags: UsageTags,
+}
+
+impl GatewayEngine {
+    /// Resolves who/what this request runs as and rewrites `body` into the final prompt.
+    pub(super) fn prepare_chat(
+        &self,
+        key: Option<&VirtualKeyRecord>,
+        body: &mut Value,
+        opts: &ChatOptions,
+    ) -> Result<PreparedChat, ChatError> {
+        normalize_text_documents(body);
+        let media_req = detect_media_requirements(body);
+        let raw_model = body.get("model").and_then(|m| m.as_str()).unwrap_or("auto").to_string();
+        let (parsed_model, model_skills) = split_model_and_skills(&raw_model);
+
+        let mut base_model = parsed_model.to_string();
+        let mut combined_skills: Vec<String> = Vec::new();
+        let mut agent_personality: Option<(String, String)> = None;
+        // The agent profile this request runs as, with or without a personality.
+        let mut running_agent: Option<String> = None;
+        let mut agent_tool_policy = crate::mcp::ToolPolicy::default();
+        let mut agent_mcp: Vec<String> = Vec::new();
+
+        if let Some(agent_name) = base_model.strip_prefix("agent/") {
+            let agent = self
+                .store
+                .get_agent(agent_name)
+                .filter(|a| a.enabled)
+                .ok_or_else(|| ChatError::NotFound(format!("Agent profile '{agent_name}' not found or disabled")))?;
+            base_model = agent.model.clone();
+            running_agent = Some(agent.name.clone());
+            combined_skills.extend(agent.skills);
+            agent_mcp = agent.mcp;
+            agent_tool_policy = agent.tool_policy.clone();
+            if !agent.personality.is_empty() {
+                agent_personality = Some((agent.name, agent.personality));
+            }
+            if body.get("temperature").is_none() {
+                if let Some(t) = agent.temperature {
+                    body["temperature"] = json!(t);
+                }
+            }
+            if body.get("max_tokens").is_none() && body.get("max_completion_tokens").is_none() {
+                if let Some(mt) = agent.max_tokens {
+                    body["max_tokens"] = json!(mt);
+                }
+            }
+        }
+        body["model"] = json!(base_model);
+
+        if let Some(ks) = key.and_then(|k| k.default_skills.as_ref()) {
+            combined_skills.extend(ks.iter().cloned());
+        }
+        combined_skills.extend(opts.skills.iter().cloned());
+        combined_skills.extend(model_skills);
+
+        let incoming_turns: Vec<Value> = body
+            .get("messages")
+            .and_then(|m| m.as_array())
+            .map(|arr| arr.iter().filter(|m| !matches!(m["role"].as_str(), Some("system" | "developer"))).cloned().collect())
+            .unwrap_or_default();
+
+        // Sessions are namespaced by caller so one key cannot read or extend another key's memory.
+        let session_key = opts.session_id.as_deref().map(|sid| session_storage_id(key, sid));
+        let project = self.resolve_project(key, opts, session_key.as_deref())?;
+
+        // Cascade per-project defaults stored in `project.metadata.defaults` (Project → Agent → Session).
+        let mut project_mcp: Vec<String> = Vec::new();
+        let mut effective_web_search = opts.web_search || opts.deep_research;
+        // Only the top-level run follows the research protocol; its subagents just get web tools.
+        let deep_research = opts.deep_research && opts.depth == 0;
+        if let Some(defaults) = project.as_ref().and_then(|p| p.metadata.get("defaults")).and_then(|v| v.as_object()) {
+            let skills_disabled = combined_skills.iter().any(|s| matches!(s.trim(), "none" | "-"));
+            if !skills_disabled {
+                let mode = defaults.get("skillsMode").and_then(|v| v.as_str()).unwrap_or("inherit");
+                match mode {
+                    "auto" => {
+                        if !combined_skills.iter().any(|s| s.trim() == "*") {
+                            combined_skills.push("*".to_string());
+                        }
+                    }
+                    "custom" => {
+                        if let Some(arr) = defaults.get("skills").and_then(|v| v.as_array()) {
+                            for item in arr.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                                if !combined_skills.iter().any(|s| s == item) {
+                                    combined_skills.push(item.to_string());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(arr) = defaults.get("mcpServers").and_then(|v| v.as_array()) {
+                for srv in arr.iter().filter_map(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+                    if !project_mcp.iter().any(|m| m == srv) {
+                        project_mcp.push(srv.to_string());
+                    }
+                }
+            }
+            if !effective_web_search && defaults.get("webSearch").and_then(|v| v.as_bool()) == Some(true) {
+                effective_web_search = true;
+            }
+        }
+        let roster = self.resolve_team(opts, session_key.as_deref())?;
+        let team_id = roster.as_ref().and_then(|t| t.id.clone());
+        let team_members = roster.map(|t| t.members);
+        if let (Some(name), Some(members)) = (running_agent.as_deref(), team_members.as_ref()) {
+            if !members.iter().any(|m| m == name) {
+                return Err(ChatError::BadRequest(format!("Agent '{name}' is not on this team")));
+            }
+        }
+        if let Some(sid) = &session_key {
+            let history = self.store.get_session_messages(sid);
+            if !history.is_empty() {
+                if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                    let sys: Vec<Value> =
+                        msgs.iter().filter(|m| matches!(m["role"].as_str(), Some("system" | "developer"))).cloned().collect();
+                    let non_sys: Vec<Value> =
+                        msgs.iter().filter(|m| !matches!(m["role"].as_str(), Some("system" | "developer"))).cloned().collect();
+                    msgs.clear();
+                    msgs.extend(sys);
+                    msgs.extend(history);
+                    msgs.extend(non_sys);
+                }
+            }
+        }
+
+        let agent_label = opts.agent_label.clone().or_else(|| agent_personality.as_ref().map(|(n, _)| n.clone()));
+        // Usage names the saved agent. A worker with no profile keeps its role. A raw model stays blank.
+        let usage_agent = running_agent.clone().or(agent_label.clone()).filter(|name| !name.is_empty());
+        let usage_tags = UsageTags {
+            agent: usage_agent,
+            team: team_id.clone(),
+            project: project.as_ref().map(|p| p.id.clone()),
+            source: opts.source.clone(),
+        };
+        // The project's instructions come first, so an agent's personality and skills refine them.
+        let project_root = project.as_ref().and_then(|p| p.root.clone());
+        let project_text = project.as_ref().map(|p| {
+            let mut text = p.instructions.trim().to_string();
+            if let Some(root) = &project_root {
+                let note = format!(
+                    "You work in the project folder {root}. Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, and run terminal commands (run_command) to verify builds and tests. For multi-step tasks (3+ steps), call update_steps to show and update your live progress checklist.",
+                    crate::workspace::SERVER
+                );
+                let local_rules = crate::workspace::load_project_rules(std::path::Path::new(root));
+                let combined_note = match local_rules {
+                    Some(rules) => format!("{note}\n\n[Project Rules (.eay/rules.md)]\n{rules}"),
+                    None => note,
+                };
+                text = if text.is_empty() { combined_note } else { format!("{combined_note}\n\n{text}") };
+            }
+            text
+        });
+        if let Some(text) = project_text.filter(|t| !t.is_empty()) {
+            if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                let name = project.as_ref().map(|p| p.name.as_str()).unwrap_or("");
+                msgs.insert(0, json!({ "role": "system", "content": format!("[Project: {name}]\n{text}") }));
+            }
+        }
+        if let Some((name, persona)) = agent_personality {
+            if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                let at = usize::from(msgs.first().and_then(|m| m["content"].as_str()).is_some_and(|c| c.starts_with("[Project: ")));
+                msgs.insert(at, json!({ "role": "system", "content": format!("[Agent Personality: {name}]\n{persona}") }));
+            }
+        }
+        let has_skill_catalog = self.inject_skills(body, &combined_skills);
+        if effective_web_search {
+            if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                let today = chrono::Local::now().format("%Y-%m-%d");
+                let content = if deep_research {
+                    crate::search::deep_research_prompt(&today.to_string())
+                } else {
+                    format!("[Web Search Enabled · Today is {today}]\nYou have live internet access via web_search and web_fetch tools. Always trust fresh search results over your training cutoff for current events, news, market data, and recent releases. Fetch promising URLs to verify details and cite sources with clickable Markdown links.")
+                };
+                msgs.insert(0, json!({ "role": "system", "content": content }));
+            }
+        }
+        if opts.redact_secrets {
+            guardrails::redact_secrets_in_body(body);
+        }
+        // Compact oversized outputs from older turns once before the tool loop (keeps mid-turn prompt cache intact).
+        guardrails::compact_old_tool_outputs(body);
+        if opts.max_context_chars > 0 {
+            guardrails::trim_context_messages(body, opts.max_context_chars);
+        }
+
+        Ok(PreparedChat {
+            raw_model,
+            req_model: base_model,
+            media_req,
+            running_agent,
+            agent_label,
+            agent_tool_policy,
+            agent_mcp,
+            incoming_turns,
+            session_key,
+            project_root,
+            project_mcp,
+            effective_web_search,
+            deep_research,
+            has_skill_catalog,
+            team_id,
+            team_members,
+            usage_tags,
+        })
+    }
+}

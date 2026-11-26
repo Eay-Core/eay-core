@@ -8,12 +8,14 @@ crates/
 │   ├── providers.rs       provider catalog: ids, aliases, base URLs, families, built-in models
 │   ├── store/             SQLite store (models, accounts, providers, access/skills/agents/sessions, usage)
 │   ├── cipher.rs          AES-256-GCM for secrets at rest
-│   ├── engine/            orchestrator (mod: tool loop, delegate, approval gate), routing, stream/usage guard,
-│   │                      guardrails, activity (events, subagent runs, approvals), state
+│   ├── engine/            orchestrator (`mod.rs`), `tools.rs`, `policy.rs`, `delegation.rs`, `tool_loop.rs`, `prepare.rs`, `reply.rs`,
+│   │                      typed `error.rs` (`ChatError`), routing, stream/usage guard, guardrails, activity, state
+│   ├── github.rs          GitHub App OAuth Device Flow, `gh` CLI import, PAT, repo clone, project PR/Issue/CI summary & `eay_github` tools
 │   ├── translate/         multimodal media, thinking/reasoning, OpenAI ⇄ Anthropic, Responses, Gemini, Command Code; SSE translators
 │   ├── mcp.rs             MCP client (stdio processes kept alive, Streamable HTTP sessions), tool policies
 │   ├── kiro.rs            Kiro request format and AWS event-stream decoder (CRC-checked)
-│   ├── oauth/             logins (browser, device code, imports), token refresh, per-provider requests
+│   ├── oauth/             modular per-provider OAuth flows (`claude.rs`, `codex.rs`, `copilot.rs`, `gemini.rs`, …),
+│   │                      `manager.rs`, `listener.rs`, `importers.rs`, `device.rs`, `tokens.rs`, typed `error.rs` (`OAuthError`)
 │   ├── quota.rs           live usage windows per account, cached, keep-last-good
 │   ├── models.rs          key verification and model list sync
 │   └── pricing.rs         estimated cost per request
