@@ -37,12 +37,7 @@ fn size(cols: u16, rows: u16) -> PtySize {
 /// Spawns the user's login shell in `root`/`cwd`. Returns the handle plus blocking output reader
 /// and input writer. Note: like the old one-shot exec, a shell can `cd` anywhere; only the start
 /// folder is confined.
-pub fn spawn_pty(
-    root: &str,
-    cwd: Option<&str>,
-    cols: u16,
-    rows: u16,
-) -> Result<PtySession, String> {
+pub fn spawn_pty(root: &str, cwd: Option<&str>, cols: u16, rows: u16) -> Result<PtySession, String> {
     let root = Path::new(root).canonicalize().map_err(|e| format!("Project folder unavailable: {e}"))?;
     let dir = resolve(&root, cwd.unwrap_or(""))?;
     if !dir.is_dir() {

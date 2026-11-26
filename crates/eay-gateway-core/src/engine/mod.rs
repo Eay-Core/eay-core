@@ -1113,7 +1113,12 @@ impl GatewayEngine {
                         .collect();
                     // Do not push for more reading when page fetching itself keeps failing.
                     let fetch_broken = fetch_failures >= 2 && pages_read == 0;
-                    if mcp_calls.is_empty() && deep_research && !fetch_broken && pages_read < crate::search::DEEP_MIN_SOURCES && research_nudges < 1 {
+                    if mcp_calls.is_empty()
+                        && deep_research
+                        && !fetch_broken
+                        && pages_read < crate::search::DEEP_MIN_SOURCES
+                        && research_nudges < 1
+                    {
                         // Answered from snippets or memory: send it back to read sources first.
                         research_nudges += 1;
                         self.activity.emit_phase(

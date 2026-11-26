@@ -471,9 +471,8 @@ pub async fn handle_project_pty(
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> Result<Response, GatewayError> {
     let root = project_root(&engine, &id)?;
-    let (pty, reader, writer) =
-        eay_gateway_core::workspace::spawn_pty(&root, q.cwd.as_deref(), q.cols.unwrap_or(80), q.rows.unwrap_or(24))
-            .map_err(GatewayError::BadRequest)?;
+    let (pty, reader, writer) = eay_gateway_core::workspace::spawn_pty(&root, q.cwd.as_deref(), q.cols.unwrap_or(80), q.rows.unwrap_or(24))
+        .map_err(GatewayError::BadRequest)?;
     Ok(ws.on_upgrade(move |socket| run_pty_socket(socket, pty, reader, writer)))
 }
 

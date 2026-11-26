@@ -111,7 +111,10 @@ pub async fn handle_save_workspace_session(
 }
 
 /// `DELETE /gateway/workspace/sessions/:id`.
-pub async fn handle_delete_workspace_session(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
+pub async fn handle_delete_workspace_session(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, GatewayError> {
     let deleted = engine.store.delete_workspace_session(&id).map_err(GatewayError::Internal)?;
     Ok(Json(json!({ "ok": true, "deleted": deleted })))
 }

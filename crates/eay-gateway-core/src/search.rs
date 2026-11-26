@@ -300,7 +300,8 @@ fn extract_xml_tag<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
     Some(block[start..end].trim())
 }
 
-const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BROWSER_UA: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
 /// Message when no keyed provider is connected and every free source came back empty or blocked.
 const NO_PROVIDER_HINT: &str = "No results from the free sources (news RSS, Wikipedia, DuckDuckGo; DuckDuckGo is often blocked by ISPs). For reliable web and docs search, connect a search provider (Brave Search, Tavily, Serper, Exa or SearXNG) in Gateway → Providers.";
@@ -311,8 +312,17 @@ const NO_PROVIDER_HINT: &str = "No results from the free sources (news RSS, Wiki
 /// - `web`:  Wikipedia → DuckDuckGo HTML → Bing News RSS → Google News RSS
 ///
 /// (Never uses `www.bing.com/search`, which serves anti-bot decoy results to scripts.)
-async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize, news: bool) -> Result<(&'static str, Vec<Value>), ChatError> {
-    let order: &[&str] = if news { &["bing-news", "google-news", "duckduckgo", "wikipedia"] } else { &["wikipedia", "duckduckgo", "bing-news", "google-news"] };
+async fn zero_key_search_fallback(
+    client: &reqwest::Client,
+    q: &str,
+    n: usize,
+    news: bool,
+) -> Result<(&'static str, Vec<Value>), ChatError> {
+    let order: &[&str] = if news {
+        &["bing-news", "google-news", "duckduckgo", "wikipedia"]
+    } else {
+        &["wikipedia", "duckduckgo", "bing-news", "google-news"]
+    };
     for src in order {
         let found = match *src {
             "bing-news" => bing_news(client, q, n).await,
@@ -481,10 +491,7 @@ async fn wikipedia(client: &reqwest::Client, q: &str, n: usize) -> Option<Vec<Va
 async fn duckduckgo_fallback(client: &reqwest::Client, q: &str, n: usize) -> Result<Vec<Value>, ChatError> {
     let html = client
         .post("https://html.duckduckgo.com/html/")
-        .header(
-            "User-Agent",
-            BROWSER_UA,
-        )
+        .header("User-Agent", BROWSER_UA)
         .form(&[("q", q)])
         .timeout(Duration::from_secs(20))
         .send()
@@ -700,9 +707,11 @@ pub async fn web_fetch(engine: &GatewayEngine, req: FetchRequest) -> Result<Valu
     let fmt = req.format.as_deref().filter(|f| matches!(*f, "text" | "html")).unwrap_or("markdown");
     let explicit = req.provider.as_deref().map(str::trim).is_some_and(|p| !p.is_empty());
     let via_provider = match candidates(engine, FETCH_PROVIDERS, req.provider.as_deref()) {
-        Ok(cands) => first_ok(engine, cands, |c, p, key, base| fetch_request(c, p.id, key, base, url, fmt), |p, body| normalize_fetch(p.id, body))
-            .await
-            .map(|(p, out)| (p.id, out)),
+        Ok(cands) => {
+            first_ok(engine, cands, |c, p, key, base| fetch_request(c, p.id, key, base, url, fmt), |p, body| normalize_fetch(p.id, body))
+                .await
+                .map(|(p, out)| (p.id, out))
+        }
         Err(e) => Err(e),
     };
     let (provider, (title, content)) = match via_provider {
@@ -727,11 +736,19 @@ const DIRECT_FETCH_MAX_BYTES: usize = 3 * 1024 * 1024;
 fn is_private_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
-            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1])
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1])
         }
         std::net::IpAddr::V6(v6) => {
             let seg = v6.segments()[0];
-            v6.is_loopback() || v6.is_unspecified() || (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || (seg & 0xfe00) == 0xfc00
+                || (seg & 0xffc0) == 0xfe80
                 || v6.to_ipv4_mapped().is_some_and(|v4| is_private_ip(std::net::IpAddr::V4(v4)))
         }
     }
@@ -739,7 +756,10 @@ fn is_private_ip(ip: std::net::IpAddr) -> bool {
 
 fn is_blocked_host(host: &str) -> bool {
     let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
-    h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal")
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
         || h.parse::<std::net::IpAddr>().is_ok_and(is_private_ip)
 }
 
@@ -831,7 +851,24 @@ fn html_to_text(html: &str) -> (Option<String>, String) {
             let end = low[i..].find('>').map(|e| i + e + 1).unwrap_or(src.len());
             let tag = &low[i..end];
             let name = tag.trim_start_matches(['<', '/']).split(|c: char| c == '>' || c.is_whitespace()).next().unwrap_or("");
-            if matches!(name, "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "table" | "ul" | "ol" | "blockquote") {
+            if matches!(
+                name,
+                "p" | "br"
+                    | "div"
+                    | "li"
+                    | "tr"
+                    | "h1"
+                    | "h2"
+                    | "h3"
+                    | "h4"
+                    | "h5"
+                    | "h6"
+                    | "section"
+                    | "table"
+                    | "ul"
+                    | "ol"
+                    | "blockquote"
+            ) {
                 out.push('\n');
                 if name == "li" && !tag.starts_with("</") {
                     out.push_str("- ");
@@ -956,7 +993,11 @@ mod live {
     #[tokio::test]
     #[ignore]
     async fn live_direct_fetch() {
-        let (title, text) = super::direct_fetch("https://katadata.co.id/finansial/bursa/6b06ab80bb4b4/ihsg-turun-0-84-cuan-isat-hingga-brms-masuk-top-loser").await.unwrap();
+        let (title, text) = super::direct_fetch(
+            "https://katadata.co.id/finansial/bursa/6b06ab80bb4b4/ihsg-turun-0-84-cuan-isat-hingga-brms-masuk-top-loser",
+        )
+        .await
+        .unwrap();
         println!("TITLE {title:?}\nCHARS {}\n{}", text.len(), &text[..text.len().min(1200)]);
         assert!(text.contains("IHSG"));
     }
