@@ -12,12 +12,9 @@ impl GatewayStore {
     /// Sessions newest first, each the stored JSON object.
     pub fn list_workspace_sessions(&self, limit: i64) -> Vec<Value> {
         let conn = self.conn.lock();
-        query_rows(
-            &conn,
-            "SELECT data FROM workspace_sessions ORDER BY updated_at DESC LIMIT ?1",
-            params![limit.clamp(1, 2000)],
-            |r| Ok(serde_json::from_str::<Value>(&r.get::<_, String>(0)?).unwrap_or(Value::Null)),
-        )
+        query_rows(&conn, "SELECT data FROM workspace_sessions ORDER BY updated_at DESC LIMIT ?1", params![limit.clamp(1, 2000)], |r| {
+            Ok(serde_json::from_str::<Value>(&r.get::<_, String>(0)?).unwrap_or(Value::Null))
+        })
         .into_iter()
         .filter(Value::is_object)
         .collect()
@@ -73,11 +70,8 @@ impl GatewayStore {
         }
         let json = serde_json::to_string(value).map_err(|e| e.to_string())?;
         let conn = self.conn.lock();
-        conn.execute(
-            "INSERT OR REPLACE INTO workspace_prefs (key, value, updated_at) VALUES (?1, ?2, ?3)",
-            params![key, json, now()],
-        )
-        .map_err(|e| e.to_string())?;
+        conn.execute("INSERT OR REPLACE INTO workspace_prefs (key, value, updated_at) VALUES (?1, ?2, ?3)", params![key, json, now()])
+            .map_err(|e| e.to_string())?;
         Ok(())
     }
 }
