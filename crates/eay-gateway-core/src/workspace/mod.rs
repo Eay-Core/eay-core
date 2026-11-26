@@ -4,6 +4,7 @@
 mod footprint;
 mod fs;
 mod git;
+mod pty;
 mod terminal;
 mod tools;
 
@@ -15,6 +16,7 @@ pub use fs::{
     browse, create_dir, delete_entry, list_all_files, list_dirs, prepare_root, read_raw_file, rename_entry, search_text, write_text_file,
 };
 pub use git::{git_action, git_changes, git_file_diff};
+pub use pty::{spawn_pty, PtyHandle};
 pub use terminal::exec_terminal;
 pub use tools::{call, tools};
 

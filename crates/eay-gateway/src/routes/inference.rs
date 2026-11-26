@@ -96,8 +96,9 @@ fn chat_options_from_headers(headers: &HeaderMap) -> ChatOptions {
     let project = headers.get("x-eay-project").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let no_failover =
         headers.get("x-eay-no-failover").and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("true") || v.trim() == "1");
-    let web_search =
-        headers.get("x-eay-web-search").and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("true") || v.trim() == "1");
+    let web_header = headers.get("x-eay-web-search").and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("");
+    let deep_research = web_header.eq_ignore_ascii_case("deep");
+    let web_search = deep_research || web_header.eq_ignore_ascii_case("true") || web_header == "1";
     let source = headers
         .get("x-eay-source")
         .and_then(|v| v.to_str().ok())
@@ -133,6 +134,7 @@ fn chat_options_from_headers(headers: &HeaderMap) -> ChatOptions {
         run_id,
         no_failover,
         web_search,
+        deep_research,
         source,
         inherited_policy,
         ..Default::default()

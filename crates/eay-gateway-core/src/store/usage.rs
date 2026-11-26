@@ -214,18 +214,75 @@ impl GatewayStore {
                 },
             )
             .unwrap_or_else(|_| json!({}));
-        let by = |col: &str| {
-            query_rows(
-                &conn,
-                &format!(
-                    "SELECT COALESCE({col},''), COUNT(*), SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)) AS tok, SUM(COALESCE(cost,0))
-                     FROM usage WHERE project = ?1 AND ts >= ?2 GROUP BY {col} ORDER BY tok DESC LIMIT 50"
-                ),
-                params![project, since],
-                |r| Ok(json!({ "name": r.get::<_, String>(0)?, "requests": r.get::<_, i64>(1)?, "tokens": r.get::<_, i64>(2)?, "cost": r.get::<_, f64>(3)? })),
-            )
-        };
-        json!({ "totals": totals, "models": by("model"), "agents": by("agent"), "teams": by("team") })
+        let models = query_rows(
+            &conn,
+            "SELECT COALESCE(model,''), COALESCE(provider,''), COUNT(*),
+                    SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)) AS tok,
+                    SUM(COALESCE(cost,0))
+             FROM usage
+             WHERE project = ?1 AND ts >= ?2 AND COALESCE(model,'') != ''
+             GROUP BY model, provider
+             ORDER BY tok DESC
+             LIMIT 50",
+            params![project, since],
+            |r| {
+                let model = r.get::<_, String>(0)?;
+                let provider = r.get::<_, String>(1)?;
+                Ok(json!({
+                    "name": model,
+                    "model": model,
+                    "provider": provider,
+                    "requests": r.get::<_, i64>(2)?,
+                    "tokens": r.get::<_, i64>(3)?,
+                    "cost": r.get::<_, f64>(4)?,
+                }))
+            },
+        );
+        let agents = query_rows(
+            &conn,
+            "SELECT agent, COUNT(*),
+                    SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)) AS tok,
+                    SUM(COALESCE(cost,0))
+             FROM usage
+             WHERE project = ?1 AND ts >= ?2 AND COALESCE(agent,'') != ''
+             GROUP BY agent
+             ORDER BY tok DESC
+             LIMIT 50",
+            params![project, since],
+            |r| {
+                let agent = r.get::<_, String>(0)?;
+                Ok(json!({
+                    "name": agent,
+                    "agent": agent,
+                    "requests": r.get::<_, i64>(1)?,
+                    "tokens": r.get::<_, i64>(2)?,
+                    "cost": r.get::<_, f64>(3)?,
+                }))
+            },
+        );
+        let teams = query_rows(
+            &conn,
+            "SELECT u.team, COALESCE(t.name, u.team), COUNT(*),
+                    SUM(COALESCE(u.input_tokens,0) + COALESCE(u.output_tokens,0)) AS tok,
+                    SUM(COALESCE(u.cost,0))
+             FROM usage u
+             LEFT JOIN teams t ON t.id = u.team
+             WHERE u.project = ?1 AND u.ts >= ?2 AND COALESCE(u.team,'') != ''
+             GROUP BY u.team
+             ORDER BY tok DESC
+             LIMIT 50",
+            params![project, since],
+            |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "name": r.get::<_, String>(1)?,
+                    "requests": r.get::<_, i64>(2)?,
+                    "tokens": r.get::<_, i64>(3)?,
+                    "cost": r.get::<_, f64>(4)?,
+                }))
+            },
+        );
+        json!({ "totals": totals, "models": models, "agents": agents, "teams": teams })
     }
 
     pub fn get_stats(&self) -> Value {

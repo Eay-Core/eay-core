@@ -2,6 +2,18 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.10.1] - 2026-11-26
+
+### Added
+- **Persistent Workspace Sessions Store:**
+  - Added SQLite `workspace_sessions` table (`store/workspace.rs`) and `/gateway/workspace/sessions` CRUD endpoints (`GET`, `PUT /:id`, `DELETE /:id`) so `eay-workspace` chat history, canvas artifacts, and branch lineage persist across browsers and desktop installs.
+- **Project-Level Context Defaults (`project.metadata.defaults`):**
+  - Integrated per-project `skillsMode`, `skills`, `mcpServers`, and `webSearch` defaults directly into the request execution engine (`engine/mod.rs`).
+- **Tauri Desktop Default CORS Allowlist:**
+  - Allowed `tauri://localhost`, `http://tauri.localhost`, and `https://tauri.localhost` origins by default in `routes/mod.rs` so Tauri desktop apps work out of the box without extra `--console-origin` flags.
+- **Search Provider Enhancements:**
+  - Expanded search query handling and fallback reliability in `crates/eay-gateway-core/src/search.rs`.
+
 ## [0.10.0] - 2026-11-25
 
 ### Added

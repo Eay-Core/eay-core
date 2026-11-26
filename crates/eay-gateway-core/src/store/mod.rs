@@ -4,6 +4,7 @@ mod battles;
 mod models;
 mod providers;
 mod usage;
+mod workspace;
 
 #[cfg(test)]
 mod tests;
@@ -159,6 +160,13 @@ impl GatewayStore {
               data TEXT NOT NULL, created_at REAL NOT NULL
             );
             CREATE INDEX IF NOT EXISTS benchmarks_created ON benchmarks(created_at DESC);
+            CREATE TABLE IF NOT EXISTS workspace_sessions (
+              id TEXT PRIMARY KEY, project TEXT, data TEXT NOT NULL, updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS workspace_sessions_updated ON workspace_sessions(updated_at DESC);
+            CREATE TABLE IF NOT EXISTS workspace_prefs (
+              key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL
+            );
             "#,
         )
         .map_err(|e| format!("Failed to init gateway schema: {}", e))?;

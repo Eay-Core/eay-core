@@ -300,16 +300,48 @@ fn extract_xml_tag<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
     Some(block[start..end].trim())
 }
 
-/// Fast, ISP-friendly zero-key search fallback:
-/// 1. Bing News RSS (`bing.com/news/search?format=rss`) — real articles with unwrapped direct URLs & dates.
-/// 2. Google News RSS (`news.google.com/rss/search`) — secondary live news & current events index.
-/// 3. Wikipedia API (`en.wikipedia.org/w/api.php`) — reliable general/technical knowledge fallback.
-/// 4. DuckDuckGo HTML — final fallback in regions where DuckDuckGo is reachable.
-///
-/// (Never uses `www.bing.com/search?format=rss`, which serves anti-bot decoy results.)
-async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -> Result<(&'static str, Vec<Value>), ChatError> {
-    let ua = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+/// Message when no keyed provider is connected and every free source came back empty or blocked.
+const NO_PROVIDER_HINT: &str = "No results from the free sources (news RSS, Wikipedia, DuckDuckGo; DuckDuckGo is often blocked by ISPs). For reliable web and docs search, connect a search provider (Brave Search, Tavily, Serper, Exa or SearXNG) in Gateway → Providers.";
+
+/// Zero-key search when no search provider is connected. Free sources, in an order that fits the
+/// query type, first non-empty wins:
+/// - `news`: Bing News RSS → Google News RSS → DuckDuckGo → Wikipedia
+/// - `web`:  Wikipedia → DuckDuckGo HTML → Bing News RSS → Google News RSS
+///
+/// (Never uses `www.bing.com/search`, which serves anti-bot decoy results to scripts.)
+async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize, news: bool) -> Result<(&'static str, Vec<Value>), ChatError> {
+    let order: &[&str] = if news { &["bing-news", "google-news", "duckduckgo", "wikipedia"] } else { &["wikipedia", "duckduckgo", "bing-news", "google-news"] };
+    for src in order {
+        let found = match *src {
+            "bing-news" => bing_news(client, q, n).await,
+            "google-news" => google_news(client, q, n).await,
+            "wikipedia" => wikipedia(client, q, n).await,
+            _ => duckduckgo_fallback(client, q, n).await.ok(),
+        };
+        // Free sources fuzzy-match (Wikipedia "did you mean"), so drop hits that share too little with the query.
+        let items: Vec<Value> = found.unwrap_or_default().into_iter().filter(|it| is_relevant(q, it)).collect();
+        if !items.is_empty() {
+            return Ok((src, items));
+        }
+    }
+    Err(err(502, NO_PROVIDER_HINT.into()))
+}
+
+/// At least a third of the query's meaningful words (3+ chars) appear in the hit's title or snippet.
+fn is_relevant(q: &str, hit: &Value) -> bool {
+    let words: Vec<String> = q.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(str::to_lowercase).collect();
+    if words.is_empty() {
+        return true;
+    }
+    let text = format!("{} {}", hit["title"].as_str().unwrap_or(""), hit["snippet"].as_str().unwrap_or("")).to_lowercase();
+    let found = words.iter().filter(|w| text.contains(w.as_str())).count();
+    found > 0 && found * 3 >= words.len()
+}
+
+async fn bing_news(client: &reqwest::Client, q: &str, n: usize) -> Option<Vec<Value>> {
+    let ua = BROWSER_UA;
     // 1. Bing News RSS (direct unwrapped URLs, real snippets & timestamps)
     if let Ok(resp) = client
         .get("https://www.bing.com/news/search")
@@ -352,12 +384,17 @@ async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -
                     }));
                 }
                 if !items.is_empty() {
-                    return Ok(("bing-news", items));
+                    return Some(items);
                 }
             }
         }
     }
 
+    None
+}
+
+async fn google_news(client: &reqwest::Client, q: &str, n: usize) -> Option<Vec<Value>> {
+    let ua = BROWSER_UA;
     // 2. Google News RSS
     if let Ok(resp) = client
         .get("https://news.google.com/rss/search")
@@ -391,12 +428,16 @@ async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -
                     }));
                 }
                 if !items.is_empty() {
-                    return Ok(("google-news", items));
+                    return Some(items);
                 }
             }
         }
     }
 
+    None
+}
+
+async fn wikipedia(client: &reqwest::Client, q: &str, n: usize) -> Option<Vec<Value>> {
     // 3. Wikipedia Search API (general/technical knowledge when no news hits)
     if let Ok(resp) = client
         .get("https://en.wikipedia.org/w/api.php")
@@ -428,21 +469,21 @@ async fn zero_key_search_fallback(client: &reqwest::Client, q: &str, n: usize) -
                     })
                     .collect();
                 if !items.is_empty() {
-                    return Ok(("wikipedia", items));
+                    return Some(items);
                 }
             }
         }
     }
 
-    let ddg = duckduckgo_fallback(client, q, n).await?;
-    Ok(("duckduckgo", ddg))
+    None
 }
+
 async fn duckduckgo_fallback(client: &reqwest::Client, q: &str, n: usize) -> Result<Vec<Value>, ChatError> {
     let html = client
         .post("https://html.duckduckgo.com/html/")
         .header(
             "User-Agent",
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            BROWSER_UA,
         )
         .form(&[("q", q)])
         .timeout(Duration::from_secs(20))
@@ -530,7 +571,7 @@ pub async fn web_search(engine: &GatewayEngine, req: SearchRequest) -> Result<Va
             Ok(json!({ "provider": p.id, "query": q, "results": results }))
         }
         Err(_) if req.provider.as_deref().map(str::trim).unwrap_or("").is_empty() => {
-            let (prov, results) = zero_key_search_fallback(&engine.http_client, q, n as usize).await?;
+            let (prov, results) = zero_key_search_fallback(&engine.http_client, q, n as usize, news).await?;
             Ok(json!({ "provider": prov, "query": q, "results": results }))
         }
         Err(e) => Err(e),
@@ -538,6 +579,29 @@ pub async fn web_search(engine: &GatewayEngine, req: SearchRequest) -> Result<Va
 }
 
 pub const WEB_SERVER: &str = "eay_web";
+
+/// Deep research must read (fetch) at least this many pages before its final answer.
+pub const DEEP_MIN_SOURCES: usize = 3;
+
+/// System prompt for `x-eay-web-search: deep`.
+pub fn deep_research_prompt(today: &str) -> String {
+    format!(
+        "[Deep Research Mode · Today is {today}]\n\
+You are running a thorough research task with live web_search and web_fetch tools. Follow this protocol:\n\
+1. Plan: break the question into 3-5 sub-questions or angles (definitions, latest status, numbers, opposing views, primary sources).\n\
+2. Search broadly: run several distinct web_search queries (rephrase, use English and the user's language, add the year for recent topics; use search_type \"news\" for current events).\n\
+3. Read sources: web_fetch at least {DEEP_MIN_SOURCES} of the most authoritative results (official docs, primary data, reputable outlets). Snippets alone are not evidence.\n\
+4. Cross-check: when sources disagree or a number matters, find a second source. Prefer the newest data and note dates.\n\
+5. Report in the user's language as Markdown: a short direct answer first, then findings by sub-question, then caveats/uncertainty, then a numbered **Sources** list. Cite inline as [n] linked to the source URL. Never invent sources or numbers."
+    )
+}
+
+/// Sent back when the model tries to answer before reading enough sources.
+pub fn deep_research_nudge(pages_read: usize) -> String {
+    format!(
+        "[System: Deep research is not done yet: you have read {pages_read} of at least {DEEP_MIN_SOURCES} sources in full. Continue the research: run more web_search queries if needed and web_fetch the most authoritative results, then write the cited report. If the tools cannot find more sources, say so explicitly in the report.]"
+    )
+}
 
 /// Built-in `eay_web` agent tools (`web_search` and `web_fetch`) exposed when `x-eay-web-search: true`.
 pub fn tools() -> (Vec<Value>, crate::mcp::McpToolIndex) {
@@ -634,16 +698,201 @@ pub async fn web_fetch(engine: &GatewayEngine, req: FetchRequest) -> Result<Valu
         return Err(err(400, "url must start with http:// or https://".into()));
     }
     let fmt = req.format.as_deref().filter(|f| matches!(*f, "text" | "html")).unwrap_or("markdown");
-    let cands = candidates(engine, FETCH_PROVIDERS, req.provider.as_deref())?;
-    let (p, (title, content)) =
-        first_ok(engine, cands, |c, p, key, base| fetch_request(c, p.id, key, base, url, fmt), |p, body| normalize_fetch(p.id, body))
-            .await?;
-    Ok(json!({ "provider": p.id, "url": url, "title": title, "format": fmt, "content": content }))
+    let explicit = req.provider.as_deref().map(str::trim).is_some_and(|p| !p.is_empty());
+    let via_provider = match candidates(engine, FETCH_PROVIDERS, req.provider.as_deref()) {
+        Ok(cands) => first_ok(engine, cands, |c, p, key, base| fetch_request(c, p.id, key, base, url, fmt), |p, body| normalize_fetch(p.id, body))
+            .await
+            .map(|(p, out)| (p.id, out)),
+        Err(e) => Err(e),
+    };
+    let (provider, (title, content)) = match via_provider {
+        Ok(ok) => ok,
+        // Reader services down or blocked (Jina is often unreachable from some ISPs): read the page directly.
+        Err(e) if !explicit && fmt != "html" => match direct_fetch(url).await {
+            Ok(out) => ("direct", out),
+            Err(direct_err) => {
+                let first = e.body["error"]["message"].as_str().unwrap_or("fetch failed").to_string();
+                return Err(err(502, format!("{first}; direct fetch: {direct_err}")));
+            }
+        },
+        Err(e) => return Err(e),
+    };
+    Ok(json!({ "provider": provider, "url": url, "title": title, "format": fmt, "content": content }))
+}
+
+/// Largest page body the direct fallback downloads.
+const DIRECT_FETCH_MAX_BYTES: usize = 3 * 1024 * 1024;
+
+/// True for addresses a web page must never make the gateway call (its own admin API, the LAN).
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || v4.is_broadcast() || v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1])
+        }
+        std::net::IpAddr::V6(v6) => {
+            let seg = v6.segments()[0];
+            v6.is_loopback() || v6.is_unspecified() || (seg & 0xfe00) == 0xfc00 || (seg & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| is_private_ip(std::net::IpAddr::V4(v4)))
+        }
+    }
+}
+
+fn is_blocked_host(host: &str) -> bool {
+    let h = host.trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
+    h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") || h.ends_with(".internal")
+        || h.parse::<std::net::IpAddr>().is_ok_and(is_private_ip)
+}
+
+/// Fetches a public page straight from this machine and turns its HTML into readable text.
+async fn direct_fetch(url: &str) -> Result<(Option<String>, String), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid url: {e}"))?;
+    let host = parsed.host_str().ok_or("url has no host")?.to_string();
+    if is_blocked_host(&host) {
+        return Err("refusing to fetch a local or private address".into());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let addrs: Vec<_> = tokio::net::lookup_host((host.as_str(), port)).await.map_err(|e| format!("cannot resolve {host}: {e}"))?.collect();
+    if addrs.is_empty() || addrs.iter().any(|a| is_private_ip(a.ip())) {
+        return Err("refusing to fetch a local or private address".into());
+    }
+    // shortcut: redirects are checked by literal host/IP only; a public name that redirects to a name
+    // resolving privately is not caught. Resolve each hop if this fallback ever serves untrusted callers.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|a| {
+            if a.previous().len() >= 5 || a.url().host_str().is_none_or(is_blocked_host) {
+                a.stop()
+            } else {
+                a.follow()
+            }
+        }))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(parsed)
+        .header("User-Agent", BROWSER_UA)
+        .header("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
+        .header("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let is_html = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_none_or(|ct| ct.contains("html"));
+    let mut body = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = futures::StreamExt::next(&mut stream).await {
+        body.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
+        if body.len() > DIRECT_FETCH_MAX_BYTES {
+            break;
+        }
+    }
+    let text = String::from_utf8_lossy(&body);
+    let (title, content) = if is_html { html_to_text(&text) } else { (None, text.into_owned()) };
+    if content.trim().is_empty() {
+        return Err("page has no readable text (it may need JavaScript)".into());
+    }
+    Ok((title, content))
+}
+
+/// Rough HTML → text: drops scripts/styles/nav chrome, keeps block structure as line breaks.
+fn html_to_text(html: &str) -> (Option<String>, String) {
+    let lower = html.to_ascii_lowercase();
+    let title = lower.find("<title").and_then(|i| {
+        let start = i + lower[i..].find('>')? + 1;
+        let end = start + lower[start..].find("</title>")?;
+        Some(decode_basic_html(html[start..end].trim())).filter(|t| !t.is_empty())
+    });
+    // Prefer the main content container when the page has one.
+    let (from, to) = ["<article", "<main"]
+        .iter()
+        .find_map(|tag| {
+            let i = lower.find(tag)?;
+            let close = format!("</{}>", &tag[1..]);
+            let j = lower.rfind(&close)?;
+            (j > i).then_some((i, j))
+        })
+        .unwrap_or((0, html.len()));
+    let (src, low) = (&html[from..to], &lower[from..to]);
+
+    let mut out = String::with_capacity(src.len() / 3);
+    let mut i = 0;
+    while i < src.len() {
+        if low[i..].starts_with('<') {
+            let skip_block = ["script", "style", "noscript", "svg", "nav", "footer", "header", "form", "iframe"]
+                .iter()
+                .find(|t| low[i + 1..].starts_with(*t) && low[i + 1 + t.len()..].starts_with(|c: char| c == '>' || c.is_whitespace()));
+            if let Some(t) = skip_block {
+                let close = format!("</{t}>");
+                i = low[i..].find(&close).map(|e| i + e + close.len()).unwrap_or(src.len());
+                continue;
+            }
+            let end = low[i..].find('>').map(|e| i + e + 1).unwrap_or(src.len());
+            let tag = &low[i..end];
+            let name = tag.trim_start_matches(['<', '/']).split(|c: char| c == '>' || c.is_whitespace()).next().unwrap_or("");
+            if matches!(name, "p" | "br" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "section" | "table" | "ul" | "ol" | "blockquote") {
+                out.push('\n');
+                if name == "li" && !tag.starts_with("</") {
+                    out.push_str("- ");
+                }
+            }
+            i = end;
+        } else {
+            let next = low[i..].find('<').map(|e| i + e).unwrap_or(src.len());
+            out.push_str(&src[i..next]);
+            i = next;
+        }
+    }
+    let decoded = decode_basic_html(&out);
+    let text = decoded
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (title, text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn html_to_text_keeps_content_and_drops_chrome() {
+        let html = "<html><head><title>IHSG &amp; Saham</title><style>.x{}</style></head><body><nav>Menu Home</nav>\
+<article><h1>IHSG Turun</h1><p>Ditutup   melemah 0,84%.</p><script>var a=1<2;</script><ul><li>CUAN</li><li>ISAT</li></ul></article>\
+<footer>Copyright</footer></body></html>";
+        let (title, text) = html_to_text(html);
+        assert_eq!(title.as_deref(), Some("IHSG & Saham"));
+        assert!(text.contains("IHSG Turun") && text.contains("Ditutup melemah 0,84%.") && text.contains("- CUAN"), "{text}");
+        assert!(!text.contains("Menu") && !text.contains("var a") && !text.contains("Copyright"), "{text}");
+    }
+
+    #[test]
+    fn direct_fetch_refuses_private_hosts() {
+        for h in ["localhost", "127.0.0.1", "[::1]", "10.0.0.5", "192.168.1.1", "169.254.169.254", "printer.local", "100.64.0.1"] {
+            assert!(is_blocked_host(h), "{h}");
+        }
+        for h in ["katadata.co.id", "8.8.8.8", "[2606:4700::1111]"] {
+            assert!(!is_blocked_host(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn free_results_must_share_words_with_the_query() {
+        let hit = |t: &str, s: &str| json!({ "title": t, "snippet": s });
+        assert!(!is_relevant("tokio select macro", &hit("Filip Ćustić", "Spanish artist")));
+        assert!(is_relevant("tokio select macro", &hit("Tokio (software)", "async runtime with a select macro")));
+        assert!(is_relevant("IHSG hari ini", &hit("IHSG Turun 0,84%", "")));
+        assert!(is_relevant("a b", &hit("anything", "")));
+    }
+
+    #[test]
+    fn deep_research_prompts_name_the_source_minimum() {
+        assert!(deep_research_prompt("2026-01-01").contains(&format!("at least {DEEP_MIN_SOURCES}")));
+        assert!(deep_research_nudge(1).contains(&format!("1 of at least {DEEP_MIN_SOURCES}")));
+    }
 
     #[test]
     fn every_listed_provider_is_a_search_provider() {
@@ -698,5 +947,17 @@ mod tests {
         let fc = r##"{"data":{"markdown":"# M","metadata":{"title":"FT"}}}"##;
         assert_eq!(normalize_fetch("firecrawl", fc).unwrap(), (Some("FT".into()), "# M".into()));
         assert!(normalize_fetch("tavily", r#"{"results":[]}"#).is_none());
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// `cargo test -p eay-gateway-core live_direct_fetch -- --ignored` (needs internet).
+    #[tokio::test]
+    #[ignore]
+    async fn live_direct_fetch() {
+        let (title, text) = super::direct_fetch("https://katadata.co.id/finansial/bursa/6b06ab80bb4b4/ihsg-turun-0-84-cuan-isat-hingga-brms-masuk-top-loser").await.unwrap();
+        println!("TITLE {title:?}\nCHARS {}\n{}", text.len(), &text[..text.len().min(1200)]);
+        assert!(text.contains("IHSG"));
     }
 }

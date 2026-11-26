@@ -146,6 +146,9 @@ customer id, a tenant) and is stored as you send it.
 | `GET /gateway/projects/:id/diff?path=` | Unified Git diff for one file or the whole project |
 | `POST /gateway/projects/:id/git` | Git actions inside `root`: `stage`, `unstage`, `discard`, `commit`, `pull`, `push`, `branches`, `checkout`, `create_branch`, `log`, `show_commit`, `stash`, `stash_pop`, `stash_list`, `diff_summary` |
 | `POST /gateway/projects/:id/terminal` | `{"command":"npm test","cwd":"."}`: run a shell command confined to `root` with stateful `cd` tracking |
+| `GET /gateway/projects/:id/pty?cols=&rows=&cwd=` | WebSocket: interactive login shell (real PTY) started in `root`. Send `{"type":"input","data"}` / `{"type":"resize","cols","rows"}`; receives binary output and a final `{"type":"exit","code"}`. Browsers pass the admin token as `?admin_token=` |
+| `GET /gateway/workspace/sessions` · `PUT`/`DELETE /gateway/workspace/sessions/:id` | eay-workspace chat sessions (full UI state as JSON; body `id` must match the URL) |
+| `GET /gateway/workspace/prefs` · `PUT /gateway/workspace/prefs/:key` | eay-workspace user preferences as `{ key: JSON }` (project order, prompt templates, agent characters, custom themes) |
 | `GET /gateway/fs/dirs?path=` | Subfolders of `path` (default: home; `~` works) as `{path, parent, home, dirs}`, for picking a project folder from a browser. Hidden folders are left out |
 | `PUT /gateway/projects/:id` | Same body as create; the id and creation time stay |
 | `DELETE /gateway/projects/:id` | Deletes the project. Its keys, teams, sessions and usage are kept, unlinked |
