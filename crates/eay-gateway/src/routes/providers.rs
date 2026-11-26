@@ -38,7 +38,7 @@ pub async fn handle_import_local_key(State(engine): State<GatewayEngine>, Path(i
         } else {
             eay_gateway_core::oauth::import_codex_from_cli(&engine.store)
         };
-        let acc_id = imported.map_err(GatewayError::NotFound)?;
+        let acc_id = imported.map_err(|e| GatewayError::NotFound(e.to_string()))?;
         return Ok(Json(json!({ "status": "imported", "id": acc_id })));
     }
     let (files, key_ptr, base_ptr, hint) = match id.as_str() {

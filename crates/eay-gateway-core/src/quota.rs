@@ -108,7 +108,7 @@ pub async fn fetch(client: &Client, store: &GatewayStore, acc: &AccountRecord) -
     }
     let cred = match crate::oauth::fresh_credential(client, store, acc, false).await {
         Ok(c) => c,
-        Err(e) => return Some(AccountQuota { message: Some(e), fetched_at: crate::store::now(), ..Default::default() }),
+        Err(e) => return Some(AccountQuota { message: Some(e.to_string()), fetched_at: crate::store::now(), ..Default::default() }),
     };
     let mut result = fetch_with(client, &acc.provider, &cred).await;
     // An expired token is the common failure; refresh once and retry.

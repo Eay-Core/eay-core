@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod agents;
 pub mod battles;
 pub mod connectors;
+pub mod github;
 pub mod inference;
 pub mod keys;
 pub mod projects;
@@ -293,6 +294,16 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/pty", get(projects::handle_project_pty))
         .route("/gateway/projects/:id/footprint", get(projects::handle_get_project_footprint))
         .route("/gateway/projects/:id/footprint/sync", post(projects::handle_sync_project_footprint))
+        .route("/gateway/projects/:id/github", get(github::handle_project_github))
+        // GitHub Integration (OAuth Device Flow, gh CLI import, PAT, repos & clone)
+        .route("/gateway/integrations/github/status", get(github::handle_github_status))
+        .route("/gateway/integrations/github/connect", post(github::handle_github_connect))
+        .route("/gateway/integrations/github/import-cli", post(github::handle_github_import_cli))
+        .route("/gateway/integrations/github/device/start", post(github::handle_github_device_start))
+        .route("/gateway/integrations/github/device/poll", post(github::handle_github_device_poll))
+        .route("/gateway/integrations/github/disconnect", delete(github::handle_github_disconnect))
+        .route("/gateway/integrations/github/repos", get(github::handle_github_repos))
+        .route("/gateway/integrations/github/clone", post(github::handle_github_clone))
         // Combos
         .route("/gateway/combos", get(settings::handle_list_combos).post(settings::handle_save_combo))
         .route("/gateway/combos/:name", put(settings::handle_put_combo).delete(settings::handle_delete_combo))

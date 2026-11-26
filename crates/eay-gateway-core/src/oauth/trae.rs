@@ -1,6 +1,7 @@
 //! Trae (ByteDance) SOLO agent. Login is a browser redirect that hands back a refresh token;
 //! chat creates a remote agent session, then streams that session's events.
 //! Text only: the whole conversation is flattened into one query, and tools are not forwarded.
+use super::error::OAuthError;
 
 use super::{spawn_callback_listener, urlencoding_decode, urlencoding_encode, OAuthManager, OAuthSession};
 use crate::store::GatewayStore;
@@ -31,7 +32,7 @@ fn pick(v: &Value, paths: &[&[&str]]) -> Option<String> {
     })
 }
 
-async fn post_first(client: &Client, path: &str, body: &Value, token: Option<&str>, want: &[&[&str]]) -> Result<Value, String> {
+async fn post_first(client: &Client, path: &str, body: &Value, token: Option<&str>, want: &[&[&str]]) -> Result<Value, OAuthError> {
     let mut last = String::from("no response");
     for origin in API_ORIGINS {
         let mut r = client.post(format!("{origin}{path}")).header("Accept", "application/json").header("User-Agent", AUTH_UA).json(body);
@@ -53,7 +54,7 @@ async fn post_first(client: &Client, path: &str, body: &Value, token: Option<&st
             Err(e) => last = format!("{origin}: {e}"),
         }
     }
-    Err(format!("Trae: {last}"))
+    Err(OAuthError::provider("Trae", last.to_string()))
 }
 
 pub async fn start_trae_flow(
@@ -61,7 +62,7 @@ pub async fn start_trae_flow(
     mgr: &OAuthManager,
     store: &GatewayStore,
     account_id: Option<String>,
-) -> Result<Value, String> {
+) -> Result<Value, OAuthError> {
     let trace = Uuid::new_v4().to_string();
     let body = json!({ "loginTraceID": trace, "login_trace_id": trace });
     let host_paths: &[&[&str]] = &[
@@ -86,7 +87,7 @@ pub async fn start_trae_flow(
             }
         }
     }
-    let host = host.ok_or("Trae: could not get a login host")?;
+    let host = host.ok_or_else(|| OAuthError::provider("Trae", "could not get a login host"))?;
     let host = if host.starts_with("http") { host } else { format!("https://{}", host.trim_start_matches('/')) };
     let callback = format!("http://127.0.0.1:{PORT}/callback");
     let machine = Uuid::new_v4().to_string();
@@ -141,7 +142,7 @@ fn expires_ms(v: &Value, now_ms: i64) -> i64 {
 }
 
 /// Refresh token → access token. Returns (access, refresh, expires_at_ms).
-pub async fn exchange(client: &Client, refresh: &str, cloudide: Option<&str>, now_ms: i64) -> Result<(String, String, i64), String> {
+pub async fn exchange(client: &Client, refresh: &str, cloudide: Option<&str>, now_ms: i64) -> Result<(String, String, i64), OAuthError> {
     let body = json!({ "ClientID": CLIENT_ID, "RefreshToken": refresh, "ClientSecret": "-", "UserID": "" });
     let at_paths: &[&[&str]] = &[&["Result", "AccessToken"], &["Result", "accessToken"], &["result", "access_token"], &["accessToken"]];
     let v = post_first(client, "/cloudide/api/v3/trae/oauth/ExchangeToken", &body, cloudide, at_paths).await?;
@@ -159,7 +160,7 @@ pub async fn complete_trae_flow(
     query: &str,
     target_account_id: Option<&str>,
     now_ms: i64,
-) -> Result<(), String> {
+) -> Result<(), OAuthError> {
     let field = |names: &[&str]| {
         query
             .split('&')
@@ -167,13 +168,14 @@ pub async fn complete_trae_flow(
             .filter(|v| !v.is_empty())
     };
     if let Some(e) = field(&["error", "error_code", "errorCode"]) {
-        return Err(format!("Trae login failed: {e}"));
+        return Err(OAuthError::provider("Trae", format!("login failed: {e}")));
     }
     let trimmed = query.trim();
     let looks_like_callback = (trimmed.contains('?') || trimmed.contains('=') || trimmed.contains('&'))
         && (trimmed.contains("refreshToken") || trimmed.contains("refresh_token") || trimmed.contains("RefreshToken"));
     let (at, rt, exp) = if looks_like_callback {
-        let refresh = field(&["refreshToken", "refresh_token", "RefreshToken"]).ok_or("Trae callback has no refresh token")?;
+        let refresh = field(&["refreshToken", "refresh_token", "RefreshToken"])
+            .ok_or_else(|| OAuthError::provider("Trae", "callback has no refresh token"))?;
         let cloudide = field(&["x-cloudide-token", "xCloudideToken", "accessToken", "access_token", "token"]);
         exchange(client, &refresh, cloudide.as_deref(), now_ms).await?
     } else {
@@ -185,7 +187,7 @@ pub async fn complete_trae_flow(
             .unwrap_or(trimmed)
             .trim();
         if clean.is_empty() {
-            return Err("Trae callback has no refresh token or Cloud-IDE-JWT".into());
+            return Err(OAuthError::provider("Trae", "callback has no refresh token or Cloud-IDE-JWT"));
         }
         (clean.to_string(), String::new(), now_ms + 14 * 86_400_000)
     };
@@ -206,9 +208,7 @@ pub async fn complete_trae_flow(
         "tenant": pick(&info, &[&["Result", "TenantID"]]).unwrap_or_else(|| "marscode".into()),
         "user_region": if ai_region.eq_ignore_ascii_case("sg") { "SG" } else { "US" }, "scope": scope,
     });
-    store
-        .update_or_save_account("trae", &cred, None, email.as_deref(), target_account_id)
-        .map_err(|e| format!("Failed to save account: {e}"))?;
+    store.update_or_save_account("trae", &cred, None, email.as_deref(), target_account_id).map_err(OAuthError::Store)?;
     mgr.remove_session(session_id);
     Ok(())
 }
@@ -269,18 +269,18 @@ pub fn chat_request(client: &Client, cred: &Value, model: &str, body: &Value) ->
 }
 
 /// Step 2: read the new session's ids and open its event stream.
-pub async fn open_events(client: &Client, cred: &Value, created: reqwest::Response) -> Result<reqwest::Response, String> {
-    let v: Value = created.json().await.map_err(|e| format!("Trae: {e}"))?;
+pub async fn open_events(client: &Client, cred: &Value, created: reqwest::Response) -> Result<reqwest::Response, OAuthError> {
+    let v: Value = created.json().await.map_err(OAuthError::transport("Trae"))?;
     let (Some(sid), Some(mid)) = (v["data"]["chat_session_id"].as_str(), v["data"]["message_id"].as_str()) else {
         let why = v["message"].as_str().or(v["msg"].as_str()).map(String::from).unwrap_or_else(|| v.to_string());
-        return Err(format!("Trae: could not start a session: {why}"));
+        return Err(OAuthError::provider("Trae", format!("could not start a session: {why}")));
     };
     headers(client.get(format!("{CHAT_BASE}/chat_sessions/{sid}/events")), cred)
         .query(&[("reply_to_message_id", mid)])
         .header("Accept", "text/event-stream")
         .send()
         .await
-        .map_err(|e| format!("Trae: {e}"))
+        .map_err(OAuthError::transport("Trae"))
 }
 
 /// Events stream `plan_item` frames whose `thought` is the cumulative text of that item, so

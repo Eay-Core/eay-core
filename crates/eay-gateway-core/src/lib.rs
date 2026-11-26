@@ -4,6 +4,7 @@
 
 pub mod cipher;
 pub mod engine;
+pub mod github;
 pub mod kiro;
 pub mod mcp;
 pub mod mcp_oauth;

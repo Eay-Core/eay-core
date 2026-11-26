@@ -140,7 +140,7 @@ pub async fn sync_provider_models(engine: &GatewayEngine, id: &str) -> Result<Ve
             let cred = match crate::oauth::fresh_credential(&engine.http_client, &engine.store, &acc, false).await {
                 Ok(c) => c,
                 Err(e) => {
-                    last_err = Some(e);
+                    last_err = Some(e.to_string());
                     continue;
                 }
             };
