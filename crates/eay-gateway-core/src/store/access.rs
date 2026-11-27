@@ -261,6 +261,64 @@ impl GatewayStore {
         })
     }
 
+    /// Seeds standard Matt Pocock planning & engineering skills (`github.com/mattpocock/skills`)
+    /// using `INSERT OR IGNORE` so first-time users immediately have battle-tested workflow skills
+    /// without ever overwriting user customizations.
+    pub fn seed_default_skills(&self) {
+        const DEFAULTS: &[(&str, &str, &str)] = &[
+            (
+                "to-tickets",
+                "Break a plan, spec, or conversation into tracer-bullet vertical-slice tickets with acceptance criteria and blocking edges.",
+                "Break the requested feature, plan, or spec into crisp vertical-slice tracer-bullet tickets. Each ticket must deliver an independently verifiable end-to-end slice, declare explicit acceptance criteria, and list upstream blocking ticket dependencies so unblocked frontier tasks can run in parallel.",
+            ),
+            (
+                "to-spec",
+                "Synthesize the current conversation and codebase understanding into a concrete architecture and implementation specification.",
+                "Synthesize the conversation context and codebase architecture into a clear, decision-complete specification covering: Problem Statement, Solution, User Stories, Implementation Decisions, Testing Strategy, and Out of Scope. Do not interview; capture decisions concretely.",
+            ),
+            (
+                "grill-me",
+                "Relentless structured interview to stress-test a plan, design, or decision before writing code.",
+                "Interview the user relentlessly about every branch of the design tree until reaching shared understanding. Resolve ambiguities one focused question at a time, challenge hidden assumptions, and inspect the codebase whenever a question can be answered directly from source.",
+            ),
+            (
+                "grill-with-docs",
+                "Relentless design interview paired with domain modeling (ADRs and glossary documentation).",
+                "Combine structured design grilling with domain modeling: resolve architectural trade-offs through targeted questions while capturing durable vocabulary (GLOSSARY.md) and architectural decision records (ADRs) so design rationale persists.",
+            ),
+            (
+                "implement-spec",
+                "Implement a written spec and its linked vertical-slice tickets step-by-step with verification.",
+                "Implement the provided specification and its linked tickets methodically on a dedicated branch. Respect blocking dependencies, keep each slice self-contained and tested, and verify formatting, linting, and tests before marking each ticket ready for review.",
+            ),
+            (
+                "tdd",
+                "Test-driven development using red-green-refactor vertical slices.",
+                "Follow strict Red-Green-Refactor TDD: write one failing behavioral test for the next requirement, implement the minimal clean code to make it pass, then refactor while keeping all tests green. Test observable behavior rather than private implementation details.",
+            ),
+            (
+                "code-review",
+                "Dual-axis code review checking both repository coding standards and originating spec compliance.",
+                "Review the diff along two axes: (1) Standards — adherence to repository conventions, error handling, security, and maintainability; (2) Spec — whether every acceptance criterion and edge case in the originating ticket/spec is satisfied.",
+            ),
+            (
+                "diagnosing-bugs",
+                "Systematic root-cause diagnosis loop for hard bugs and performance regressions.",
+                "Diagnose bugs scientifically: reproduce reliably first, form falsifiable hypotheses, inspect logs/state/instrumentation to isolate the root cause, apply the minimal targeted fix, and add a regression test proving the failure cannot recur.",
+            ),
+        ];
+
+        let ts = now();
+        let conn = self.conn.lock();
+        for (name, desc, prompt) in DEFAULTS {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO skills (name, description, prompt, enabled, updated_at, source)
+                 VALUES (?1, ?2, ?3, 1, ?4, 'mattpocock/skills')",
+                params![name, desc, prompt, ts],
+            );
+        }
+    }
+
     pub fn toggle_skill(&self, name: &str) -> Result<SkillRecord, String> {
         let conn = self.conn.lock();
         conn.execute("UPDATE skills SET enabled = 1 - enabled, updated_at = ?1 WHERE name = ?2", params![now(), name])

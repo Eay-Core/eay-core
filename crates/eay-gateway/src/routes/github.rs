@@ -135,6 +135,7 @@ pub async fn handle_project_github(State(engine): State<GatewayEngine>, Path(id)
             "connected": github::status(&engine.store).connected,
             "detected": false,
             "repo": null,
+            "repos": [],
             "pull_requests": [],
             "issues": [],
             "workflow_runs": [],

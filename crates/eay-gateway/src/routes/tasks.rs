@@ -658,6 +658,8 @@ pub struct SyncTasksGitHubPayload {
     direction: Option<String>,
     #[serde(default)]
     repo: Option<String>,
+    #[serde(default)]
+    target_repo: Option<String>,
 }
 
 /// `POST /gateway/projects/:id/tasks/sync-github`
@@ -670,10 +672,16 @@ pub async fn handle_sync_tasks_github(
     let project =
         engine.store.get_project(&project_id).ok_or_else(|| GatewayError::NotFound(format!("Project '{project_id}' not found")))?;
     let direction = p.direction.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("both");
-    let res =
-        eay_gateway_core::github::sync_project_tasks(&engine.store, &project_id, project.root.as_deref(), direction, p.repo.as_deref())
-            .await
-            .map_err(GatewayError::BadRequest)?;
+    let res = eay_gateway_core::github::sync_project_tasks(
+        &engine.store,
+        &project_id,
+        project.root.as_deref(),
+        direction,
+        p.repo.as_deref(),
+        p.target_repo.as_deref(),
+    )
+    .await
+    .map_err(GatewayError::BadRequest)?;
     emit_task_event(&engine, &project_id, "task_updated", "Synced tasks with GitHub Issues".into(), res.clone());
     Ok(Json(res))
 }
