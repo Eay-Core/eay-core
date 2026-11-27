@@ -465,13 +465,11 @@ impl GatewayStore {
             let prefix = project_key_prefix(&project_name);
             conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
             let result = (|| -> Result<Vec<String>, String> {
-                let mut seq = next_seq_num(&conn, project_id);
                 let mut temp_map: HashMap<String, String> = HashMap::new();
                 let mut ids: Vec<String> = Vec::with_capacity(inputs.len());
 
-                for input in inputs {
+                for (seq, input) in (next_seq_num(&conn, project_id)..).zip(inputs.iter()) {
                     let id = insert_task_row(&conn, project_id, &prefix, seq, input)?;
-                    seq += 1;
                     if let Some(tid) = input.temp_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                         temp_map.insert(tid.to_string(), id.clone());
                     }
