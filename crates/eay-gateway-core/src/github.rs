@@ -406,17 +406,65 @@ async fn gh_get_json(client: &reqwest::Client, token: Option<&str>, url: &str) -
     resp.json().await.map_err(|e| format!("Invalid GitHub JSON: {e}"))
 }
 
+/// Discover GitHub repos either at `root` itself (single-repo) or across immediate child folders
+/// (multi-repo workspace like `eay-corp/` containing `eay-core/` and `eay-workspace/`).
+pub fn detect_project_github_repos(root: &str) -> Vec<(String, String, String)> {
+    if let Some((owner, repo)) = detect_project_github_repo(root) {
+        return vec![(".".to_string(), owner, repo)];
+    }
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build") {
+            continue;
+        }
+        if !path.join(".git").exists() {
+            continue;
+        }
+        if let Some(path_str) = path.to_str() {
+            if let Some((owner, repo)) = detect_project_github_repo(path_str) {
+                found.push((name.to_string(), owner, repo));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    found
+}
+
 pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<Value, String> {
     let root_owned = root.to_string();
-    let detected = tokio::task::spawn_blocking(move || detect_project_github_repo(&root_owned))
+    let discovered = tokio::task::spawn_blocking(move || detect_project_github_repos(&root_owned))
         .await
         .map_err(|e| format!("Failed to inspect git remote: {e}"))?;
 
-    let Some((owner, repo)) = detected else {
+    let repos_json: Vec<Value> = discovered
+        .iter()
+        .map(|(subpath, owner, repo)| {
+            json!({
+                "path": subpath,
+                "owner": owner,
+                "name": repo,
+                "full_name": format!("{owner}/{repo}"),
+                "html_url": format!("https://github.com/{owner}/{repo}"),
+            })
+        })
+        .collect();
+
+    let Some((_, owner, repo)) = discovered.first().cloned() else {
         return Ok(json!({
             "connected": load_auth(store).is_some(),
             "detected": false,
             "repo": null,
+            "repos": [],
             "pull_requests": [],
             "issues": [],
             "workflow_runs": [],
@@ -512,6 +560,7 @@ pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<
             "full_name": format!("{owner}/{repo}"),
             "html_url": format!("https://github.com/{owner}/{repo}"),
         },
+        "repos": repos_json,
         "pull_requests": pull_requests,
         "issues": issues,
         "workflow_runs": workflow_runs,
@@ -844,6 +893,7 @@ pub async fn sync_project_tasks(
     project_root: Option<&str>,
     direction: &str,
     repo_override: Option<&str>,
+    target_repo: Option<&str>,
 ) -> Result<Value, String> {
     let auth = load_auth(store).ok_or_else(|| "GitHub is not connected. Connect GitHub in Settings or /github first.".to_string())?;
     let client = http_client()?;
@@ -872,10 +922,17 @@ pub async fn sync_project_tasks(
     let mut closed_remote = 0usize;
     let mut pulled = 0usize;
     let mut updated_local = 0usize;
+    let mut deleted_local = 0usize;
 
+    let target_repo_clean = target_repo.map(str::trim).filter(|s| !s.is_empty() && *s != ".");
     if do_push {
         let tasks = store.list_tasks(project_id)?;
         for task in tasks {
+            if let Some(tr) = target_repo_clean {
+                if task.target_repo.as_deref() != Some(tr) {
+                    continue;
+                }
+            }
             if let Some(num) = task.github_issue_number {
                 if task.github_repo.as_deref() == Some(repo_full.as_str()) && task.status == "done" {
                     let url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{num}");
@@ -929,13 +986,15 @@ pub async fn sync_project_tasks(
     }
 
     if do_pull {
-        let url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state=all&per_page=50");
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state=all&per_page=100");
         let issues = gh_get_json(&client, Some(&auth.token), &url).await?;
+        let mut seen_remote_numbers = std::collections::HashSet::<i64>::new();
         for item in issues.as_array().into_iter().flatten() {
             if item.get("pull_request").is_some() {
                 continue;
             }
             let Some(num) = item["number"].as_i64() else { continue };
+            seen_remote_numbers.insert(num);
             let title = item["title"].as_str().unwrap_or("").trim();
             if title.is_empty() {
                 continue;
@@ -964,11 +1023,39 @@ pub async fn sync_project_tasks(
                         description: body,
                         status: Some(status.to_string()),
                         labels,
+                        target_repo: target_repo_clean.map(String::from),
                         ..Default::default()
                     },
                 ) {
                     let _ = store.set_task_github_link(project_id, &created.id, &repo_full, num);
                     pulled += 1;
+                }
+            }
+        }
+
+        // Reconcile linked local tasks that were deleted on GitHub (HTTP 404 / 410 Gone)
+        if let Ok(local_tasks) = store.list_tasks(project_id) {
+            for task in local_tasks {
+                if task.github_repo.as_deref() != Some(repo_full.as_str()) {
+                    continue;
+                }
+                let Some(num) = task.github_issue_number else { continue };
+                if seen_remote_numbers.contains(&num) {
+                    continue;
+                }
+                let check_url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{num}");
+                if let Ok(resp) = client
+                    .get(&check_url)
+                    .bearer_auth(&auth.token)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .send()
+                    .await
+                {
+                    let code = resp.status().as_u16();
+                    if (code == 404 || code == 410) && store.delete_task(project_id, &task.id).unwrap_or(false) {
+                        deleted_local += 1;
+                    }
                 }
             }
         }
@@ -978,9 +1065,11 @@ pub async fn sync_project_tasks(
         "repo": repo_full,
         "direction": direction,
         "pushed": pushed,
+        "closed": closed_remote,
         "closed_remote": closed_remote,
         "pulled": pulled,
         "updated_local": updated_local,
+        "deleted_local": deleted_local,
     }))
 }
 

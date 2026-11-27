@@ -206,6 +206,7 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    store.seed_default_skills();
 
     let engine = GatewayEngine::new(store);
     engine.restore_subagent_history();
@@ -240,7 +241,10 @@ async fn main() {
         }
     };
 
-    eprintln!("eay-gateway v{} listening on http://{} (data: {})", env!("CARGO_PKG_VERSION"), addr, cfg.data_dir.display());
+    let _ = std::io::Write::write_fmt(
+        &mut std::io::stderr(),
+        format_args!("eay-gateway v{} listening on http://{} (data: {})\n", env!("CARGO_PKG_VERSION"), addr, cfg.data_dir.display()),
+    );
 
     if let Err(e) = axum::serve(listener, tower::make::Shared::new(gateway_service(app)))
         .with_graceful_shutdown(async move {
