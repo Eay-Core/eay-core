@@ -2,6 +2,22 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.12.0] - 2026-11-27
+
+### Added
+- **Agentic Project Tasks & Tickets Backend (#35–#40)**:
+  - SQLite task store (`tasks`, `task_dependencies`, `task_comments`, `task_runs`) with monotonic project keys (`EAY-1`, `EAY-2`, ...), atomic batch creation with `temp_id` resolution, BFS cycle detection, unblocked frontier queries, and SSE `task_*` events.
+  - Built-in `eay_tasks` agent tools (`list_tasks`, `get_task`, `create_task`, `update_task`, `link_blocker`, `add_comment`) automatically exposed for project-scoped agent runs.
+  - Dedicated Ticket Run execution (`POST /run`), human Review Gate (`POST /approve` with optional git commit + auto-run frontier dispatch, and `POST /request-changes`).
+  - Skill-driven AI ticket draft generation (`POST /tasks/generate`) with fenced-JSON parsing and self-cycle stripping.
+  - Optional 2-way GitHub Issues synchronization (`POST /tasks/sync-github`) with multi-repo discovery (`detect_project_github_repos`), `target_repo`-scoped push/pull, and deleted remote issue reconciliation (HTTP 404/410).
+  - Deterministic Markdown footprint export (`POST /tasks/export-footprint`) writing `<KEY>-<slug>.md` to `.eay/tasks/` and cleaning stale files.
+- **Standard Matt Pocock Skills Pre-installed on Startup**: Idempotent `seed_default_skills()` (`INSERT OR IGNORE`, `source = 'mattpocock/skills'`) seeding `to-tickets`, `to-spec`, `grill-me`, `grill-with-docs`, `implement-spec`, `tdd`, `code-review`, and `diagnosing-bugs`.
+
+### Fixed
+- **Health Version Reporting (#41)**: `/gateway/health` now returns `env!("CARGO_PKG_VERSION")` instead of a hardcoded version string.
+- **Windows Sidecar Resilience**: Startup stderr logging uses non-panicking `write_fmt` so closed stderr pipes on Windows never trigger a `BrokenPipe` panic.
+
 ## [0.11.1] - 2026-11-27
 
 ### Added
