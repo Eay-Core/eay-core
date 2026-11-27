@@ -634,7 +634,7 @@ fn scan_local_skill_roots(
                 seen_canon_files.insert(canon);
                 continue;
             }
-            if !seen_canon_files.insert(canon.clone()) {
+            if !seen_canon_files.insert(canon) {
                 continue;
             }
 

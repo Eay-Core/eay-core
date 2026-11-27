@@ -659,3 +659,142 @@ mod mcp_connectors {
         assert_eq!(http_mcp["mcp_server"]["headers"]["Authorization"], "Bearer ntn_test");
     }
 }
+
+mod project_tasks {
+    use super::*;
+
+    #[tokio::test]
+    async fn crud_batch_dag_cycles_frontier_comments_and_events_work() {
+        let (app, _dir) = app();
+
+        // Create a project first
+        let (st, proj) = call(&app, "POST", "/gateway/projects", Some(json!({ "name": "Eay Core" })), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let pid = proj["project"]["id"].as_str().unwrap().to_string();
+
+        // Batch create 2 linked tasks via temp_id
+        let (st, batch) = call(
+            &app,
+            "POST",
+            &format!("/gateway/projects/{pid}/tasks/batch"),
+            Some(json!({
+                "tasks": [
+                    {
+                        "temp_id": "t1",
+                        "title": "Build SQLite task store",
+                        "status": "ready",
+                        "priority": "high",
+                        "assignee_kind": "agent",
+                        "assignee_id": "app-builder",
+                        "skills": ["rust-testing"],
+                        "acceptance_criteria": [{ "id": "ac1", "text": "Schema migrates cleanly", "done": false }]
+                    },
+                    {
+                        "temp_id": "t2",
+                        "title": "Build Kanban UI",
+                        "status": "ready",
+                        "priority": "medium",
+                        "blocked_by_temp_ids": ["t1"]
+                    }
+                ]
+            })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(batch["count"], 2);
+        let tasks = batch["tasks"].as_array().unwrap();
+        let t1_id = tasks[0]["id"].as_str().unwrap().to_string();
+        let t2_id = tasks[1]["id"].as_str().unwrap().to_string();
+        assert_eq!(tasks[0]["key"], "EAYC-1");
+        assert_eq!(tasks[1]["key"], "EAYC-2");
+        assert_eq!(tasks[0]["is_blocked"], false);
+        assert_eq!(tasks[1]["is_blocked"], true);
+
+        // Attempting to add reverse cycle t2 -> t1 must return 400
+        let (st, _) =
+            call(&app, "POST", &format!("/gateway/projects/{pid}/tasks/{t1_id}/dependencies"), Some(json!({ "blocker_id": t2_id })), None)
+                .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+
+        // Frontier returns only unblocked ready task (t1)
+        let (st, frontier) = call(&app, "GET", &format!("/gateway/projects/{pid}/tasks?frontier=true"), None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(frontier["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(frontier["tasks"][0]["id"], t1_id);
+
+        // Add a comment on t1 and inspect detail
+        let (st, cmt) = call(
+            &app,
+            "POST",
+            &format!("/gateway/projects/{pid}/tasks/{t1_id}/comments"),
+            Some(json!({ "body": "Ready to start", "author_kind": "user", "author_name": "nannndev" })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(cmt["comment"]["body"], "Ready to start");
+
+        let (st, detail) = call(&app, "GET", &format!("/gateway/projects/{pid}/tasks/{t1_id}"), None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(detail["task"]["comments"].as_array().unwrap().len(), 1);
+
+        // Mark t1 done → t2 enters frontier
+        let (st, updated) =
+            call(&app, "PATCH", &format!("/gateway/projects/{pid}/tasks/{t1_id}"), Some(json!({ "status": "done" })), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(updated["task"]["status"], "done");
+
+        let (st, frontier2) = call(&app, "GET", &format!("/gateway/projects/{pid}/tasks?frontier=true"), None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(frontier2["tasks"].as_array().unwrap().len(), 1);
+        assert_eq!(frontier2["tasks"][0]["id"], t2_id);
+
+        // Delete t2 and verify cascade + activity events emitted
+        let (st, del) = call(&app, "DELETE", &format!("/gateway/projects/{pid}/tasks/{t2_id}"), None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(del["status"], "deleted");
+
+        let (st, activity) = call(&app, "GET", "/gateway/activity", None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        let phases: Vec<&str> = activity["events"].as_array().unwrap().iter().filter_map(|e| e["phase"].as_str()).collect();
+        assert!(phases.contains(&"task_created"));
+        assert!(phases.contains(&"task_updated"));
+        assert!(phases.contains(&"task_deleted"));
+    }
+
+    #[tokio::test]
+    async fn approve_and_export_footprint_endpoints_work() {
+        let (app, dir) = app();
+        let root_path = dir.path().to_str().unwrap().to_string();
+
+        let (st, proj) = call(&app, "POST", "/gateway/projects", Some(json!({ "name": "Demo App", "root": root_path })), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let pid = proj["project"]["id"].as_str().unwrap().to_string();
+
+        let (st, created) = call(
+            &app,
+            "POST",
+            &format!("/gateway/projects/{pid}/tasks"),
+            Some(json!({ "title": "Ship export endpoint", "status": "in_review", "priority": "high" })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let tid = created["task"]["id"].as_str().unwrap().to_string();
+
+        // Approve moves task to done and returns unlocked_frontier
+        let (st, approved) =
+            call(&app, "POST", &format!("/gateway/projects/{pid}/tasks/{tid}/approve"), Some(json!({ "auto_run_frontier": false })), None)
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(approved["task"]["status"], "done");
+        assert!(approved["auto_dispatched"].is_array());
+
+        // Export deterministic Markdown footprint to <root>/.eay/tasks/
+        let (st, exported) = call(&app, "POST", &format!("/gateway/projects/{pid}/tasks/export-footprint"), None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(exported["exported"], 1);
+        assert!(dir.path().join(".eay").join("tasks").join("DEMO-1-ship-export-endpoint.md").exists());
+    }
+}

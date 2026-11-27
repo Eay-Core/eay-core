@@ -1,8 +1,6 @@
 //! Cross-module unit tests for the OAuth helpers.
 
 use super::device::device_cfg;
-use super::kiro::*;
-use super::subscription::*;
 use super::zai::zai_data;
 use super::*;
 use reqwest::Client;

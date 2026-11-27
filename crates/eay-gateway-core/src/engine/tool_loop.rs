@@ -81,11 +81,23 @@ impl GatewayEngine {
         // A worker can talk to its lead and siblings even when it is not allowed to delegate further.
         let in_team = opts.depth > 0 || delegate_budget > 0;
         let github_connected = crate::github::is_connected(&self.store) && (project_root.is_some() || opts.session_id.is_some());
+        let has_project_tasks = prep
+            .usage_tags
+            .project
+            .as_deref()
+            .is_some_and(|pid| project_root.is_some() || !self.store.list_tasks(pid).unwrap_or_default().is_empty());
         // What a subagent started here may do: the strictest of everything above, one level deeper.
         let child_policy = combine_policies(&policies);
         let mut merged_tools: Vec<Value> = Vec::new();
         let mut mcp_index = crate::mcp::McpToolIndex::default();
-        if !mcp_records.is_empty() || in_team || project_root.is_some() || effective_web_search || has_skill_catalog || github_connected {
+        if !mcp_records.is_empty()
+            || in_team
+            || project_root.is_some()
+            || effective_web_search
+            || has_skill_catalog
+            || github_connected
+            || has_project_tasks
+        {
             merged_tools = body.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
             if in_team {
                 merged_tools.push(say_tool_schema());
@@ -109,6 +121,9 @@ impl GatewayEngine {
             }
             if github_connected {
                 offer_permitted(crate::github::tools(), &policies, &mut merged_tools, &mut mcp_index);
+            }
+            if has_project_tasks {
+                offer_permitted(crate::store::task_tools(), &policies, &mut merged_tools, &mut mcp_index);
             }
             if has_skill_catalog {
                 let (tools, index) = skill_tools();
@@ -382,6 +397,12 @@ impl GatewayEngine {
                             _ if srv_name == crate::github::GITHUB_SERVER => {
                                 crate::github::call_tool(&self.store, project_root.as_deref(), tool_name, &args).await
                             }
+                            _ if srv_name == crate::store::TASKS_SERVER => match usage_tags.project.as_deref() {
+                                Some(pid) => {
+                                    crate::store::call_task_tool(&self.store, &self.activity, pid, tool_name, &args, agent_label.as_deref())
+                                }
+                                None => "No project is attached to this session.".into(),
+                            },
                             _ if srv_name == SKILLS_SERVER => {
                                 let skill_name = args["name"].as_str().unwrap_or("").trim();
                                 match self.store.get_skill(skill_name).filter(|s| s.enabled) {

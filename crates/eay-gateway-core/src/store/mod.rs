@@ -3,6 +3,7 @@ mod accounts;
 mod battles;
 mod models;
 mod providers;
+mod tasks;
 mod usage;
 mod workspace;
 
@@ -12,6 +13,10 @@ mod tests;
 pub use models::{
     AccountRecord, AgentProfile, BattleRecord, BenchmarkRunRecord, EloRatingRecord, GatewaySettings, McpServerRecord, ProjectRecord,
     ProviderRecord, SkillRecord, TeamRecord, UsageEntry, VirtualKeyRecord,
+};
+pub use tasks::{
+    call_task_tool, task_tools, AcceptanceCriterion, CreateTaskInput, ProjectTaskDetail, ProjectTaskRecord, TaskCommentRecord,
+    TaskRunRecord, UpdateTaskPatch, TASKS_SERVER,
 };
 
 use crate::cipher::Cipher;
@@ -167,6 +172,62 @@ impl GatewayStore {
             CREATE TABLE IF NOT EXISTS workspace_prefs (
               key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at REAL NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS tasks (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL,
+              seq_num INTEGER NOT NULL,
+              task_key TEXT NOT NULL,
+              title TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              acceptance_criteria TEXT NOT NULL DEFAULT '[]',
+              status TEXT NOT NULL DEFAULT 'backlog',
+              priority TEXT NOT NULL DEFAULT 'medium',
+              labels TEXT NOT NULL DEFAULT '[]',
+              assignee_kind TEXT NOT NULL DEFAULT 'none',
+              assignee_id TEXT,
+              skills TEXT NOT NULL DEFAULT '[]',
+              target_repo TEXT,
+              branch_name TEXT,
+              session_id TEXT,
+              active_run_id TEXT,
+              github_repo TEXT,
+              github_issue_number INTEGER,
+              github_synced_at REAL,
+              position REAL NOT NULL DEFAULT 0,
+              created_by TEXT NOT NULL DEFAULT 'user',
+              created_at REAL NOT NULL,
+              updated_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS tasks_project_status ON tasks(project_id, status, position);
+            CREATE UNIQUE INDEX IF NOT EXISTS tasks_project_seq ON tasks(project_id, seq_num);
+            CREATE TABLE IF NOT EXISTS task_dependencies (
+              blocker_id TEXT NOT NULL,
+              blocked_id TEXT NOT NULL,
+              PRIMARY KEY (blocker_id, blocked_id)
+            );
+            CREATE INDEX IF NOT EXISTS task_deps_blocked ON task_dependencies(blocked_id);
+            CREATE TABLE IF NOT EXISTS task_comments (
+              id TEXT PRIMARY KEY,
+              task_id TEXT NOT NULL,
+              author_kind TEXT NOT NULL DEFAULT 'user',
+              author_name TEXT NOT NULL DEFAULT '',
+              body TEXT NOT NULL,
+              created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS task_comments_task ON task_comments(task_id, created_at);
+            CREATE TABLE IF NOT EXISTS task_runs (
+              id TEXT PRIMARY KEY,
+              task_id TEXT NOT NULL,
+              run_id TEXT,
+              session_id TEXT,
+              started_at REAL NOT NULL,
+              finished_at REAL,
+              outcome TEXT NOT NULL DEFAULT 'running',
+              summary TEXT NOT NULL DEFAULT '',
+              tokens INTEGER NOT NULL DEFAULT 0,
+              cost_usd REAL NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS task_runs_task ON task_runs(task_id, started_at DESC);
             "#,
         )
         .map_err(|e| format!("Failed to init gateway schema: {}", e))?;
