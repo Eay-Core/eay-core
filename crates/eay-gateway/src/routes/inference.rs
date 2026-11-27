@@ -365,7 +365,7 @@ pub async fn handle_responses(State(engine): State<GatewayEngine>, headers: Head
 }
 
 pub async fn handle_health() -> Json<Value> {
-    Json(json!({ "status": "ok" }))
+    Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
 }
 
 /// Models of connected providers only (enabled, with an account or key), `auto` modes first.
