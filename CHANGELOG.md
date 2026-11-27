@@ -2,6 +2,16 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.11.1] - 2026-11-27
+
+### Added
+- **Multi-Repo Git Workspace Support**: `GET /gateway/projects/:id/changes` automatically discovers nested Git repositories (up to 2 directory levels, skipping build/dependency folders) and returns per-repo status (`multi_repo`, `repos[]`). `GET /gateway/projects/:id/diff` resolves diffs against the nearest enclosing repository, and `POST /gateway/projects/:id/git` accepts an optional `repo` parameter to scope all Git actions (`stage`, `unstage`, `discard`, `commit`, `push`, `pull`, `branches`, `checkout`, `create_branch`, `stash`, `log`, `diff_summary`).
+- **Local Device Skill Discovery & Anti-Duplicate Import**: Added `GET /gateway/skills/local/scan` and `POST /gateway/skills/local/import` to scan `~/.agents/skills`, `~/.claude/skills`, `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, `~/.config/opencode/skills`, and `~/.windsurf/skills` with canonical symlink + normalized name deduplication and automatic GitHub repository auto-grouping via `~/.agents/.skill-lock.json`.
+- **Project Tasks Specification**: Added `docs/specs/project-tasks.md` with Domain Glossary, ADRs, user stories, SQLite schema, API contracts, and testing strategy.
+
+### Changed
+- **Comprehensive Model Pricing & Startup Backfill**: Expanded `pricing.rs` to cover Gemini 1.5–3.x, Claude 3.5–5.5, GPT-4o/4.1/5/Codex/o3/o4-mini, DeepSeek, MiniMax, GLM, Kimi/Moonshot, Qwen, Grok, NVIDIA Nemotron, Llama, Mistral/Devstral/Codestral, and Cohere Command, plus automatic startup backfill for historical `$0.00` usage rows in SQLite.
+
 ## [0.11.0] - 2026-11-27
 
 ### Added

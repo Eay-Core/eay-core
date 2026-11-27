@@ -311,6 +311,8 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/skills", get(skills::handle_list_skills).post(skills::handle_save_skill))
         .route("/gateway/skills/marketplace", get(skills::handle_marketplace_search))
         .route("/gateway/skills/marketplace/fetch", post(skills::handle_marketplace_fetch))
+        .route("/gateway/skills/local/scan", get(skills::handle_local_skills_scan))
+        .route("/gateway/skills/local/import", post(skills::handle_local_skills_import))
         .route("/gateway/skills/:name", put(skills::handle_put_skill).delete(skills::handle_delete_skill))
         .route("/gateway/skills/:name/toggle", patch(skills::handle_toggle_skill))
         .route("/gateway/agents", get(agents::handle_list_agents).post(agents::handle_save_agent))
