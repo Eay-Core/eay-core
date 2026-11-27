@@ -191,6 +191,8 @@ pub struct GitActionPayload {
     branch: Option<String>,
     commit: Option<String>,
     limit: Option<u32>,
+    #[serde(default)]
+    repo: Option<String>,
 }
 
 /// `POST /gateway/projects/:id/git` runs safe structured git actions (stage, unstage, discard,
@@ -212,6 +214,7 @@ pub async fn handle_project_git(
             p.branch.as_deref(),
             p.commit.as_deref(),
             p.limit,
+            p.repo.as_deref(),
         )
     })
     .await

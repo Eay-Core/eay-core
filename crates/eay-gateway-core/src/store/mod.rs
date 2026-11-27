@@ -201,7 +201,51 @@ impl GatewayStore {
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN account_id TEXT", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS usage_account ON usage(account_id, ts)", []);
         let _ = conn.execute("ALTER TABLE mcp_servers ADD COLUMN account_label TEXT", []);
+        backfill_zero_usage_costs(&conn);
         Ok(())
+    }
+}
+
+/// Recomputes `usage.cost` for historical rows that were logged with `0.0` before a model
+/// was added to `crate::pricing`. Runs quickly on startup and only updates rows whose new
+/// estimated cost is > 0.
+fn backfill_zero_usage_costs(conn: &Connection) {
+    let rows: Vec<(String, String, i64, i64, i64)> = {
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT id, model, COALESCE(input_tokens, 0), COALESCE(output_tokens, 0), COALESCE(cached_tokens, 0)
+             FROM usage
+             WHERE (cost IS NULL OR cost = 0) AND model IS NOT NULL AND model != ''
+               AND (COALESCE(input_tokens, 0) > 0 OR COALESCE(output_tokens, 0) > 0)",
+        ) else {
+            return;
+        };
+        let Ok(iter) = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?))
+        }) else {
+            return;
+        };
+        iter.filter_map(Result::ok).collect()
+    };
+
+    let updates: Vec<(f64, String)> = rows
+        .into_iter()
+        .filter_map(|(id, model, inp, out, cached)| {
+            let cost = crate::pricing::cost(&model, inp, out, cached);
+            (cost > 0.0).then_some((cost, id))
+        })
+        .collect();
+
+    if updates.is_empty() {
+        return;
+    }
+
+    if conn.execute_batch("BEGIN IMMEDIATE").is_ok() {
+        if let Ok(mut stmt) = conn.prepare("UPDATE usage SET cost = ?1 WHERE id = ?2") {
+            for (cost, id) in updates {
+                let _ = stmt.execute(rusqlite::params![cost, id]);
+            }
+        }
+        let _ = conn.execute_batch("COMMIT");
     }
 }
 
