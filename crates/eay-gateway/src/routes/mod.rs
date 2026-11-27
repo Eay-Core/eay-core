@@ -296,9 +296,12 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/footprint", get(projects::handle_get_project_footprint))
         .route("/gateway/projects/:id/footprint/sync", post(projects::handle_sync_project_footprint))
         .route("/gateway/projects/:id/github", get(github::handle_project_github))
-        // Project Tasks & Tickets (DAG blockers, batch creation, comments)
+        // Project Tasks & Tickets (DAG blockers, batch creation, comments, run/approve, AI generate, GitHub sync, footprint export)
         .route("/gateway/projects/:id/tasks", get(tasks::handle_list_tasks).post(tasks::handle_create_task))
         .route("/gateway/projects/:id/tasks/batch", post(tasks::handle_create_tasks_batch))
+        .route("/gateway/projects/:id/tasks/generate", post(tasks::handle_generate_tasks))
+        .route("/gateway/projects/:id/tasks/sync-github", post(tasks::handle_sync_tasks_github))
+        .route("/gateway/projects/:id/tasks/export-footprint", post(tasks::handle_export_tasks_footprint))
         .route(
             "/gateway/projects/:id/tasks/:task_id",
             get(tasks::handle_get_task).patch(tasks::handle_update_task).delete(tasks::handle_delete_task),
@@ -306,6 +309,9 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/tasks/:task_id/dependencies", post(tasks::handle_add_task_dependency))
         .route("/gateway/projects/:id/tasks/:task_id/dependencies/:blocker_id", delete(tasks::handle_remove_task_dependency))
         .route("/gateway/projects/:id/tasks/:task_id/comments", post(tasks::handle_add_task_comment))
+        .route("/gateway/projects/:id/tasks/:task_id/run", post(tasks::handle_run_task))
+        .route("/gateway/projects/:id/tasks/:task_id/approve", post(tasks::handle_approve_task))
+        .route("/gateway/projects/:id/tasks/:task_id/request-changes", post(tasks::handle_request_task_changes))
         // GitHub Integration (OAuth Device Flow, gh CLI import, PAT, repos & clone)
         .route("/gateway/integrations/github/status", get(github::handle_github_status))
         .route("/gateway/integrations/github/connect", post(github::handle_github_connect))

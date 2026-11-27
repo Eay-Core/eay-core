@@ -762,4 +762,39 @@ mod project_tasks {
         assert!(phases.contains(&"task_updated"));
         assert!(phases.contains(&"task_deleted"));
     }
+
+    #[tokio::test]
+    async fn approve_and_export_footprint_endpoints_work() {
+        let (app, dir) = app();
+        let root_path = dir.path().to_str().unwrap().to_string();
+
+        let (st, proj) = call(&app, "POST", "/gateway/projects", Some(json!({ "name": "Demo App", "root": root_path })), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let pid = proj["project"]["id"].as_str().unwrap().to_string();
+
+        let (st, created) = call(
+            &app,
+            "POST",
+            &format!("/gateway/projects/{pid}/tasks"),
+            Some(json!({ "title": "Ship export endpoint", "status": "in_review", "priority": "high" })),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let tid = created["task"]["id"].as_str().unwrap().to_string();
+
+        // Approve moves task to done and returns unlocked_frontier
+        let (st, approved) =
+            call(&app, "POST", &format!("/gateway/projects/{pid}/tasks/{tid}/approve"), Some(json!({ "auto_run_frontier": false })), None)
+                .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(approved["task"]["status"], "done");
+        assert!(approved["auto_dispatched"].is_array());
+
+        // Export deterministic Markdown footprint to <root>/.eay/tasks/
+        let (st, exported) = call(&app, "POST", &format!("/gateway/projects/{pid}/tasks/export-footprint"), None, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(exported["exported"], 1);
+        assert!(dir.path().join(".eay").join("tasks").join("DEMO-1-ship-export-endpoint.md").exists());
+    }
 }

@@ -84,7 +84,7 @@ pub struct ProjectTaskDetail {
     pub runs: Vec<TaskRunRecord>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateTaskInput {
     #[serde(default)]
     pub temp_id: Option<String>,
@@ -704,6 +704,454 @@ impl GatewayStore {
             created_at,
         })
     }
+
+    // ---- Ticket Runs, GitHub Sync & Footprint Export (#37, #39, #40) ----
+
+    pub fn count_active_task_runs(&self, project_id: &str) -> usize {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT COUNT(*) FROM tasks WHERE project_id = ?1 AND active_run_id IS NOT NULL AND active_run_id != ''",
+            params![project_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
+    pub fn start_task_run(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        run_id: &str,
+        session_id: &str,
+    ) -> Result<(ProjectTaskRecord, String), String> {
+        let task_run_id = format!("trn_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        {
+            let conn = self.conn.lock();
+            let _ = project_name_for_tasks(&conn, project_id)?;
+            if !task_exists_in_project(&conn, project_id, task_id) {
+                return Err(format!("Task '{task_id}' not found"));
+            }
+            let ts = now();
+            conn.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+            let res = (|| -> Result<(), String> {
+                conn.execute(
+                    "UPDATE tasks SET status = 'in_progress', active_run_id = ?1, session_id = ?2, updated_at = ?3 WHERE id = ?4 AND project_id = ?5",
+                    params![run_id, session_id, ts, task_id, project_id],
+                )
+                .map_err(|e| e.to_string())?;
+                conn.execute(
+                    "INSERT INTO task_runs (id, task_id, run_id, session_id, started_at, outcome, summary, tokens, cost_usd)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'running', '', 0, 0)",
+                    params![task_run_id, task_id, run_id, session_id, ts],
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(())
+            })();
+            match res {
+                Ok(()) => conn.execute_batch("COMMIT").map_err(|e| e.to_string())?,
+                Err(err) => {
+                    let _ = conn.execute_batch("ROLLBACK");
+                    return Err(err);
+                }
+            }
+        }
+        let all = self.list_tasks(project_id)?;
+        let task = all.into_iter().find(|t| t.id == task_id).ok_or_else(|| format!("Task '{task_id}' not found"))?;
+        Ok((task, task_run_id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_task_run(
+        &self,
+        project_id: &str,
+        task_id: &str,
+        task_run_id: &str,
+        outcome: &str,
+        summary: &str,
+        tokens: i64,
+        cost_usd: f64,
+        next_status: &str,
+    ) -> Result<ProjectTaskRecord, String> {
+        let status = normalize_enum(Some(next_status), VALID_STATUSES, "in_review", "status")?;
+        {
+            let conn = self.conn.lock();
+            let ts = now();
+            let _ = conn.execute(
+                "UPDATE task_runs SET finished_at = ?1, outcome = ?2, summary = ?3, tokens = ?4, cost_usd = ?5 WHERE id = ?6",
+                params![ts, outcome, summary, tokens, cost_usd, task_run_id],
+            );
+            let _ = conn.execute(
+                "UPDATE tasks SET status = ?1, active_run_id = NULL, updated_at = ?2 WHERE id = ?3 AND project_id = ?4",
+                params![status, ts, task_id, project_id],
+            );
+        }
+        let all = self.list_tasks(project_id)?;
+        all.into_iter().find(|t| t.id == task_id).ok_or_else(|| format!("Task '{task_id}' not found"))
+    }
+
+    pub fn set_task_github_link(&self, project_id: &str, task_id: &str, repo: &str, issue_number: i64) -> Result<(), String> {
+        let conn = self.conn.lock();
+        let ts = now();
+        conn.execute(
+            "UPDATE tasks SET github_repo = ?1, github_issue_number = ?2, github_synced_at = ?3, updated_at = ?3 WHERE id = ?4 AND project_id = ?5",
+            params![repo, issue_number, ts, task_id, project_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn find_task_by_github_issue(&self, project_id: &str, repo: &str, issue_number: i64) -> Option<ProjectTaskRecord> {
+        let tasks = self.list_tasks(project_id).ok()?;
+        tasks.into_iter().find(|t| t.github_repo.as_deref() == Some(repo) && t.github_issue_number == Some(issue_number))
+    }
+
+    /// Deterministically exports all tasks in `project_id` as Markdown files under
+    /// `<project_root>/.eay/tasks/<KEY>-<slug>.md` and removes stale task files.
+    pub fn export_tasks_to_footprint(&self, project_id: &str, project_root: &str) -> Result<serde_json::Value, String> {
+        let root = std::path::Path::new(project_root).canonicalize().map_err(|e| format!("Project folder unavailable: {e}"))?;
+        let tasks_dir = root.join(".eay").join("tasks");
+        std::fs::create_dir_all(&tasks_dir).map_err(|e| format!("Failed to create .eay/tasks: {e}"))?;
+
+        let tasks = self.list_tasks(project_id)?;
+        let key_by_id: HashMap<String, String> = tasks.iter().map(|t| (t.id.clone(), t.key.clone())).collect();
+        let mut written_files: HashSet<String> = HashSet::new();
+
+        for task in &tasks {
+            let slug: String = task
+                .title
+                .to_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .split('-')
+                .filter(|s| !s.is_empty())
+                .take(6)
+                .collect::<Vec<_>>()
+                .join("-");
+            let filename = if slug.is_empty() { format!("{}.md", task.key) } else { format!("{}-{slug}.md", task.key) };
+
+            let blockers: Vec<String> =
+                task.blocked_by.iter().map(|bid| key_by_id.get(bid).cloned().unwrap_or_else(|| bid.clone())).collect();
+            let assignee = match (&task.assignee_kind[..], &task.assignee_id) {
+                ("none", _) => "unassigned".to_string(),
+                (kind, Some(id)) => format!("{kind}:{id}"),
+                (kind, None) => kind.to_string(),
+            };
+            let gh_line = match (&task.github_repo, task.github_issue_number) {
+                (Some(r), Some(n)) => format!("github_issue: {r}#{n}\n"),
+                _ => String::new(),
+            };
+
+            let mut md = format!(
+                "---\nid: {}\nkey: {}\nstatus: {}\npriority: {}\nassignee: {}\nblocked_by: [{}]\n{gh_line}---\n\n# {}: {}\n\n",
+                task.id,
+                task.key,
+                task.status,
+                task.priority,
+                assignee,
+                blockers.join(", "),
+                task.key,
+                task.title,
+            );
+            if !task.description.is_empty() {
+                md.push_str(&task.description);
+                md.push_str("\n\n");
+            }
+            if !task.acceptance_criteria.is_empty() {
+                md.push_str("## Acceptance Criteria\n\n");
+                for ac in &task.acceptance_criteria {
+                    md.push_str(&format!("- [{}] {}\n", if ac.done { "x" } else { " " }, ac.text));
+                }
+            }
+
+            let target = tasks_dir.join(&filename);
+            std::fs::write(&target, md).map_err(|e| format!("Failed to write {filename}: {e}"))?;
+            written_files.insert(filename);
+        }
+
+        // Remove stale .md files for deleted/renamed tasks inside .eay/tasks/
+        let mut removed = 0usize;
+        if let Ok(entries) = std::fs::read_dir(&tasks_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("md") {
+                    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                        if !written_files.contains(name) && std::fs::remove_file(&path).is_ok() {
+                            removed += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        Ok(serde_json::json!({
+            "exported": written_files.len(),
+            "removed": removed,
+            "dir": ".eay/tasks",
+        }))
+    }
+}
+
+// ---- Built-in `eay_tasks` Agent Tools (#36) --------------------------------
+
+pub const TASKS_SERVER: &str = "eay_tasks";
+
+/// Built-in `eay_tasks` tools exposed automatically for project-scoped agent runs.
+/// Read tools (`list_tasks`, `get_task`) are marked read-only; write tools respect `tool_policy`.
+pub fn task_tools() -> (Vec<serde_json::Value>, crate::mcp::McpToolIndex) {
+    use serde_json::json;
+    let mut index = crate::mcp::McpToolIndex::default();
+    let list_name = index.insert_with(TASKS_SERVER, "list_tasks", true);
+    let get_name = index.insert_with(TASKS_SERVER, "get_task", true);
+    let create_name = index.insert_with(TASKS_SERVER, "create_task", false);
+    let update_name = index.insert_with(TASKS_SERVER, "update_task", false);
+    let link_name = index.insert_with(TASKS_SERVER, "link_blocker", false);
+    let comment_name = index.insert_with(TASKS_SERVER, "add_comment", false);
+
+    let defs = vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": list_name,
+                "description": "List tasks/tickets in the current project, including status, priority, assignee, blockers, and whether each task is blocked.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "frontier": { "type": "boolean", "description": "If true, return only ready & unblocked tasks." },
+                        "status": { "type": "string", "description": "Optional status filter (backlog, ready, in_progress, in_review, done, cancelled)." }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": get_name,
+                "description": "Fetch full details of a project task by id, including acceptance criteria, comments, and run history.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": { "type": "string", "description": "Task id (e.g. tsk_...)" }
+                    },
+                    "required": ["task_id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": create_name,
+                "description": "Create a new task/ticket in the current project.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "description": { "type": "string" },
+                        "status": { "type": "string", "enum": ["backlog", "ready", "in_progress", "in_review", "done", "cancelled"] },
+                        "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"] },
+                        "labels": { "type": "array", "items": { "type": "string" } },
+                        "assignee_kind": { "type": "string", "enum": ["none", "agent", "team", "model"] },
+                        "assignee_id": { "type": "string" },
+                        "skills": { "type": "array", "items": { "type": "string" } },
+                        "blocked_by": { "type": "array", "items": { "type": "string" } },
+                        "acceptance_criteria": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "text": { "type": "string" },
+                                    "done": { "type": "boolean" }
+                                },
+                                "required": ["id", "text"]
+                            }
+                        }
+                    },
+                    "required": ["title"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": update_name,
+                "description": "Update an existing project task (status, title, description, acceptance criteria checkboxes, priority, or assignee).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": { "type": "string" },
+                        "title": { "type": "string" },
+                        "description": { "type": "string" },
+                        "status": { "type": "string", "enum": ["backlog", "ready", "in_progress", "in_review", "done", "cancelled"] },
+                        "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"] },
+                        "acceptance_criteria": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "id": { "type": "string" },
+                                    "text": { "type": "string" },
+                                    "done": { "type": "boolean" }
+                                },
+                                "required": ["id", "text"]
+                            }
+                        }
+                    },
+                    "required": ["task_id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": link_name,
+                "description": "Declare that blocker_id blocks blocked_id (cycle-checked).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "blocker_id": { "type": "string" },
+                        "blocked_id": { "type": "string" }
+                    },
+                    "required": ["blocker_id", "blocked_id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": comment_name,
+                "description": "Add a progress note or review comment to a project task.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": { "type": "string" },
+                        "body": { "type": "string" }
+                    },
+                    "required": ["task_id", "body"]
+                }
+            }
+        }),
+    ];
+    (defs, index)
+}
+
+pub fn call_task_tool(
+    store: &GatewayStore,
+    activity: &crate::engine::ActivityHub,
+    project_id: &str,
+    tool_name: &str,
+    args: &serde_json::Value,
+    agent_name: Option<&str>,
+) -> String {
+    match tool_name {
+        "list_tasks" => {
+            let frontier = args["frontier"].as_bool().unwrap_or(false);
+            let res = if frontier { store.list_frontier_tasks(project_id) } else { store.list_tasks(project_id) };
+            match res {
+                Ok(mut tasks) => {
+                    if let Some(st) = args["status"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let wanted = st.to_ascii_lowercase();
+                        tasks.retain(|t| t.status == wanted);
+                    }
+                    serde_json::to_string_pretty(&serde_json::json!({ "tasks": tasks })).unwrap_or_else(|_| "[]".into())
+                }
+                Err(e) => format!("Error listing tasks: {e}"),
+            }
+        }
+        "get_task" => {
+            let tid = args["task_id"].as_str().unwrap_or("").trim();
+            match store.get_task_detail(project_id, tid) {
+                Ok(Some(detail)) => serde_json::to_string_pretty(&detail).unwrap_or_else(|_| "{}".into()),
+                Ok(None) => format!("Task '{tid}' not found"),
+                Err(e) => format!("Error reading task: {e}"),
+            }
+        }
+        "create_task" => {
+            let mut input: CreateTaskInput = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(e) => return format!("Invalid create_task arguments: {e}"),
+            };
+            input.created_by = Some("agent".into());
+            match store.create_task(project_id, &input) {
+                Ok(task) => {
+                    activity.emit_phase(
+                        project_id,
+                        None,
+                        Some("tasks"),
+                        "task_created",
+                        format!("Agent created {} — {}", task.key, task.title),
+                        Some(&task.id),
+                        None,
+                    );
+                    serde_json::to_string_pretty(&task).unwrap_or_else(|_| "{}".into())
+                }
+                Err(e) => format!("Error creating task: {e}"),
+            }
+        }
+        "update_task" => {
+            let tid = args["task_id"].as_str().unwrap_or("").trim();
+            let patch: UpdateTaskPatch = match serde_json::from_value(args.clone()) {
+                Ok(v) => v,
+                Err(e) => return format!("Invalid update_task arguments: {e}"),
+            };
+            match store.update_task(project_id, tid, &patch) {
+                Ok(Some(task)) => {
+                    activity.emit_phase(
+                        project_id,
+                        None,
+                        Some("tasks"),
+                        "task_updated",
+                        format!("Agent updated {} ({})", task.key, task.status),
+                        Some(&task.id),
+                        None,
+                    );
+                    serde_json::to_string_pretty(&task).unwrap_or_else(|_| "{}".into())
+                }
+                Ok(None) => format!("Task '{tid}' not found"),
+                Err(e) => format!("Error updating task: {e}"),
+            }
+        }
+        "link_blocker" => {
+            let blocker = args["blocker_id"].as_str().unwrap_or("").trim();
+            let blocked = args["blocked_id"].as_str().unwrap_or("").trim();
+            match store.add_task_dependency(project_id, blocked, blocker) {
+                Ok(task) => {
+                    activity.emit_phase(
+                        project_id,
+                        None,
+                        Some("tasks"),
+                        "task_updated",
+                        format!("Linked blocker on {}", task.key),
+                        Some(&task.id),
+                        None,
+                    );
+                    serde_json::to_string_pretty(&task).unwrap_or_else(|_| "{}".into())
+                }
+                Err(e) => format!("Error linking blocker: {e}"),
+            }
+        }
+        "add_comment" => {
+            let tid = args["task_id"].as_str().unwrap_or("").trim();
+            let body = args["body"].as_str().unwrap_or("");
+            match store.add_task_comment(project_id, tid, "agent", agent_name.unwrap_or("agent"), body) {
+                Ok(cmt) => {
+                    activity.emit_phase(
+                        project_id,
+                        None,
+                        Some("tasks"),
+                        "task_updated",
+                        format!("Agent commented on {tid}"),
+                        Some(tid),
+                        None,
+                    );
+                    serde_json::to_string_pretty(&cmt).unwrap_or_else(|_| "{}".into())
+                }
+                Err(e) => format!("Error adding comment: {e}"),
+            }
+        }
+        other => format!("Unknown eay_tasks tool: {other}"),
+    }
 }
 
 #[cfg(test)]
@@ -831,5 +1279,68 @@ mod tests {
         );
         assert!(cyclic.is_err());
         assert_eq!(store.list_tasks(&pid).expect("list").len(), 2);
+    }
+
+    #[test]
+    fn task_tools_and_footprint_export_work() {
+        let (store, pid) = test_store_with_project();
+        let activity = crate::engine::ActivityHub::default();
+
+        // Agent creates a task via built-in eay_tasks tool
+        let created_json = call_task_tool(
+            &store,
+            &activity,
+            &pid,
+            "create_task",
+            &serde_json::json!({
+                "title": "Implement OAuth refresh",
+                "description": "Handle token expiry cleanly",
+                "status": "ready",
+                "priority": "high",
+                "labels": ["auth", "backend"],
+                "acceptance_criteria": [
+                    { "id": "ac1", "text": "Retries on 401", "done": false },
+                    { "id": "ac2", "text": "Logs refresh metrics", "done": false }
+                ]
+            }),
+            Some("test-agent"),
+        );
+        assert!(created_json.contains("Implement OAuth refresh"));
+
+        let list_json =
+            call_task_tool(&store, &activity, &pid, "list_tasks", &serde_json::json!({ "frontier_only": true }), Some("test-agent"));
+        assert!(list_json.contains("EAYC-1"));
+
+        let tasks = store.list_tasks(&pid).expect("list");
+        let t1 = &tasks[0];
+
+        // Start & finish a run
+        let (running, run_row_id) = store.start_task_run(&pid, &t1.id, "run_test_1", "sess_test_1").expect("start run");
+        assert_eq!(running.status, "in_progress");
+        assert_eq!(running.active_run_id.as_deref(), Some("run_test_1"));
+        assert_eq!(store.count_active_task_runs(&pid), 1);
+
+        store.finish_task_run(&pid, &t1.id, &run_row_id, "in_review", "All tests pass", 1200, 0.02, "in_review").expect("finish run");
+        let after = store.get_task_detail(&pid, &t1.id).expect("get").expect("some");
+        assert_eq!(after.task.status, "in_review");
+        assert!(after.task.active_run_id.is_none());
+        assert_eq!(after.runs.len(), 1);
+        assert_eq!(after.runs[0].outcome, "in_review");
+
+        // Export deterministic Markdown footprint
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let stale_dir = tmp.path().join(".eay").join("tasks");
+        std::fs::create_dir_all(&stale_dir).expect("mkdir");
+        std::fs::write(stale_dir.join("STALE-999-old.md"), "old").expect("write stale");
+
+        let exported = store.export_tasks_to_footprint(&pid, tmp.path().to_str().expect("path")).expect("export");
+        assert_eq!(exported["exported"], 1);
+        assert_eq!(exported["removed"], 1);
+        assert!(!stale_dir.join("STALE-999-old.md").exists());
+        let exported_file = stale_dir.join("EAYC-1-implement-oauth-refresh.md");
+        let md = std::fs::read_to_string(&exported_file).expect("read exported md");
+        assert!(md.contains("key: EAYC-1"));
+        assert!(md.contains("status: in_review"));
+        assert!(md.contains("- [ ] Retries on 401"));
     }
 }

@@ -15,7 +15,8 @@ pub use models::{
     ProviderRecord, SkillRecord, TeamRecord, UsageEntry, VirtualKeyRecord,
 };
 pub use tasks::{
-    AcceptanceCriterion, CreateTaskInput, ProjectTaskDetail, ProjectTaskRecord, TaskCommentRecord, TaskRunRecord, UpdateTaskPatch,
+    call_task_tool, task_tools, AcceptanceCriterion, CreateTaskInput, ProjectTaskDetail, ProjectTaskRecord, TaskCommentRecord,
+    TaskRunRecord, UpdateTaskPatch, TASKS_SERVER,
 };
 
 use crate::cipher::Cipher;

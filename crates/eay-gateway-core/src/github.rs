@@ -836,6 +836,154 @@ pub async fn call_tool(store: &GatewayStore, project_root: Option<&str>, tool_na
     }
 }
 
+/// Optional 2-way GitHub Issues synchronization for project tasks (`#39`).
+/// Supports `direction`: `"push"` | `"pull"` | `"both"`, and optional `repo_override` (`owner/repo`).
+pub async fn sync_project_tasks(
+    store: &GatewayStore,
+    project_id: &str,
+    project_root: Option<&str>,
+    direction: &str,
+    repo_override: Option<&str>,
+) -> Result<Value, String> {
+    let auth = load_auth(store).ok_or_else(|| "GitHub is not connected. Connect GitHub in Settings or /github first.".to_string())?;
+    let client = http_client()?;
+
+    let (owner, repo) = if let Some(raw) = repo_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let mut parts = raw.splitn(2, '/');
+        match (parts.next(), parts.next()) {
+            (Some(o), Some(r)) if !o.is_empty() && !r.is_empty() => (o.to_string(), r.to_string()),
+            _ => return Err(format!("Invalid GitHub repo '{raw}' (expected owner/repo)")),
+        }
+    } else if let Some(root) = project_root {
+        let root_owned = root.to_string();
+        tokio::task::spawn_blocking(move || detect_project_github_repo(&root_owned))
+            .await
+            .map_err(|e| format!("Failed to inspect git remote: {e}"))?
+            .ok_or_else(|| "Could not detect a GitHub remote in this project folder. Pass `repo: \"owner/repo\"` explicitly.".to_string())?
+    } else {
+        return Err("Project has no folder and no `repo` was provided.".into());
+    };
+
+    let repo_full = format!("{owner}/{repo}");
+    let do_push = matches!(direction, "push" | "both");
+    let do_pull = matches!(direction, "pull" | "both");
+
+    let mut pushed = 0usize;
+    let mut closed_remote = 0usize;
+    let mut pulled = 0usize;
+    let mut updated_local = 0usize;
+
+    if do_push {
+        let tasks = store.list_tasks(project_id)?;
+        for task in tasks {
+            if let Some(num) = task.github_issue_number {
+                if task.github_repo.as_deref() == Some(repo_full.as_str()) && task.status == "done" {
+                    let url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{num}");
+                    if let Ok(resp) = client
+                        .patch(&url)
+                        .bearer_auth(&auth.token)
+                        .header("Accept", "application/vnd.github+json")
+                        .header("X-GitHub-Api-Version", "2022-11-28")
+                        .json(&json!({ "state": "closed" }))
+                        .send()
+                        .await
+                    {
+                        if resp.status().is_success() {
+                            let _ = store.set_task_github_link(project_id, &task.id, &repo_full, num);
+                            closed_remote += 1;
+                        }
+                    }
+                }
+            } else if task.status != "cancelled" {
+                let mut body = task.description.clone();
+                if !task.acceptance_criteria.is_empty() {
+                    body.push_str("\n\n## Acceptance Criteria\n");
+                    for ac in &task.acceptance_criteria {
+                        body.push_str(&format!("- [{}] {}\n", if ac.done { "x" } else { " " }, ac.text));
+                    }
+                }
+                let url = format!("https://api.github.com/repos/{owner}/{repo}/issues");
+                let resp = client
+                    .post(&url)
+                    .bearer_auth(&auth.token)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .json(&json!({
+                        "title": format!("[{}] {}", task.key, task.title),
+                        "body": body,
+                        "labels": task.labels,
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("GitHub issue create failed: {e}"))?;
+                if resp.status().is_success() {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        if let Some(num) = v["number"].as_i64() {
+                            let _ = store.set_task_github_link(project_id, &task.id, &repo_full, num);
+                            pushed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if do_pull {
+        let url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state=all&per_page=50");
+        let issues = gh_get_json(&client, Some(&auth.token), &url).await?;
+        for item in issues.as_array().into_iter().flatten() {
+            if item.get("pull_request").is_some() {
+                continue;
+            }
+            let Some(num) = item["number"].as_i64() else { continue };
+            let title = item["title"].as_str().unwrap_or("").trim();
+            if title.is_empty() {
+                continue;
+            }
+            let state = item["state"].as_str().unwrap_or("open");
+            let body = item["body"].as_str().unwrap_or("").trim().to_string();
+            let labels: Vec<String> =
+                item["labels"].as_array().into_iter().flatten().filter_map(|l| l["name"].as_str().map(String::from)).collect();
+
+            if let Some(existing) = store.find_task_by_github_issue(project_id, &repo_full, num) {
+                let desired_status = if state == "closed" { Some("done".to_string()) } else { None };
+                if desired_status.as_deref() == Some("done") && existing.status != "done" {
+                    let _ = store.update_task(
+                        project_id,
+                        &existing.id,
+                        &crate::store::UpdateTaskPatch { status: desired_status, ..Default::default() },
+                    );
+                    updated_local += 1;
+                }
+            } else {
+                let status = if state == "closed" { "done" } else { "ready" };
+                if let Ok(created) = store.create_task(
+                    project_id,
+                    &crate::store::CreateTaskInput {
+                        title: title.to_string(),
+                        description: body,
+                        status: Some(status.to_string()),
+                        labels,
+                        ..Default::default()
+                    },
+                ) {
+                    let _ = store.set_task_github_link(project_id, &created.id, &repo_full, num);
+                    pulled += 1;
+                }
+            }
+        }
+    }
+
+    Ok(json!({
+        "repo": repo_full,
+        "direction": direction,
+        "pushed": pushed,
+        "closed_remote": closed_remote,
+        "pulled": pulled,
+        "updated_local": updated_local,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_valid_repo_slug, parse_github_remote};
