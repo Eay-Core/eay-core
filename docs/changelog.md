@@ -2,6 +2,32 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.12.0 — 2026-11-27
+
+- **Agentic Project Tasks & Tickets (`#35`–`#40`):**
+  - SQLite task store (`tasks`, `task_dependencies`, `task_comments`, `task_runs`) with monotonic project keys (`EAY-1`, `EAY-2`, …), atomic batch creation (`temp_id` resolution), BFS cycle detection, unblocked frontier queries (`?frontier=true`), and real-time `task_*` SSE events.
+  - Built-in `eay_tasks` agent tools (`list_tasks`, `get_task`, `create_task`, `update_task`, `link_blocker`, `add_comment`) automatically exposed on project-scoped runs.
+  - Dedicated Ticket Run execution (`POST /run`), human Review Gate (`POST /approve` with optional git commit + `auto_run_next` frontier dispatch, and `POST /request-changes`), skill-driven AI draft generation (`POST /tasks/generate`), 2-way multi-repo GitHub Issues sync (`POST /tasks/sync-github` with `target_repo` and HTTP `404`/`410` deleted-issue reconciliation), and deterministic `.eay/tasks/` Markdown footprint export (`POST /tasks/export-footprint`).
+- **Pre-installed Standard Engineering Skills:** idempotent startup seeding (`INSERT OR IGNORE`, `source = 'mattpocock/skills'`) of `to-tickets`, `to-spec`, `grill-me`, `grill-with-docs`, `implement-spec`, `tdd`, `code-review`, and `diagnosing-bugs`.
+- **Fixes:** `/gateway/health` now reports `env!("CARGO_PKG_VERSION")` dynamically (`#41`), and startup stderr logging uses non-panicking `write_fmt` so closed stderr pipes on Windows sidecar launches never trigger `BrokenPipe`.
+
+## v0.11.1 — 2026-11-27
+
+- **Multi-Repo Git Workspace Support:** `GET /gateway/projects/:id/changes` discovers nested Git repositories (up to 2 levels deep) returning `multi_repo` and `repos[]`; `/diff` resolves diffs against the nearest enclosing repo; `/git` accepts an optional `repo` parameter.
+- **Local Device Skill Discovery & Import:** added `GET /gateway/skills/local/scan` and `POST /gateway/skills/local/import` across `~/.agents`, `~/.claude`, `~/.cursor`, `~/.codex`, `~/.gemini/antigravity`, `~/.config/opencode`, and `~/.windsurf` with symlink deduplication and `.skill-lock.json` source grouping.
+- **Comprehensive Model Pricing & Backfill:** expanded `pricing.rs` across Gemini, Claude, GPT/Codex/o3, DeepSeek, MiniMax, GLM, Kimi, Qwen, Grok, NVIDIA, Llama, Mistral, and Cohere, with automatic startup backfill for historical `$0.00` usage rows.
+
+## v0.11.0 — 2026-11-27
+
+- **GitHub App Integration & Built-in `eay_github` Agent Tools:** added GitHub App OAuth Device Flow (`EAY Workspace` Client ID), 1-click `gh` CLI import, PAT fallback, repo listing, credential-free cloning (`http.extraheader`), per-project PR/Issue/Actions inspection, and 6 built-in `eay_github` agent tools (`github_list_repos`, `github_list_prs`, `github_list_issues`, `github_list_runs`, `github_create_issue`, `github_create_pr`).
+- **Modular OAuth & Engine Architecture (`#28`–`#32`):** split monolithic `oauth/mod.rs` and `engine/mod.rs` into focused submodules with strongly-typed `OAuthError` / `ChatError` (`thiserror`) and expanded isolated unit test coverage.
+
+## v0.10.1 — 2026-11-26
+
+- **Persistent Workspace Sessions Store:** added SQLite `workspace_sessions` table and `/gateway/workspace/sessions` CRUD routes so `eay-workspace` chat history, artifacts, and branch lineage persist across installs.
+- **Project-Level Context Defaults:** wired `project.metadata.defaults` (`skillsMode`, `skills`, `mcpServers`, `webSearch`) directly into `engine/mod.rs`.
+- **Tauri Desktop CORS Allowlist:** allowed `tauri://localhost`, `http://tauri.localhost`, and `https://tauri.localhost` out of the box.
+
 ## v0.10.0 — 2026-11-25
 
 - **Rebrand to `eay-core` (Every AI, Yours):** repository renamed from `eay-gateway` to `eay-core` as the core engine of the `eay-*` ecosystem (`eay-core`, `eay-workspace`, `eay-battle`), keeping the `eay-gateway` CLI binary and `~/.eay-gateway` data directory backward-compatible.

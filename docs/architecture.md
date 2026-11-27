@@ -61,8 +61,8 @@ runs the tool loop itself instead of returning tool calls to the client:
 
 ```
 policies = agent.tool_policy + key.tool_policy + inherited (from a parent run)
-offered  = MCP tools every policy permits  (+ eay_delegate if max_subagents > 0 and depth < 3)
-loop (max 8 rounds):
+offered  = MCP tools every policy permits (+ eay_project / eay_tasks / eay_github / eay_web / eay_ask_user / eay_delegate)
+loop (adaptive guard, ceiling 100 rounds, periodic compaction every 12 rounds):
   model turn → tool calls?
     none          → reply to the client (and save the session)
     eay_delegate  → spawn children in parallel (same key, stricter policy, depth + 1) → wait → result
@@ -97,7 +97,9 @@ One SQLite file, `gateway.db`:
 | `agents` | Agent profiles: description, model, skills, personality, temperature, max_tokens, `tool_policy`, `mcp` |
 | `teams` | Rosters: id (`tm_…`), name (a label, not unique), lead, members |
 | `sessions` | Conversation memory: `key:<key-id>:<session>` for virtual keys, `local:<session>` without a key. `team` stores a roster id |
-| `projects` | Projects: name, instructions, app metadata (JSON). Keys, teams, sessions and usage carry a `project` column |
+| `projects` | Projects: name, instructions, root folder, app metadata (JSON). Keys, teams, sessions and usage carry a `project` column |
+| `tasks`, `task_dependencies`, `task_comments`, `task_runs` | Project-scoped tickets with monotonic keys (`EAY-1`), DAG blocker edges (BFS cycle-checked), human/agent comments, execution history, and optional GitHub Issue sync links |
+| `workspace_sessions` | Persistent `eay-workspace` UI chat sessions, canvas artifacts, and branch lineage |
 | `subagent_runs` | Finished subagent runs (newest 500), restored into memory at startup |
 | `mcp_servers` | External MCP connectors (`stdio` command/args/env or `http` url/headers) |
 | `settings` | Routing settings, Gemini OAuth client |

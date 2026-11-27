@@ -21,6 +21,7 @@ export default defineConfig({
         items: [
           { text: 'Brand & Ecosystem', link: '/brand' },
           { text: 'Integrations', link: '/integrations' },
+          { text: 'Project Tasks', link: '/tasks' },
           { text: 'Routing & Failover', link: '/routing' },
           { text: 'Providers & Logins', link: '/providers' },
           { text: 'Configuration', link: '/configuration' },
@@ -50,6 +51,7 @@ export default defineConfig({
       {
         text: 'Core Features',
         items: [
+          { text: 'Project Tasks & Tickets', link: '/tasks' },
           { text: 'Routing & Auto Modes', link: '/routing' },
           { text: 'Supported Providers', link: '/providers' },
           { text: 'Provider Roadmap', link: '/roadmap' },

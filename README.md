@@ -6,7 +6,7 @@
 
 It exposes a single local, OpenAI-, Anthropic-, and Responses-compatible endpoint (`http://127.0.0.1:20129`) unifying all your AI subscriptions and API keys — complete with automatic failover, progressive Skills, Agent Teams, project workspaces, MCP tools, guardrails, and real-time subagent activity over SSE.
 
-Point **[eay-workspace](https://github.com/Eay-Core/eay-workspace)**, **Claude Code**, **Codex**, **Cursor**, **OpenNotchi**, or any OpenAI/Anthropic SDK at `http://127.0.0.1:20129`. **`eay-core`** routes every turn to your best available account and automatically fails over when an account hits a rate limit, runs out of quota, or goes down.
+Point **[eay-workspace](https://github.com/nannndev/eay-workspace)**, **Claude Code**, **Codex**, **Cursor**, **OpenNotchi**, or any OpenAI/Anthropic SDK at `http://127.0.0.1:20129`. **`eay-core`** routes every turn to your best available account and automatically fails over when an account hits a rate limit, runs out of quota, or goes down.
 
 ---
 
@@ -43,11 +43,12 @@ Point **[eay-workspace](https://github.com/Eay-Core/eay-workspace)**, **Claude C
 - **Smart Routing & Failover:** `auto`, `<alias>/auto`, custom combos (`auto/coding`), priority / round-robin / fill-first account strategies, and automatic quarantine cooldowns after rate limits
 - **Multimodal & Code-Ready:** Translates images, PDFs, video, and audio across Anthropic, Gemini, and Codex; automatically decodes plain-text/code attachments for text-only models and skips text-only providers when `auto` receives binary media
 - **Agents, Progressive Skills & Interactive Follow-Ups:**
-  - **Progressive Skills** (`x-eay-skills: *`, `@skill` / `/skill` mentions, `SKILL.md` upload, and live `skills.sh` leaderboard marketplace) with on-demand `mcp__eay_skills__read_skill` loading
+  - **Progressive Skills** (`x-eay-skills: *`, `@skill` / `/skill` mentions, `SKILL.md` upload, local device skill discovery, live `skills.sh` leaderboard marketplace, and 8 pre-installed Matt Pocock engineering workflow skills) with on-demand `mcp__eay_skills__read_skill` loading
   - **Interactive Follow-Up Questions (`eay_ask_user`)** allowing agents to pause mid-run, ask structured multiple-choice or custom questions, and resume immediately upon user answer
   - **Agent Profiles (`agent/<name>`) & Teams (`x-eay-team`)** combining model/combo, skills, personality, tuning, and tool policies
   - **Session Memory** via `x-eay-session-id` + portable `.eay/` dual-store project footprint
-- **Project Workspaces:** attach a local folder (`root`) to a project for confined file CRUD, recursive `@file` indexing, global search, full Git source control (status, diffs, stage/commit/branches/stash/log), an interactive project terminal, and built-in `eay_project` tools (including live `update_steps` plan checklists)
+- **Agentic Project Tasks & GitHub Sync:** built-in SQLite task engine (`EAY-1`, `EAY-2`, …) with DAG blocker cycle detection, unblocked frontier queries, dedicated ticket runs with human **Review Gate** (`/run`, `/approve`, `/request-changes`), skill-driven AI ticket generation (`/tasks/generate`), built-in `eay_tasks` & `eay_github` agent tools, 2-way multi-repo GitHub Issues sync (`/tasks/sync-github`), and `.eay/tasks/` Markdown export
+- **Project Workspaces:** attach a local folder (`root`) to a project for confined file CRUD, recursive `@file` indexing, global search, multi-repo Git source control (status, diffs, stage/commit/branches/stash/log), an interactive project terminal, and built-in `eay_project` tools (including live `update_steps` plan checklists)
 - **Multi-Agent Orchestration & Smart Loop Guard:** parallel subagent delegation (`eay_delegate`), shared team threads (`eay_say`), adaptive tool-loop guard (up to 100 rounds with stuck-loop detection and automatic context compaction), and hierarchical run cancellation
 - **Tool Policies & Approval Gates:** per agent, virtual key, or per-request headers (`x-eay-tool-mode`, `x-eay-approval`), with `read_only` / allow / deny lists and **manual approval** (`manual` or `manual_for_writes`)
 - **Guardrails & Budgets:** Virtual keys (`gw-sk-…`) with per-key `allowed_providers`, `rate_limit_per_min`, `max_concurrent`, `max_tokens_budget`, `max_cost_usd`, private session memory, secret redaction (`x-eay-redact: true`), and context trimming (`x-eay-max-context-chars`)
@@ -92,6 +93,7 @@ Raspberry Pi, use the Docker image (`ghcr.io/eay-core/eay-core`): see [Getting s
 |---|---|
 | [Brand & Ecosystem](docs/brand.md) | **EAY** brand identity, taglines, `eay-*` product architecture, and monochrome brand marks |
 | [Getting started](docs/getting-started.md) | Install, run as a login service or Docker container, connect accounts and keys |
+| [Project Tasks](docs/tasks.md) | Agentic tickets, DAG blockers, Review Gate, AI generation, 2-way multi-repo GitHub sync, and `.eay/tasks/` export |
 | [Integrations](docs/integrations.md) | `eay-workspace`, Claude Code, Codex, Cursor, Cline, SDKs (Python, TS, Go), agents & delegation |
 | [Configuration](docs/configuration.md) | CLI flags, environment variables, data folder (`~/.eay-gateway`), sharing one runtime across apps |
 | [Routing](docs/routing.md) | Model IDs, `auto` modes, combos, account strategies, fallback order, and cooldowns |

@@ -398,4 +398,37 @@ Credentials are stored AES-256-GCM encrypted in `gateway.db`. When connected, ag
 | `DELETE /gateway/integrations/github/disconnect` | Remove stored GitHub credentials |
 | `GET /gateway/integrations/github/repos?q=&page=1` | List accessible repositories sorted by `updated` |
 | `POST /gateway/integrations/github/clone` | `{"full_name":"owner/repo","destination_parent":"/abs/path","folder_name":"…","create_project":true}` — clones via transient `http.extraheader` (no token written to `.git/config`) and optionally registers the folder as a project |
-| `GET /gateway/projects/:id/github` | Auto-detect `git remote origin` for a project and return open PRs, open issues, and recent GitHub Actions workflow runs |
+| `GET /gateway/projects/:id/github` | Auto-detect `git remote origin` (including nested multi-repo workspaces, returning `repos[]`) and return open PRs, open issues, and recent GitHub Actions workflow runs |
+
+## Project Tasks & Tickets
+
+Project-scoped task management backed by SQLite with DAG cycle detection, human Review Gate, AI ticket generation, 2-way multi-repo GitHub Issues sync, and `.eay/tasks/` Markdown export. See the [Project Tasks guide](/tasks) for workflow details.
+
+| | |
+|---|---|
+| `GET /gateway/projects/:id/tasks?frontier=true&status=` | List tasks for a project. `frontier=true` returns only unblocked `ready` tasks whose blockers are all `done`. |
+| `POST /gateway/projects/:id/tasks` | Create a single task (`title`, optional `description`, `status`, `priority`, `labels`, `assignee_agent`, `blocked_by`, `acceptance_criteria`) |
+| `POST /gateway/projects/:id/tasks/batch` | Atomically create multiple tasks (`{"tasks":[…]}`) with `temp_id` dependency resolution and BFS cycle validation |
+| `GET /gateway/projects/:id/tasks/:task_id` | Full task detail including `blockers`, `blocking`, `comments`, and `runs` history |
+| `PATCH /gateway/projects/:id/tasks/:task_id` | Update task fields (`title`, `description`, `status`, `priority`, `labels`, `assignee_agent`, `acceptance_criteria`, `github_repo`) |
+| `DELETE /gateway/projects/:id/tasks/:task_id` | Delete a task and cascade its dependency links, comments, and run records |
+| `POST /gateway/projects/:id/tasks/:task_id/dependencies` | `{"blocker_id":"…"}` — link a blocker with BFS cycle rejection |
+| `DELETE /gateway/projects/:id/tasks/:task_id/dependencies/:blocker_id` | Remove a blocker dependency |
+| `POST /gateway/projects/:id/tasks/:task_id/comments` | `{"body":"…","author_kind":"human"|"agent","author_name":"…"}` — append a comment |
+| `POST /gateway/projects/:id/tasks/:task_id/run` | Launch a dedicated ticket execution subagent run (moves task to `in_progress`, transitions to `in_review` on completion) |
+| `POST /gateway/projects/:id/tasks/:task_id/approve` | Approve an `in_review` task → `done`; supports optional `commit`, `commit_message`, and `auto_run_next` (dispatches newly unblocked frontier tasks) |
+| `POST /gateway/projects/:id/tasks/:task_id/request-changes` | `{"feedback":"…","rerun":true}` — record review feedback and return task to `in_progress` |
+| `POST /gateway/projects/:id/tasks/generate` | `{"prompt":"…","skill":"to-tickets","model":"auto"}` — generate structured draft tickets with dependency links |
+| `POST /gateway/projects/:id/tasks/sync-github` | Optional `{"target_repo":"owner/repo"}` — 2-way sync with GitHub Issues (pushes unlinked tickets, pulls new issues, reconciles closed/deleted `404`/`410` remote issues) |
+| `POST /gateway/projects/:id/tasks/export-footprint` | Export deterministic `<KEY>-<slug>.md` files to `<project.root>/.eay/tasks/` and prune stale files |
+
+## Local Skills Discovery & Workspace Persistence
+
+| | |
+|---|---|
+| `GET /gateway/skills/local/scan` | Scan local agent skill directories (`~/.agents/skills`, `~/.claude/skills`, `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, `~/.config/opencode/skills`, `~/.windsurf/skills`) with symlink + name deduplication |
+| `POST /gateway/skills/local/import` | Import selected local `SKILL.md` entries into `gateway.db` |
+| `GET /gateway/workspace/sessions` | List persistent `eay-workspace` UI chat sessions stored in SQLite |
+| `PUT /gateway/workspace/sessions/:id` | Upsert full workspace chat session state |
+| `DELETE /gateway/workspace/sessions/:id` | Delete a stored workspace chat session |
+| `GET /gateway/workspace/prefs` | Read shared workspace UI preferences |

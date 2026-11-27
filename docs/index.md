@@ -36,8 +36,8 @@ features:
     title: Budgets, Guardrails & Encryption
     details: AES-256-GCM encrypted credentials at rest, virtual keys with token/USD budgets, secret redaction, context compaction, and --admin-token protection.
   - icon: ◫
-    title: Agents, Progressive Skills & Workspaces
-    details: Agent teams, on-demand SKILL.md loading, interactive eay_ask_user follow-ups, project file/Git/terminal tools, and real-time SSE activity trees.
+    title: Agentic Tasks, Skills & Workspaces
+    details: Built-in DAG Project Tasks with Review Gate, AI ticket generation, 2-way multi-repo GitHub Issues sync, 8 pre-installed engineering skills, multi-repo Git/terminal tools, and live SSE activity trees.
 ---
 
 <div class="custom-section">
