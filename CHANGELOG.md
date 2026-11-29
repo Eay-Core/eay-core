@@ -2,6 +2,19 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.13.0] - 2026-11-29
+
+### Added
+- **Isolated Per-Ticket Git Worktrees & 1-Click GitHub PRs**:
+  - Automatic Git worktree provisioning at `<repo>/.eay/worktrees/<KEY>` on branch `eay/<key>-<slug>` during ticket runs (`POST /tasks/:task_id/run`) via `ChatOptions::project_root_override` (inherited across delegated subagents) so parallel ticket runs never collide with each other or the user's checked-out branch.
+  - Added `GET /gateway/projects/:id/tasks/:task_id/worktree` for isolated branch/diff inspection, automatic worktree commit + merge + cleanup on `POST /approve`, and 1-click branch push + GitHub Pull Request creation via `POST /gateway/projects/:id/tasks/:task_id/create-pr`.
+- **Persistent Project Memory (`.eay/memory.md`) & `save_memory` Tool**:
+  - Auto-injects `<project.root>/.eay/memory.md` into project system context alongside `.eay/rules.md`, exposes built-in `eay_project` `save_memory` tool for durable agent notes, and adds `GET/PUT /gateway/projects/:id/memory` and `POST /gateway/projects/:id/memory/append`.
+- **Hidden Git File Checkpoints (`refs/eay/checkpoints/<id>`)**:
+  - Fast working-tree snapshots using Git plumbing (`git write-tree` + `git commit-tree` with a temporary `GIT_INDEX_FILE` so `git log`, `git stash`, and the user's staged index stay untouched), exposed via `GET/POST /gateway/projects/:id/checkpoints` and `POST /gateway/projects/:id/checkpoints/:checkpoint_id/restore`.
+- **Task Execution v2 (`cancel`, `ActivityHub` & Live Workspace Session Mirroring)**:
+  - Added `POST /gateway/projects/:id/tasks/:task_id/cancel` to abort running ticket tasks immediately, automatic startup recovery (`reset_orphaned_task_runs`) for interrupted runs, `ActivityHub` run registration for Agent Tree visibility, real-time mirroring into `workspace_sessions`, and explicit `eay_tasks` tool guidance for `@to-tickets`.
+
 ## [0.12.0] - 2026-11-27
 
 ### Added

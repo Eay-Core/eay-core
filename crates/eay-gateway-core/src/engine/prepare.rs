@@ -160,19 +160,26 @@ impl GatewayEngine {
             source: opts.source.clone(),
         };
         // The project's instructions come first, so an agent's personality and skills refine them.
-        let project_root = project.as_ref().and_then(|p| p.root.clone());
+        let base_project_root = project.as_ref().and_then(|p| p.root.clone());
+        let project_root = opts.project_root_override.clone().or_else(|| base_project_root.clone());
         let project_text = project.as_ref().map(|p| {
             let mut text = p.instructions.trim().to_string();
             if let Some(root) = &project_root {
                 let note = format!(
-                    "You work in the project folder {root}. Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, and run terminal commands (run_command) to verify builds and tests. For multi-step tasks (3+ steps), call update_steps to show and update your live progress checklist.",
+                    "You work in the project folder {root}. Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, save durable facts via save_memory, and run terminal commands (run_command) to verify builds and tests. For multi-step tasks (3+ steps), call update_steps to show and update your live progress checklist. When asked to create tickets, tasks, or break a plan/spec into issues (e.g. with @to-tickets), ALWAYS create real project tasks using the eay_tasks tools (create_task, link_blocker, list_tasks, update_task, add_comment) so they appear on the project's Kanban board and Dependency Graph instead of writing scratch Markdown issue files.",
                     crate::workspace::SERVER
                 );
-                let local_rules = crate::workspace::load_project_rules(std::path::Path::new(root));
-                let combined_note = match local_rules {
+                let local_rules = crate::workspace::load_project_rules(std::path::Path::new(root))
+                    .or_else(|| base_project_root.as_deref().and_then(|br| crate::workspace::load_project_rules(std::path::Path::new(br))));
+                let local_memory = crate::workspace::load_project_memory(std::path::Path::new(root))
+                    .or_else(|| base_project_root.as_deref().and_then(|br| crate::workspace::load_project_memory(std::path::Path::new(br))));
+                let mut combined_note = match local_rules {
                     Some(rules) => format!("{note}\n\n[Project Rules (.eay/rules.md)]\n{rules}"),
                     None => note,
                 };
+                if let Some(mem) = local_memory {
+                    combined_note.push_str(&format!("\n\n[Project Memory (.eay/memory.md)]\n{mem}"));
+                }
                 text = if text.is_empty() { combined_note } else { format!("{combined_note}\n\n{text}") };
             }
             text

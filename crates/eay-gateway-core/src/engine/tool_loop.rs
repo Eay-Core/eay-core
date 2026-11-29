@@ -298,6 +298,7 @@ impl GatewayEngine {
                         team_members.as_deref(),
                         team_id.as_deref(),
                         usage_tags.project.as_deref(),
+                        opts.project_root_override.as_deref(),
                         opts.web_search,
                         &opts.skills,
                     );

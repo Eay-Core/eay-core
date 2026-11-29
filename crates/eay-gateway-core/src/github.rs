@@ -19,6 +19,68 @@ pub fn is_connected(store: &GatewayStore) -> bool {
     load_auth(store).is_some()
 }
 
+pub fn get_stored_token(store: &GatewayStore) -> Option<String> {
+    load_auth(store).map(|a| a.token)
+}
+
+/// Creates a GitHub Pull Request on `owner/repo` using the stored GitHub integration token.
+pub async fn create_pull_request(
+    store: &GatewayStore,
+    owner_repo: &str,
+    title: &str,
+    body: Option<&str>,
+    head: &str,
+    base: &str,
+    draft: bool,
+) -> Result<Value, String> {
+    let auth = load_auth(store).ok_or_else(|| "GitHub is not connected. Connect GitHub in Settings or /github first.".to_string())?;
+    let client = http_client()?;
+    let mut payload = json!({
+        "title": title,
+        "head": head,
+        "base": base,
+        "draft": draft,
+    });
+    if let Some(b) = body.filter(|s| !s.trim().is_empty()) {
+        payload["body"] = json!(b);
+    }
+    let url = format!("https://api.github.com/repos/{owner_repo}/pulls");
+    let resp = client
+        .post(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .bearer_auth(&auth.token)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub API request failed: {e}"))?;
+    let status = resp.status();
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        let msg = val.get("message").and_then(Value::as_str).unwrap_or("Failed to create pull request");
+        let detail = val
+            .get("errors")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(|e| e.get("message").and_then(Value::as_str))
+            .unwrap_or("");
+        return if detail.is_empty() {
+            Err(format!("GitHub PR error (HTTP {}): {msg}", status.as_u16()))
+        } else {
+            Err(format!("GitHub PR error (HTTP {}): {msg} ({detail})", status.as_u16()))
+        };
+    }
+    Ok(json!({
+        "number": val.get("number").and_then(Value::as_u64).unwrap_or(0),
+        "html_url": val.get("html_url").and_then(Value::as_str).unwrap_or(""),
+        "state": val.get("state").and_then(Value::as_str).unwrap_or("open"),
+        "draft": val.get("draft").and_then(Value::as_bool).unwrap_or(draft),
+        "head": head,
+        "base": base,
+        "repo": owner_repo,
+    }))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredGitHubAuth {
     token: String,

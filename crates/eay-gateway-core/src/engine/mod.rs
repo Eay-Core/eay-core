@@ -49,6 +49,9 @@ pub struct ChatOptions {
     /// Project from `x-eay-project` (id `prj_…`). A key bound to a project overrides it; a child run
     /// inherits its parent's.
     pub project: Option<String>,
+    /// Optional working directory override (e.g. an isolated `.eay/worktrees/<KEY>` path for a ticket run).
+    /// Inherited by delegated subagents so all file/git/shell tools stay confined to the worktree.
+    pub project_root_override: Option<String>,
     /// When true (`x-eay-no-failover: true`), stop immediately on the first upstream failure instead
     /// of falling back to another model/provider. Useful for honest benchmarking & battle arenas.
     pub no_failover: bool,

@@ -2,6 +2,13 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.13.0 — 2026-11-29
+
+- **Isolated Per-Ticket Git Worktrees & 1-Click GitHub PRs:** ticket runs automatically provision an isolated worktree at `<repo>/.eay/worktrees/<KEY>` on branch `eay/<key>-<slug>` (`project_root_override` inherited by subagents), with `GET /tasks/:task_id/worktree`, 1-click merge + cleanup on `POST /approve`, and 1-click push + GitHub PR creation (`POST /tasks/:task_id/create-pr`).
+- **Persistent Project Memory (`.eay/memory.md`):** auto-injected into project system prompts alongside `.eay/rules.md`, paired with the built-in `save_memory` agent tool and `GET/PUT /memory` + `POST /memory/append` endpoints.
+- **Hidden Git File Checkpoints (`refs/eay/checkpoints/*`):** fast Git plumbing snapshots using a temporary `GIT_INDEX_FILE` (`GET/POST /checkpoints`, `POST /checkpoints/:id/restore`) enabling 1-click rollback of working-tree files without touching `git log` or `git stash`.
+- **Task Execution v2:** live task cancellation (`POST /tasks/:task_id/cancel`), orphaned run recovery on startup, `ActivityHub` Agent Tree integration, real-time `workspace_sessions` mirroring, and stronger `eay_tasks` directive for `@to-tickets`.
+
 ## v0.12.0 — 2026-11-27
 
 - **Agentic Project Tasks & Tickets (`#35`–`#40`):**

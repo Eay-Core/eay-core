@@ -295,8 +295,15 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/pty", get(projects::handle_project_pty))
         .route("/gateway/projects/:id/footprint", get(projects::handle_get_project_footprint))
         .route("/gateway/projects/:id/footprint/sync", post(projects::handle_sync_project_footprint))
+        .route("/gateway/projects/:id/memory", get(projects::handle_get_project_memory).put(projects::handle_put_project_memory))
+        .route("/gateway/projects/:id/memory/append", post(projects::handle_append_project_memory))
+        .route(
+            "/gateway/projects/:id/checkpoints",
+            get(projects::handle_list_project_checkpoints).post(projects::handle_create_project_checkpoint),
+        )
+        .route("/gateway/projects/:id/checkpoints/:checkpoint_id/restore", post(projects::handle_restore_project_checkpoint))
         .route("/gateway/projects/:id/github", get(github::handle_project_github))
-        // Project Tasks & Tickets (DAG blockers, batch creation, comments, run/approve, AI generate, GitHub sync, footprint export)
+        // Project Tasks & Tickets (DAG blockers, batch creation, comments, run/approve, worktrees, PRs, AI generate, GitHub sync, footprint export)
         .route("/gateway/projects/:id/tasks", get(tasks::handle_list_tasks).post(tasks::handle_create_task))
         .route("/gateway/projects/:id/tasks/batch", post(tasks::handle_create_tasks_batch))
         .route("/gateway/projects/:id/tasks/generate", post(tasks::handle_generate_tasks))
@@ -310,7 +317,10 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/tasks/:task_id/dependencies/:blocker_id", delete(tasks::handle_remove_task_dependency))
         .route("/gateway/projects/:id/tasks/:task_id/comments", post(tasks::handle_add_task_comment))
         .route("/gateway/projects/:id/tasks/:task_id/run", post(tasks::handle_run_task))
+        .route("/gateway/projects/:id/tasks/:task_id/cancel", post(tasks::handle_cancel_task))
+        .route("/gateway/projects/:id/tasks/:task_id/worktree", get(tasks::handle_get_task_worktree))
         .route("/gateway/projects/:id/tasks/:task_id/approve", post(tasks::handle_approve_task))
+        .route("/gateway/projects/:id/tasks/:task_id/create-pr", post(tasks::handle_create_task_pr))
         .route("/gateway/projects/:id/tasks/:task_id/request-changes", post(tasks::handle_request_task_changes))
         // GitHub Integration (OAuth Device Flow, gh CLI import, PAT, repos & clone)
         .route("/gateway/integrations/github/status", get(github::handle_github_status))

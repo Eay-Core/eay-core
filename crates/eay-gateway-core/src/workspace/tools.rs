@@ -106,6 +106,15 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
                 }
             }),
         ),
+        (
+            "save_memory",
+            false,
+            "Persist a durable architectural fact, user convention, port/env setup, or gotcha into `.eay/memory.md` so future agent sessions in this project remember it automatically.",
+            json!({
+                "title": { "type": "string", "description": "Short heading for the memory entry (e.g. 'Auth Token Flow', 'Dev Server Ports')" },
+                "note": { "type": "string", "description": "Concise markdown bullet or fact to remember across sessions" }
+            }),
+        ),
     ];
     let tools = defs
         .into_iter()
@@ -118,6 +127,7 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
                 "move_file" => vec!["from", "to"],
                 "run_command" => vec!["command"],
                 "update_steps" => vec!["steps"],
+                "save_memory" => vec!["note"],
                 _ => vec!["path"],
             };
             json!({
@@ -318,6 +328,12 @@ pub(crate) fn run(root: &Path, tool: &str, args: &Value) -> Result<String, Strin
         "update_steps" => {
             let count = args["steps"].as_array().map(|a| a.len()).unwrap_or(0);
             Ok(format!("Updated checklist ({count} steps)."))
+        }
+        "save_memory" => {
+            let title = args["title"].as_str();
+            let note = arg("note");
+            super::append_project_memory_note(&root, title, note)?;
+            Ok("Saved note to .eay/memory.md.".into())
         }
         other => Err(format!("Unknown tool {other}")),
     }

@@ -12,6 +12,7 @@ use serde_json::Value;
 pub const EAY_DIR: &str = ".eay";
 pub const SESSIONS_SUBDIR: &str = "sessions";
 pub const RULES_FILE: &str = "rules.md";
+pub const MEMORY_FILE: &str = "memory.md";
 pub const CONFIG_FILE: &str = "config.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -20,6 +21,8 @@ pub struct FootprintInfo {
     pub path: String,
     pub has_rules: bool,
     pub rules_bytes: u64,
+    pub has_memory: bool,
+    pub memory_bytes: u64,
     pub sessions_count: usize,
     pub sessions: Vec<DiskSessionSummary>,
     pub gitignore_configured: bool,
@@ -101,6 +104,8 @@ pub fn get_footprint_info(root: &Path) -> FootprintInfo {
             path: eay_path.to_string_lossy().to_string(),
             has_rules: false,
             rules_bytes: 0,
+            has_memory: false,
+            memory_bytes: 0,
             sessions_count: 0,
             sessions: Vec::new(),
             gitignore_configured: false,
@@ -113,6 +118,12 @@ pub fn get_footprint_info(root: &Path) -> FootprintInfo {
         Err(_) => (false, 0),
     };
 
+    let memory_path = eay_path.join(MEMORY_FILE);
+    let (has_memory, memory_bytes) = match fs::metadata(&memory_path) {
+        Ok(meta) => (meta.is_file() && meta.len() > 0, meta.len()),
+        Err(_) => (false, 0),
+    };
+
     let sessions = list_disk_sessions(root);
     let gitignore_path = root.join(".gitignore");
     let gitignore_configured = fs::read_to_string(&gitignore_path).map(|s| s.contains(".eay/sessions")).unwrap_or(false);
@@ -122,10 +133,65 @@ pub fn get_footprint_info(root: &Path) -> FootprintInfo {
         path: eay_path.to_string_lossy().to_string(),
         has_rules,
         rules_bytes,
+        has_memory,
+        memory_bytes,
         sessions_count: sessions.len(),
         sessions,
         gitignore_configured,
     }
+}
+
+/// Reads `.eay/memory.md` if present and non-empty (clipped to 16,384 chars to stay token-lean).
+pub fn load_project_memory(root: &Path) -> Option<String> {
+    let path = root.join(EAY_DIR).join(MEMORY_FILE);
+    if !path.is_file() {
+        return None;
+    }
+    let content = fs::read_to_string(&path).ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(16_384).collect())
+}
+
+/// Overwrites `.eay/memory.md` with `content`, creating `.eay/` if needed. Returns written byte count.
+pub fn save_project_memory(root: &Path, content: &str) -> Result<u64, String> {
+    if !root.is_dir() {
+        return Err(format!("Project root is not a valid directory: {}", root.display()));
+    }
+    let eay_path = root.join(EAY_DIR);
+    fs::create_dir_all(&eay_path).map_err(|e| format!("Failed to create .eay directory: {e}"))?;
+    let mem_path = eay_path.join(MEMORY_FILE);
+    fs::write(&mem_path, content).map_err(|e| format!("Failed to write .eay/memory.md: {e}"))?;
+    Ok(content.len() as u64)
+}
+
+/// Appends a timestamped note to `.eay/memory.md` and returns the updated file content.
+pub fn append_project_memory_note(root: &Path, title: Option<&str>, note: &str) -> Result<String, String> {
+    let clean_note = note.trim();
+    if clean_note.is_empty() {
+        return Err("Memory note cannot be empty".into());
+    }
+    if !root.is_dir() {
+        return Err(format!("Project root is not a valid directory: {}", root.display()));
+    }
+    let eay_path = root.join(EAY_DIR);
+    fs::create_dir_all(&eay_path).map_err(|e| format!("Failed to create .eay directory: {e}"))?;
+    let mem_path = eay_path.join(MEMORY_FILE);
+    let mut existing = fs::read_to_string(&mem_path).unwrap_or_default();
+    if existing.trim().is_empty() {
+        existing = "# Project Memory\n\nDurable architectural decisions, conventions, and pinned notes automatically injected into agent sessions.\n".to_string();
+    }
+    if !existing.ends_with('\n') {
+        existing.push('\n');
+    }
+    let date = chrono::Local::now().format("%Y-%m-%d %H:%M");
+    let heading =
+        title.map(str::trim).filter(|s| !s.is_empty()).map(|t| format!("### {t} ({date})")).unwrap_or_else(|| format!("### Note ({date})"));
+    existing.push_str(&format!("\n{heading}\n{clean_note}\n"));
+    fs::write(&mem_path, &existing).map_err(|e| format!("Failed to write .eay/memory.md: {e}"))?;
+    Ok(existing)
 }
 
 /// Reads `.eay/rules.md` if present, falling back to `CLAUDE.md` or `.cursorrules` in `root`.
