@@ -790,6 +790,52 @@ impl GatewayStore {
         all.into_iter().find(|t| t.id == task_id).ok_or_else(|| format!("Task '{task_id}' not found"))
     }
 
+    /// Clears any `active_run_id` and `task_runs` left in `'running'` state after a gateway restart.
+    pub fn reset_orphaned_task_runs(&self) -> usize {
+        let conn = self.conn.lock();
+        let ts = now();
+        let _ = conn.execute(
+            "UPDATE task_runs SET finished_at = ?1, outcome = 'cancelled', summary = 'Interrupted by gateway restart' WHERE outcome = 'running'",
+            params![ts],
+        );
+        conn.execute(
+            "UPDATE tasks SET active_run_id = NULL, updated_at = ?1 WHERE active_run_id IS NOT NULL AND active_run_id != ''",
+            params![ts],
+        )
+        .unwrap_or(0)
+    }
+
+    /// Cancels a task's active run in SQLite and returns `(updated_task, previous_run_id)`.
+    pub fn cancel_task_run(&self, project_id: &str, task_id: &str, reason: &str) -> Result<(ProjectTaskRecord, Option<String>), String> {
+        let prev_run_id: Option<String> = {
+            let conn = self.conn.lock();
+            let _ = project_name_for_tasks(&conn, project_id)?;
+            if !task_exists_in_project(&conn, project_id, task_id) {
+                return Err(format!("Task '{task_id}' not found"));
+            }
+            let current: Option<String> = conn
+                .query_row("SELECT active_run_id FROM tasks WHERE id = ?1 AND project_id = ?2", params![task_id, project_id], |r| {
+                    r.get::<_, Option<String>>(0)
+                })
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty());
+            let ts = now();
+            let _ = conn.execute(
+                "UPDATE task_runs SET finished_at = ?1, outcome = 'cancelled', summary = ?2 WHERE task_id = ?3 AND outcome = 'running'",
+                params![ts, reason, task_id],
+            );
+            let _ = conn.execute(
+                "UPDATE tasks SET active_run_id = NULL, updated_at = ?1 WHERE id = ?2 AND project_id = ?3",
+                params![ts, task_id, project_id],
+            );
+            current
+        };
+        let all = self.list_tasks(project_id)?;
+        let task = all.into_iter().find(|t| t.id == task_id).ok_or_else(|| format!("Task '{task_id}' not found"))?;
+        Ok((task, prev_run_id))
+    }
+
     pub fn set_task_github_link(&self, project_id: &str, task_id: &str, repo: &str, issue_number: i64) -> Result<(), String> {
         let conn = self.conn.lock();
         let ts = now();

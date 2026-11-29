@@ -269,7 +269,7 @@ impl GatewayStore {
             (
                 "to-tickets",
                 "Break a plan, spec, or conversation into tracer-bullet vertical-slice tickets with acceptance criteria and blocking edges.",
-                "Break the requested feature, plan, or spec into crisp vertical-slice tracer-bullet tickets. Each ticket must deliver an independently verifiable end-to-end slice, declare explicit acceptance criteria, and list upstream blocking ticket dependencies so unblocked frontier tasks can run in parallel.",
+                "Break the requested feature, plan, or spec into crisp vertical-slice tracer-bullet tickets. Each ticket must deliver an independently verifiable end-to-end slice, declare explicit acceptance criteria, and list upstream blocking ticket dependencies so unblocked frontier tasks can run in parallel. Whenever the built-in eay_tasks tools are available, directly create the tickets in the project board using create_task and wire blocking dependencies with link_blocker instead of writing scratch Markdown files.",
             ),
             (
                 "to-spec",

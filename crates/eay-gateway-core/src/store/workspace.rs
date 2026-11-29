@@ -20,6 +20,15 @@ impl GatewayStore {
         .collect()
     }
 
+    /// Fetches a single stored workspace session by id, if present.
+    pub fn get_workspace_session(&self, id: &str) -> Option<Value> {
+        let conn = self.conn.lock();
+        conn.query_row("SELECT data FROM workspace_sessions WHERE id = ?1", params![id.trim()], |r| r.get::<_, String>(0))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(Value::is_object)
+    }
+
     /// Inserts or replaces a session. `data.id` must match `id`; `data.updatedAt` (ms) orders the list.
     pub fn save_workspace_session(&self, id: &str, data: &Value) -> Result<(), String> {
         let id = id.trim();

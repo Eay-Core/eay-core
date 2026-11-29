@@ -205,6 +205,7 @@ impl GatewayEngine {
         team_members: Option<&[String]>,
         team_id: Option<&str>,
         project: Option<&str>,
+        project_root_override: Option<&str>,
         web_search: bool,
         skills: &[String],
     ) -> String {
@@ -238,6 +239,7 @@ impl GatewayEngine {
             team: team_id.filter(|id| !id.is_empty()).map(str::to_string),
             team_members: team_members.map(|m| m.to_vec()),
             project: project.map(str::to_string),
+            project_root_override: project_root_override.map(str::to_string),
             web_search,
             skills: skills.to_vec(),
             ..Default::default()

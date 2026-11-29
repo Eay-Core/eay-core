@@ -78,6 +78,7 @@ impl GatewayStore {
         let cipher = Cipher::new(dir)?;
         let store = Self { conn: Arc::new(Mutex::new(conn)), cooldowns: Default::default(), cipher, directory: dir.to_path_buf() };
         store.init_tables()?;
+        store.reset_orphaned_task_runs();
         Ok(store)
     }
 

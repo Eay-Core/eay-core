@@ -1,16 +1,20 @@
 //! Project workspace engine: path-confined filesystem browsing/editing/search,
 //! real Git operations, interactive terminal execution, and built-in `eay_project` agent tools.
 
+mod checkpoint;
 mod footprint;
 mod fs;
 mod git;
 mod pty;
 mod terminal;
 mod tools;
+mod worktree;
 
+pub use checkpoint::{create_checkpoint, list_checkpoints, restore_checkpoint, FileCheckpoint};
 pub use footprint::{
-    ensure_project_footprint, flush_session_to_disk, get_footprint_info, list_disk_sessions, load_project_rules, DiskSessionSummary,
-    FootprintInfo, ProjectFootprintConfig, EAY_DIR, RULES_FILE, SESSIONS_SUBDIR,
+    append_project_memory_note, ensure_project_footprint, flush_session_to_disk, get_footprint_info, list_disk_sessions,
+    load_project_memory, load_project_rules, save_project_memory, DiskSessionSummary, FootprintInfo, ProjectFootprintConfig, EAY_DIR,
+    MEMORY_FILE, RULES_FILE, SESSIONS_SUBDIR,
 };
 pub use fs::{
     browse, create_dir, delete_entry, list_all_files, list_dirs, prepare_root, read_raw_file, rename_entry, search_text, write_text_file,
@@ -19,6 +23,7 @@ pub use git::{git_action, git_changes, git_file_diff};
 pub use pty::{spawn_pty, PtyHandle};
 pub use terminal::exec_terminal;
 pub use tools::{call, tools};
+pub use worktree::{ensure_task_worktree, inspect_task_worktree, merge_and_remove_task_worktree, push_task_worktree, TaskWorktreeInfo};
 
 use std::path::{Component, Path, PathBuf};
 
