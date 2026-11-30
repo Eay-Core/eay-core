@@ -107,7 +107,9 @@ pub fn refresh_map(root: &Path) -> Result<(CortexMap, RefreshStats), String> {
     stats.removed = previous.files.keys().filter(|k| !files.contains_key(*k)).count();
     stats.files = files.len();
     let changed = stats.parsed > 0 || stats.removed > 0 || files.len() != previous.files.len() || files != previous.files;
-    let map = CortexMap { version: 1, built_at: if changed { crate::store::now() } else { previous.built_at }, files };
+    // Whole seconds: a fractional f64 does not always survive the JSON round trip bit-for-bit.
+    let built_at = if changed { crate::store::now().floor() } else { previous.built_at };
+    let map = CortexMap { version: 1, built_at, files };
     if changed {
         let json = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
         write_atomic(&cortex_dir(&root).join(MAP_FILE), json.as_bytes())?;
