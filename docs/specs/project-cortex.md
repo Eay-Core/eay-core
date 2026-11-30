@@ -1,0 +1,82 @@
+# Specification: Project Cortex (`eay-core`)
+
+> Status: **Approved Design (Ready for Implementation)**
+> Repositories: `Eay-Core/eay-core` (index, store, prompt injection, tools) & `nannndev/eay-workspace` (Cortex tab, toggles, review inbox, usage comparison)
+
+Cortex is a compact, always-current model of a project that agents read instead of re-exploring the repository every session. It cuts input tokens (less `list_dir` / `read_file` / `grep` at the start of each task) and makes agents sharper (they inherit conventions and lessons from earlier sessions).
+
+---
+
+## Domain Glossary
+
+| Term | Definition |
+|---|---|
+| **Cortex** | The per-project knowledge store under `<project_root>/.eay/cortex/`, built and served by `eay-core`. |
+| **Map** (layer 1) | Deterministic, LLM-free index: directory tree, file sizes and content hashes, and top-level symbols (functions, types, modules) for Rust, TypeScript/JavaScript and Python. Other languages are indexed at file level only. |
+| **Summary** (layer 2) | One short LLM-written description per file or module ("what it does, what it depends on"), keyed by the source content hash. |
+| **Knowledge** (layer 3) | Human-approved entries: conventions, architecture decisions, pitfalls, lessons. Not derivable from code. |
+| **Core** | The small (≈2–4k tokens), stable digest of Map + Knowledge that is prepended to the system prompt on every turn. |
+| **Stale entry** | A Summary or Knowledge entry whose source file hash changed since it was written. Served with a `stale` flag until refreshed. |
+| **Proposal** | A Knowledge entry suggested by an agent at the end of a session, pending user approval. |
+
+---
+
+## Architecture Decision Records (ADRs)
+
+### ADR-001: `.eay/cortex/` files are the source of truth; SQLite is a rebuildable cache
+- **Context**: Cortex memories currently live in `projects.metadata.cortex` (an opaque blob the gateway never reads), while agents only see `.eay/memory.md`, and only after a manual "Sync to disk".
+- **Decision**: Cortex lives in `<project_root>/.eay/cortex/` (`map.json`, `summaries/*.md`, `knowledge/*.md`), committed with the repo so it is reviewable in PRs, shared with the team, and survives machine changes. `eay-core` builds, reads and serves it. SQLite holds only derived indexes (search, hashes) and can be rebuilt from the files. The workspace UI becomes a viewer/editor over `eay-core` APIs; the in-browser `buildCortexGraph` stops being the source of data.
+- **Consequences**: One source of truth; existing `metadata.cortex` memories and `.eay/memory.md` are migrated into `knowledge/` once.
+
+### ADR-002: Incremental, hash-based freshness
+- **Decision**: The Map is rebuilt incrementally from file content hashes at the start of each agent turn (cheap, no LLM). Summaries are regenerated only for files whose hash changed. Entries whose source changed are marked `stale` and served with that flag, so the agent knows to read the real file. A manual **Rebuild** is available as a fallback.
+- **Consequences**: A stale Cortex is never presented as current.
+
+### ADR-003: Core in prompt, detail on demand
+- **Decision**: A bounded Core (default budget 3k tokens, configurable) is prepended to the system prompt in a fixed position so provider prompt caching applies. Details are fetched through tools: `cortex_search(query)`, `cortex_get(path|symbol|entry_id)`. The project tool note instructs agents to consult Cortex before reading files.
+- **Consequences**: Stable prefix → high cache hit rate; detail tokens are paid only when relevant.
+
+### ADR-004: Knowledge is proposed by agents and approved by humans
+- **Decision**: At the end of a session an agent may emit Proposals. They land in a review inbox; nothing enters `knowledge/` without approval (one-click approve / edit / reject). Existing `save_memory` tool writes Proposals instead of appending directly.
+- **Consequences**: Prevents confidently-wrong memory from spreading to every future session.
+
+### ADR-005: Summaries are opt-in with a cost preview
+- **Decision**: Map and Core are on by default. Summaries require per-project opt-in after showing an estimate (files, tokens). They use a cheap model selected by the router and respect a daily token cap.
+
+### ADR-006: Toggleable at project and session level
+- **Decision**: Cortex is on by default per project. It can be disabled per project (Cortex tab switch) or per session (composer chip). When disabled, no Cortex content is injected and `cortex_*` tools are hidden; the agent behaves as today.
+- **Consequences**: Sessions without Cortex double as the baseline for measuring savings.
+
+### ADR-007: Measure savings per prompt section
+- **Decision**: Usage is recorded per prompt section (cortex core, rules, memory, history, tool outputs) plus count of file-read tool calls and turns per task. The Usage tab shows a toggleable with/without-Cortex comparison.
+
+### Out of scope (follow-ups)
+- Exposing Cortex to external clients (Claude Code, Codex, Cursor) through an MCP server.
+- User-level memory shared across projects.
+- Embedding-based retrieval (start with lexical + symbol search).
+
+---
+
+## Storage layout
+
+```
+<project_root>/.eay/cortex/
+├── map.json              # tree, hashes, sizes, symbols (generated)
+├── summaries/<path>.md   # one per file/module; front matter: source_hash, model, updated_at
+└── knowledge/<id>.md     # front matter: kind (convention|decision|pitfall|lesson), sources, approved_at
+```
+
+## API (eay-core)
+
+| Route | Purpose |
+|---|---|
+| `GET /gateway/projects/:id/cortex` | Status: enabled, map stats, stale count, budget, last build |
+| `POST /gateway/projects/:id/cortex/rebuild` | Full rebuild |
+| `PATCH /gateway/projects/:id/cortex/settings` | Enable/disable, Core budget, summaries opt-in, daily cap |
+| `GET /gateway/projects/:id/cortex/core` | Rendered Core as injected |
+| `GET /gateway/projects/:id/cortex/search?q=` | Search map, summaries, knowledge |
+| `GET/PUT/DELETE /gateway/projects/:id/cortex/knowledge/:entry` | Knowledge CRUD |
+| `GET /gateway/projects/:id/cortex/proposals` · `POST …/:pid/approve` · `POST …/:pid/reject` | Review inbox |
+| `GET /gateway/projects/:id/cortex/summaries/estimate` | Cost preview before opt-in |
+
+Session-level disable: request header `x-eay-cortex: off`.
