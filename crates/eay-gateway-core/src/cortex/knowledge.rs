@@ -384,7 +384,7 @@ pub fn migrate_legacy_memory(root: &Path, metadata: &serde_json::Value) -> Resul
                 ["decision", "convention", "constraint", "pitfall", "lesson"].into_iter().find(|k| lower.contains(*k)).unwrap_or("fact");
             let pinned = lower.contains("[pinned]");
             // Strip `[tags]` and the `(2026-11-29 10:00)` stamp `save_memory` appends.
-            let mut title = raw_title.clone();
+            let mut title = raw_title;
             while let (Some(a), Some(b)) = (title.find('['), title.find(']')) {
                 if b < a {
                     break;
