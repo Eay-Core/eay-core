@@ -332,6 +332,18 @@ pub(crate) fn run(root: &Path, tool: &str, args: &Value) -> Result<String, Strin
         "save_memory" => {
             let title = args["title"].as_str();
             let note = arg("note");
+            // With Cortex on, durable facts go through human review instead of straight into the prompt.
+            if crate::cortex::load_settings(&root).enabled {
+                let input = crate::cortex::KnowledgeInput {
+                    kind: None,
+                    title: title.map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Note").to_string(),
+                    body: note.to_string(),
+                    sources: vec![],
+                    pinned: false,
+                };
+                let p = crate::cortex::propose(&root, &input, None)?;
+                return Ok(format!("Proposed '{}' to Project Cortex; it reaches future sessions once a human approves it.", p.title));
+            }
             super::append_project_memory_note(&root, title, note)?;
             Ok("Saved note to .eay/memory.md.".into())
         }

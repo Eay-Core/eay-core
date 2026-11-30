@@ -154,6 +154,7 @@ fn rate_limit_counts_admitted_requests_not_attempts() {
             team: None,
             project: None,
             source: None,
+            cortex: None,
         });
     }
     assert!(e.admit_rate(Some(&k)).is_ok());

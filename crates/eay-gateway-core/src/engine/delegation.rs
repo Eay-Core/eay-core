@@ -208,6 +208,7 @@ impl GatewayEngine {
         project_root_override: Option<&str>,
         web_search: bool,
         skills: &[String],
+        cortex_off: bool,
     ) -> String {
         let task = args["task"].as_str().unwrap_or("").trim();
         if task.is_empty() {
@@ -242,6 +243,7 @@ impl GatewayEngine {
             project_root_override: project_root_override.map(str::to_string),
             web_search,
             skills: skills.to_vec(),
+            cortex_off,
             ..Default::default()
         };
         let root = self.activity.team_root(parent_run);

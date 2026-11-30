@@ -372,7 +372,9 @@ pub async fn handle_project_usage(
         return Err(GatewayError::NotFound(format!("Project '{id}' not found")));
     }
     let since = q.days.map_or(0.0, |d| eay_gateway_core::store::now() - f64::from(d.max(1)) * 86_400.0);
-    Ok(Json(engine.store.project_usage(&id, since)))
+    let mut usage = engine.store.project_usage(&id, since);
+    usage["cortex_comparison"] = engine.store.cortex_comparison(&id, since);
+    Ok(Json(usage))
 }
 
 #[derive(Deserialize)]

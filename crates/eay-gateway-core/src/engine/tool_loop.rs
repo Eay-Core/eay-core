@@ -116,6 +116,9 @@ impl GatewayEngine {
             if project_root.is_some() {
                 offer_permitted(crate::workspace::tools(), &policies, &mut merged_tools, &mut mcp_index);
             }
+            if prep.cortex_active {
+                offer_permitted(crate::cortex::tools(), &policies, &mut merged_tools, &mut mcp_index);
+            }
             if effective_web_search {
                 offer_permitted(crate::search::tools(), &policies, &mut merged_tools, &mut mcp_index);
             }
@@ -166,6 +169,9 @@ impl GatewayEngine {
         let mut pages_read: usize = 0;
         let mut fetch_failures: usize = 0;
         let mut research_nudges: usize = 0;
+        // Cortex savings metrics for this run (top-level runs in a project folder only).
+        let mut file_reads: i64 = 0;
+        let mut cortex_calls: i64 = 0;
 
         for round in 0..HARD_SAFETY_ROUNDS {
             if round > 0 && round % 12 == 0 {
@@ -221,6 +227,17 @@ impl GatewayEngine {
                 continue;
             }
             if mcp_calls.is_empty() {
+                if let (Some(pid), Some(on), Some(root), 0) = (usage_tags.project.as_deref(), usage_tags.cortex, project_root, opts.depth) {
+                    let core_tokens = if on {
+                        crate::cortex::estimate_tokens(&crate::cortex::render_core(
+                            std::path::Path::new(root),
+                            crate::cortex::load_settings(std::path::Path::new(root)).core_budget_tokens,
+                        )) as i64
+                    } else {
+                        0
+                    };
+                    self.store.record_cortex_run(pid, on, round as i64 + 1, file_reads, cortex_calls, core_tokens);
+                }
                 team.settle_json(&reply);
                 if let Some(sid) = session_key {
                     self.append_session_turn(sid, incoming_turns, &reply);
@@ -301,6 +318,7 @@ impl GatewayEngine {
                         opts.project_root_override.as_deref(),
                         opts.web_search,
                         &opts.skills,
+                        opts.cortex_off,
                     );
                     runs.push(async move { (call_id.clone(), fut.await) });
                 }
@@ -366,6 +384,11 @@ impl GatewayEngine {
                     } else if !approved {
                         format!("The user did not approve running `{full_name}`. Do not retry it; continue without it or ask the user.")
                     } else if let Some((srv_name, tool_name)) = mcp_index.resolve(full_name) {
+                        if srv_name == crate::workspace::SERVER && matches!(tool_name, "list_dir" | "find_files" | "read_file" | "grep") {
+                            file_reads += 1;
+                        } else if srv_name == crate::cortex::CORTEX_SERVER {
+                            cortex_calls += 1;
+                        }
                         let (mut meta, mut msg_label) = build_tool_activity_meta(full_name, &args);
                         // Distinguish overwriting an existing file ("Edited") vs creating a new file ("Created")
                         if srv_name == crate::workspace::SERVER && tool_name == "write_file" {
@@ -382,6 +405,16 @@ impl GatewayEngine {
                         let res = match mcp_records.iter().find(|s| s.name == srv_name) {
                             _ if srv_name == crate::workspace::SERVER => match &project_root {
                                 Some(root) => crate::workspace::call(root.clone(), tool_name.to_string(), args).await,
+                                None => "This project has no folder.".into(),
+                            },
+                            _ if srv_name == crate::cortex::CORTEX_SERVER => match &project_root {
+                                Some(root) => {
+                                    let (root, tool, args, session) =
+                                        (std::path::PathBuf::from(root), tool_name.to_string(), args.clone(), opts.session_id.clone());
+                                    tokio::task::spawn_blocking(move || crate::cortex::call_tool(&root, &tool, &args, session.as_deref()))
+                                        .await
+                                        .unwrap_or_else(|e| format!("Error: {e}"))
+                                }
                                 None => "This project has no folder.".into(),
                             },
                             _ if srv_name == crate::search::WEB_SERVER => {

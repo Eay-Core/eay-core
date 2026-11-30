@@ -46,13 +46,84 @@ impl GatewayStore {
         let project = clip_usage_label(u.project);
         let source = clip_usage_label(u.source);
         let _ = conn.execute(
-            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 id, now(), u.key_id, u.key_name, u.provider, u.account_id, u.model,
                 u.input_tokens, u.output_tokens, u.duration_ms, u.status, u.status_code, u.error,
-                i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source
+                i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source, u.cortex.map(i64::from)
             ],
         );
+    }
+
+    /// One finished agent run in a project folder: how many model turns it took, how many
+    /// file-exploration tool calls it made, and the Core size it carried.
+    pub fn record_cortex_run(&self, project: &str, cortex: bool, turns: i64, file_reads: i64, cortex_calls: i64, core_tokens: i64) {
+        let conn = self.conn.lock();
+        let id = format!("crn_{}", uuid::Uuid::new_v4().simple());
+        let _ = conn.execute(
+            "INSERT INTO cortex_runs (id, ts, project, cortex, turns, file_reads, cortex_calls, core_tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id, now(), project, i64::from(cortex), turns, file_reads, cortex_calls, core_tokens],
+        );
+    }
+
+    /// Cortex on vs off for one project since `since`: averages per request and per run.
+    pub fn cortex_comparison(&self, project: &str, since: f64) -> Value {
+        let conn = self.conn.lock();
+        let side = |on: i64| -> Value {
+            let req = conn
+                .query_row(
+                    "SELECT COUNT(*), AVG(COALESCE(input_tokens,0)), SUM(COALESCE(input_tokens,0)), SUM(COALESCE(cached_tokens,0)), SUM(COALESCE(cost,0))
+                     FROM usage WHERE project = ?1 AND ts >= ?2 AND cortex = ?3 AND COALESCE(status_code,200) < 400",
+                    params![project, since, on],
+                    |r| {
+                        let total_in = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
+                        let cached = r.get::<_, Option<i64>>(3)?.unwrap_or(0);
+                        Ok(json!({
+                            "requests": r.get::<_, i64>(0)?,
+                            "avg_input_tokens": r.get::<_, Option<f64>>(1)?.unwrap_or(0.0).round(),
+                            "cache_share": if total_in > 0 { cached as f64 / total_in as f64 } else { 0.0 },
+                            "cost": r.get::<_, Option<f64>>(4)?.unwrap_or(0.0),
+                        }))
+                    },
+                )
+                .unwrap_or_else(|_| json!({}));
+            let runs = conn
+                .query_row(
+                    "SELECT COUNT(*), AVG(turns), AVG(file_reads), AVG(cortex_calls), AVG(core_tokens)
+                     FROM cortex_runs WHERE project = ?1 AND ts >= ?2 AND cortex = ?3",
+                    params![project, since, on],
+                    |r| {
+                        Ok(json!({
+                            "runs": r.get::<_, i64>(0)?,
+                            "avg_turns": r.get::<_, Option<f64>>(1)?.unwrap_or(0.0),
+                            "avg_file_reads": r.get::<_, Option<f64>>(2)?.unwrap_or(0.0),
+                            "avg_cortex_calls": r.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                            "avg_core_tokens": r.get::<_, Option<f64>>(4)?.unwrap_or(0.0).round(),
+                        }))
+                    },
+                )
+                .unwrap_or_else(|_| json!({}));
+            let mut v = req;
+            if let (Some(a), Some(b)) = (v.as_object_mut(), runs.as_object()) {
+                a.extend(b.clone());
+            }
+            v
+        };
+        let (on, off) = (side(1), side(0));
+        let pct = |field: &str| -> Option<f64> {
+            let (a, b) = (on[field].as_f64()?, off[field].as_f64()?);
+            (b > 0.0 && on["requests"].as_i64().unwrap_or(0) > 0).then(|| ((b - a) / b * 100.0).round())
+        };
+        json!({
+            "on": on,
+            "off": off,
+            "savings_pct": {
+                "input_tokens": pct("avg_input_tokens"),
+                "file_reads": pct("avg_file_reads"),
+                "turns": pct("avg_turns"),
+            },
+            "has_baseline": off["requests"].as_i64().unwrap_or(0) > 0,
+        })
     }
 
     /// Tokens per account per local day for the last `days` days (oldest first, today last).

@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod agents;
 pub mod battles;
 pub mod connectors;
+pub mod cortex;
 pub mod github;
 pub mod inference;
 pub mod keys;
@@ -297,6 +298,22 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/projects/:id/footprint/sync", post(projects::handle_sync_project_footprint))
         .route("/gateway/projects/:id/memory", get(projects::handle_get_project_memory).put(projects::handle_put_project_memory))
         .route("/gateway/projects/:id/memory/append", post(projects::handle_append_project_memory))
+        // Project Cortex (docs/specs/project-cortex.md)
+        .route("/gateway/projects/:id/cortex", get(cortex::handle_cortex_status))
+        .route("/gateway/projects/:id/cortex/rebuild", post(cortex::handle_cortex_rebuild))
+        .route("/gateway/projects/:id/cortex/settings", patch(cortex::handle_cortex_settings))
+        .route("/gateway/projects/:id/cortex/core", get(cortex::handle_cortex_core))
+        .route("/gateway/projects/:id/cortex/search", get(cortex::handle_cortex_search))
+        .route("/gateway/projects/:id/cortex/knowledge", get(cortex::handle_list_knowledge).post(cortex::handle_create_knowledge))
+        .route(
+            "/gateway/projects/:id/cortex/knowledge/:entry",
+            get(cortex::handle_get_knowledge).put(cortex::handle_put_knowledge).delete(cortex::handle_delete_knowledge),
+        )
+        .route("/gateway/projects/:id/cortex/proposals", get(cortex::handle_list_proposals))
+        .route("/gateway/projects/:id/cortex/proposals/:pid/approve", post(cortex::handle_approve_proposal))
+        .route("/gateway/projects/:id/cortex/proposals/:pid/reject", post(cortex::handle_reject_proposal))
+        .route("/gateway/projects/:id/cortex/summaries/estimate", get(cortex::handle_summaries_estimate))
+        .route("/gateway/projects/:id/cortex/summaries/generate", post(cortex::handle_summaries_generate))
         .route(
             "/gateway/projects/:id/checkpoints",
             get(projects::handle_list_project_checkpoints).post(projects::handle_create_project_checkpoint),

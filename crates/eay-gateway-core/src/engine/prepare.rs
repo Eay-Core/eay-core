@@ -22,6 +22,8 @@ pub(super) struct PreparedChat {
     pub(super) team_id: Option<String>,
     pub(super) team_members: Option<Vec<String>>,
     pub(super) usage_tags: UsageTags,
+    /// Cortex is active for this run: the Core was injected and `cortex_*` tools are offered.
+    pub(super) cortex_active: bool,
 }
 
 impl GatewayEngine {
@@ -153,20 +155,33 @@ impl GatewayEngine {
         let agent_label = opts.agent_label.clone().or_else(|| agent_personality.as_ref().map(|(n, _)| n.clone()));
         // Usage names the saved agent. A worker with no profile keeps its role. A raw model stays blank.
         let usage_agent = running_agent.clone().or(agent_label.clone()).filter(|name| !name.is_empty());
-        let usage_tags = UsageTags {
+        let mut usage_tags = UsageTags {
             agent: usage_agent,
             team: team_id.clone(),
             project: project.as_ref().map(|p| p.id.clone()),
             source: opts.source.clone(),
+            cortex: None,
         };
         // The project's instructions come first, so an agent's personality and skills refine them.
         let base_project_root = project.as_ref().and_then(|p| p.root.clone());
         let project_root = opts.project_root_override.clone().or_else(|| base_project_root.clone());
+        // Cortex: refresh the Map (cheap, hash-based) and render the Core for the prompt.
+        let cortex_core = match (&project_root, opts.cortex_off) {
+            (Some(root), false) => cortex_core_for(std::path::Path::new(root)),
+            _ => None,
+        };
+        let cortex_active = cortex_core.is_some();
+        usage_tags.cortex = project_root.as_ref().map(|_| cortex_active);
         let project_text = project.as_ref().map(|p| {
             let mut text = p.instructions.trim().to_string();
             if let Some(root) = &project_root {
+                let cortex_hint = if cortex_active {
+                    " Project Cortex (below) indexes this project: consult it and cortex_search / cortex_get before list_dir, find_files, read_file or grep, and only open files when you need exact code."
+                } else {
+                    ""
+                };
                 let note = format!(
-                    "You work in the project folder {root}. Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, save durable facts via save_memory, and run terminal commands (run_command) to verify builds and tests. For multi-step tasks (3+ steps), call update_steps to show and update your live progress checklist. When asked to create tickets, tasks, or break a plan/spec into issues (e.g. with @to-tickets), ALWAYS create real project tasks using the eay_tasks tools (create_task, link_blocker, list_tasks, update_task, add_comment) so they appear on the project's Kanban board and Dependency Graph instead of writing scratch Markdown issue files.",
+                    "You work in the project folder {root}.{cortex_hint} Use the {} tools (paths relative to that folder) to inspect files, edit code, check git status, save durable facts via save_memory, and run terminal commands (run_command) to verify builds and tests. For multi-step tasks (3+ steps), call update_steps to show and update your live progress checklist. When asked to create tickets, tasks, or break a plan/spec into issues (e.g. with @to-tickets), ALWAYS create real project tasks using the eay_tasks tools (create_task, link_blocker, list_tasks, update_task, add_comment) so they appear on the project's Kanban board and Dependency Graph instead of writing scratch Markdown issue files.",
                     crate::workspace::SERVER
                 );
                 let local_rules = crate::workspace::load_project_rules(std::path::Path::new(root))
@@ -177,8 +192,12 @@ impl GatewayEngine {
                     Some(rules) => format!("{note}\n\n[Project Rules (.eay/rules.md)]\n{rules}"),
                     None => note,
                 };
-                if let Some(mem) = local_memory {
+                // With Cortex on, memory.md lives in Knowledge (migrated once), so it is not repeated here.
+                if let Some(mem) = local_memory.filter(|_| !cortex_active) {
                     combined_note.push_str(&format!("\n\n[Project Memory (.eay/memory.md)]\n{mem}"));
+                }
+                if let Some(core) = &cortex_core {
+                    combined_note.push_str(&format!("\n\n[Project Cortex]\n{core}"));
                 }
                 text = if text.is_empty() { combined_note } else { format!("{combined_note}\n\n{text}") };
             }
@@ -235,6 +254,21 @@ impl GatewayEngine {
             team_id,
             team_members,
             usage_tags,
+            cortex_active,
         })
     }
+}
+
+/// Refreshes the Map and renders the Core, or `None` when Cortex is disabled for the project or
+/// the folder cannot be indexed (the run then behaves exactly as without Cortex).
+fn cortex_core_for(root: &std::path::Path) -> Option<String> {
+    let settings = crate::cortex::load_settings(root);
+    if !settings.enabled {
+        return None;
+    }
+    if let Err(e) = crate::cortex::refresh_map(root) {
+        tracing::warn!("cortex map refresh failed for {}: {e}", root.display());
+        return None;
+    }
+    Some(crate::cortex::render_core(root, settings.core_budget_tokens))
 }
