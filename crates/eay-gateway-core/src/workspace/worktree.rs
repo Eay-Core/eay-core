@@ -34,7 +34,7 @@ fn sanitize_slug(s: &str) -> String {
 }
 
 fn resolve_repo_dir(project_root: &str, target_repo: Option<&str>) -> Result<PathBuf, String> {
-    let root = Path::new(project_root).canonicalize().map_err(|e| format!("Invalid project root: {e}"))?;
+    let root = super::canonical_root(Path::new(project_root)).map_err(|e| format!("Invalid project root: {e}"))?;
     let target = match target_repo.map(str::trim).filter(|s| !s.is_empty() && *s != ".") {
         Some(sub) => resolve(&root, sub)?,
         None => root,

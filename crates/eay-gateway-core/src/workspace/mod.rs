@@ -63,6 +63,16 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
+/// `canonicalize` without Windows' `\\?\C:\…` verbatim prefix, which git cannot create files under.
+pub(crate) fn canonical_root(p: &Path) -> std::io::Result<PathBuf> {
+    let c = p.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(s) = c.to_str().and_then(|s| s.strip_prefix(r"\\?\")).filter(|s| !s.starts_with("UNC\\")) {
+        return Ok(PathBuf::from(s));
+    }
+    Ok(c)
+}
+
 /// True for folder names in [`SKIP_DIRS`] (build output, dependencies, VCS internals).
 pub fn is_skipped_dir(name: &str) -> bool {
     SKIP_DIRS.contains(&name)
