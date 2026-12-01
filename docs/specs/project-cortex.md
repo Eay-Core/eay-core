@@ -33,8 +33,13 @@ Cortex is a compact, always-current model of a project that agents read instead 
 - **Consequences**: A stale Cortex is never presented as current.
 
 ### ADR-003: Core in prompt, detail on demand
-- **Decision**: A bounded Core (default budget 3k tokens, configurable) is prepended to the system prompt in a fixed position so provider prompt caching applies. Details are fetched through tools: `cortex_search(query)`, `cortex_get(path|symbol|entry_id)`. The project tool note instructs agents to consult Cortex before reading files.
+- **Decision**: A bounded Core (default budget 3k tokens, configurable) is prepended to the system prompt in a fixed position so provider prompt caching applies. Details are fetched through one read-only tool, `cortex(q)`: an exact file path, symbol or `knowledge/<id>` returns its detail, anything else is a search. The project tool note instructs agents to consult Cortex before reading files.
 - **Consequences**: Stable prefix → high cache hit rate; detail tokens are paid only when relevant.
+
+### ADR-003a: Skip Cortex in small projects
+- **Context**: In a 2-file repo a live run with Cortex cost ~11% more input tokens than without it: the Core and tool schema are a fixed per-request cost that small repos never earn back.
+- **Decision**: Cortex is injected only when the Map has at least `min_files` files (default 40, per-project setting, 0 = always). The Map is still refreshed so the Cortex tab stays current, and such runs count as Cortex off in usage. The three tools were merged into one (`cortex`) and the Core header shortened to cut the fixed cost.
+- **Measured (6 location questions on eay-core, 150 files, 1 run per mode; `scripts/cortex_bench.py`)**: with `gpt-4.1` the agent used the `cortex` tool and file reads fell from 11 to 3, with total input tokens roughly unchanged; cheap models routed by `auto` ignored the tool. Listing every `symbol:line` in the Core made the model answer without checking and guess wrong paths (1/6 correct at a 3k budget, 4/6 at 9k), so the Core stays a per-folder overview. Token savings on multi-step tasks are not measured yet.
 
 ### ADR-004: Knowledge is proposed by agents and approved by humans
 - **Decision**: At the end of a session an agent may emit Proposals. They land in a review inbox; nothing enters `knowledge/` without approval (one-click approve / edit / reject). Existing `save_memory` tool writes Proposals instead of appending directly.

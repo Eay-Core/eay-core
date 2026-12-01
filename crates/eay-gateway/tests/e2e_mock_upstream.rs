@@ -78,12 +78,12 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
         )
             .into_response();
     }
-    // "WHERE:" asks a structure question; a Cortex-aware model answers it with cortex_search.
+    // "WHERE:" asks a structure question; a Cortex-aware model answers it with the cortex tool.
     if let Some(q) = user_text.strip_prefix("WHERE:") {
         let delta = match &tool_result {
             Some(out) => json!({ "role": "assistant", "content": format!("found: {}", out.as_str().unwrap_or("")) }),
             None => json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": "call_c", "type": "function",
-                "function": { "name": "mcp__eay_cortex__cortex_search", "arguments": json!({ "query": q.trim() }).to_string() } }] }),
+                "function": { "name": "mcp__eay_cortex__cortex", "arguments": json!({ "q": q.trim() }).to_string() } }] }),
         };
         let finish = if tool_result.is_some() { "stop" } else { "tool_calls" };
         return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
@@ -942,6 +942,8 @@ async fn project_cortex_feeds_the_prompt_and_can_be_turned_off() {
     let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "Shop", "root": dir.path() })).await;
     let id = p["project"]["id"].as_str().unwrap().to_string();
     let base = format!("/gateway/projects/{id}/cortex");
+    // A 2-file repo is below the default size threshold; this test exercises injection itself.
+    send_json(&gw.app, "PATCH", &format!("{base}/settings"), json!({ "min_files": 0 })).await;
 
     // Rebuild indexes the folder and migrates memory.md into Knowledge once.
     let (st, rb) = send_json(&gw.app, "POST", &format!("{base}/rebuild"), json!({})).await;
@@ -958,7 +960,7 @@ async fn project_cortex_feeds_the_prompt_and_can_be_turned_off() {
     assert!(!system.contains("[Project Memory (.eay/memory.md)]"), "memory lives in Knowledge now");
     let tools: Vec<String> =
         sent["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect();
-    assert!(tools.iter().any(|t| t == "mcp__eay_cortex__cortex_search"), "{tools:?}");
+    assert!(tools.iter().any(|t| t == "mcp__eay_cortex__cortex"), "{tools:?}");
 
     // The Core endpoint returns exactly what was injected.
     let (_, core) = get_json(&gw.app, &format!("{base}/core")).await;
@@ -1081,6 +1083,7 @@ async fn an_agent_answers_a_structure_question_from_cortex() {
     std::fs::write(dir.path().join("src/auth/session.rs"), "pub fn refresh_session() {}\n").unwrap();
     let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "A", "root": dir.path() })).await;
     let id = p["project"]["id"].as_str().unwrap().to_string();
+    send_json(&gw.app, "PATCH", &format!("/gateway/projects/{id}/cortex/settings"), json!({ "min_files": 0 })).await;
 
     let (st, body) = post_raw(
         &gw.app,
@@ -1090,7 +1093,8 @@ async fn an_agent_answers_a_structure_question_from_cortex() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body.contains("found: [symbol] src/auth/session.rs:1"), "{body}");
+    // An exact symbol name returns its definitions directly.
+    assert!(body.contains(r#"\"path\": \"src/auth/session.rs\""#) && body.contains(r#"\"line\": 1"#), "{body}");
     let called: Vec<String> = gw
         .seen
         .lock()
@@ -1109,4 +1113,40 @@ async fn an_agent_answers_a_structure_question_from_cortex() {
         "{usage}"
     );
     assert_eq!(on["avg_turns"].as_f64(), Some(2.0));
+}
+
+/// Small projects skip Cortex: reading files directly is cheaper than the Core and tool schema.
+/// The Map is still refreshed, and the run is recorded as Cortex off.
+#[tokio::test]
+async fn small_projects_skip_cortex_until_they_reach_min_files() {
+    let gw = gateway(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "Tiny", "root": dir.path() })).await;
+    let id = p["project"]["id"].as_str().unwrap().to_string();
+    let system_and_tools = |seen: &Seen| {
+        let first = seen.lock().unwrap().first().unwrap().clone();
+        let tools: Vec<String> =
+            first["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect();
+        (first["messages"][0]["content"].as_str().unwrap().to_string(), tools)
+    };
+
+    post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "auto", "messages": hello() }), &[("x-eay-project", &id)]).await;
+    let (system, tools) = system_and_tools(&gw.seen);
+    assert!(!system.contains("[Project Cortex]"), "{system}");
+    assert!(!tools.iter().any(|t| t.contains("eay_cortex")), "{tools:?}");
+    assert!(dir.path().join(".eay/cortex/map.json").is_file(), "map still refreshed");
+    let (_, usage) = get_json(&gw.app, &format!("/gateway/projects/{id}/usage")).await;
+    let cmp = &usage["cortex_comparison"];
+    assert!(cmp["off"]["requests"].as_i64().unwrap() >= 1 && cmp["on"]["requests"] == 0, "counted as Cortex off: {cmp}");
+
+    for i in 0..3 {
+        std::fs::write(dir.path().join(format!("m{i}.rs")), "pub fn f() {}\n").unwrap();
+    }
+    send_json(&gw.app, "PATCH", &format!("/gateway/projects/{id}/cortex/settings"), json!({ "min_files": 4 })).await;
+    gw.seen.lock().unwrap().clear();
+    post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "auto", "messages": hello() }), &[("x-eay-project", &id)]).await;
+    let (system, tools) = system_and_tools(&gw.seen);
+    assert!(system.contains("[Project Cortex]"), "{system}");
+    assert_eq!(tools.iter().filter(|t| t.contains("eay_cortex")).count(), 1, "one cortex tool: {tools:?}");
 }

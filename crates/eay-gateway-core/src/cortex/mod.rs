@@ -25,7 +25,7 @@ pub use summaries::{
     Summary, SummaryEstimate, SUMMARIES_SUBDIR,
 };
 pub use symbols::{extract_symbols, language_for, Lang, Symbol};
-pub use tools::{call as call_tool, tools, CORTEX_SERVER};
+pub use tools::{call as call_tool, tools, CORTEX_SERVER, CORTEX_TOOL};
 
 use std::path::{Path, PathBuf};
 
