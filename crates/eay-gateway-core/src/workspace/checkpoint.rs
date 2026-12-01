@@ -51,7 +51,7 @@ pub fn create_checkpoint(
     session_id: Option<&str>,
     message_id: Option<&str>,
 ) -> Result<FileCheckpoint, String> {
-    let root = Path::new(project_root).canonicalize().map_err(|e| format!("Invalid project root: {e}"))?;
+    let root = super::canonical_root(Path::new(project_root)).map_err(|e| format!("Invalid project root: {e}"))?;
     let git_dir = resolve_git_dir(&root)?;
 
     let ts = now_secs();
@@ -124,7 +124,7 @@ pub fn create_checkpoint(
 
 /// Lists stored checkpoints newest-first (up to `limit`).
 pub fn list_checkpoints(project_root: &str, session_id: Option<&str>, limit: usize) -> Result<Vec<FileCheckpoint>, String> {
-    let root = Path::new(project_root).canonicalize().map_err(|e| format!("Invalid project root: {e}"))?;
+    let root = super::canonical_root(Path::new(project_root)).map_err(|e| format!("Invalid project root: {e}"))?;
     let _ = resolve_git_dir(&root)?;
 
     let out = run_git_env(
@@ -174,7 +174,7 @@ pub fn list_checkpoints(project_root: &str, session_id: Option<&str>, limit: usi
 
 /// Restores working tree files to match `checkpoint_id` after taking an automatic safety backup checkpoint.
 pub fn restore_checkpoint(project_root: &str, checkpoint_id: &str) -> Result<(FileCheckpoint, usize), String> {
-    let root = Path::new(project_root).canonicalize().map_err(|e| format!("Invalid project root: {e}"))?;
+    let root = super::canonical_root(Path::new(project_root)).map_err(|e| format!("Invalid project root: {e}"))?;
     let _ = resolve_git_dir(&root)?;
 
     let ref_name = format!("{REF_PREFIX}{}", checkpoint_id.trim());
@@ -231,6 +231,8 @@ mod tests {
         assert!(run_git_env(root, &["init", "-b", "main"], &[]).unwrap().status.success());
         assert!(run_git_env(root, &["config", "user.email", "t@eay.dev"], &[]).unwrap().status.success());
         assert!(run_git_env(root, &["config", "user.name", "Test"], &[]).unwrap().status.success());
+        // Windows runners default to autocrlf=true, which rewrites restored files with \r\n.
+        assert!(run_git_env(root, &["config", "core.autocrlf", "false"], &[]).unwrap().status.success());
         fs::write(root.join("main.rs"), "fn main() { println!(\"v1\"); }\n").unwrap();
         assert!(run_git_env(root, &["add", "."], &[]).unwrap().status.success());
         assert!(run_git_env(root, &["commit", "-m", "init"], &[]).unwrap().status.success());
