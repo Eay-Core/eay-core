@@ -231,6 +231,7 @@ mod virtual_keys {
             team: None,
             project: None,
             source: None,
+            cortex: None,
         });
         assert_eq!(s.key_requests_since(&rec.id, now() - 60.0), 1);
     }
@@ -314,6 +315,7 @@ mod analytics {
             team: None,
             project: None,
             source: None,
+            cortex: None,
         });
     }
 
@@ -374,6 +376,7 @@ mod analytics {
             team: None,
             project: None,
             source: None,
+            cortex: None,
         });
         assert_eq!(s.analytics(Some(1), 0)["days"][0]["cost"], 2.0);
     }
@@ -399,6 +402,7 @@ mod analytics {
             team: None,
             project: None,
             source: None,
+            cortex: None,
         });
         assert_eq!(s.analytics(Some(1), 0)["days"][0]["cached"], 6);
     }
@@ -429,6 +433,7 @@ mod analytics {
             team,
             project: None,
             source: None,
+            cortex: None,
         });
     }
 
@@ -487,6 +492,7 @@ mod stats {
             team: None,
             project: None,
             source: None,
+            cortex: None,
         });
     }
 

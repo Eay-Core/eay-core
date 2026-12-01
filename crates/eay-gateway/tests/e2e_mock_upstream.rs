@@ -78,6 +78,16 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
         )
             .into_response();
     }
+    // "WHERE:" asks a structure question; a Cortex-aware model answers it with cortex_search.
+    if let Some(q) = user_text.strip_prefix("WHERE:") {
+        let delta = match &tool_result {
+            Some(out) => json!({ "role": "assistant", "content": format!("found: {}", out.as_str().unwrap_or("")) }),
+            None => json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": "call_c", "type": "function",
+                "function": { "name": "mcp__eay_cortex__cortex_search", "arguments": json!({ "query": q.trim() }).to_string() } }] }),
+        };
+        let finish = if tool_result.is_some() { "stop" } else { "tool_calls" };
+        return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
+    }
     let mcp_tool = body["tools"]
         .as_array()
         .and_then(|t| t.iter().find_map(|t| t["function"]["name"].as_str().filter(|n| n.starts_with("mcp__") || *n == "eay_delegate")));
@@ -824,7 +834,8 @@ async fn a_project_with_a_folder_gives_the_model_file_tools() {
     let (st, body) =
         post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "auto", "messages": hello() }), &[("x-eay-project", &id)]).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert!(body.contains("tool said: README.md"), "{body}");
+    // Cortex indexes the folder on the first turn, so `.eay/` may be listed next to README.md.
+    assert!(body.contains("tool said: ") && body.contains("README.md"), "{body}");
     let sent = gw.seen.lock().unwrap().first().unwrap().clone();
     assert!(sent["messages"][0]["content"].as_str().unwrap().contains("project folder"), "{sent}");
     let names: Vec<&str> = sent["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str()).collect();
@@ -915,4 +926,187 @@ async fn subagents_inherit_the_project_and_count_toward_it() {
     assert_eq!(usage["totals"]["requests"], 3, "{usage}");
     let agents: Vec<&str> = usage["agents"].as_array().unwrap().iter().filter_map(|a| a["name"].as_str()).collect();
     assert!(agents.contains(&"lead") && agents.contains(&"Helper"), "{agents:?}");
+}
+
+/// Project Cortex end to end: Core in the prompt, `cortex_*` tools offered and run by the
+/// gateway, `x-eay-cortex: off` as the baseline, knowledge/proposal routes, and the usage comparison.
+#[tokio::test]
+async fn project_cortex_feeds_the_prompt_and_can_be_turned_off() {
+    let gw = gateway(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/billing.rs"), "pub fn charge_card() {}\npub struct Invoice;\n").unwrap();
+    std::fs::create_dir_all(dir.path().join(".eay")).unwrap();
+    std::fs::write(dir.path().join(".eay/memory.md"), "# Project Memory\n\n### Money (2026-11-29 10:00)\nAmounts are integer cents.\n")
+        .unwrap();
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "Shop", "root": dir.path() })).await;
+    let id = p["project"]["id"].as_str().unwrap().to_string();
+    let base = format!("/gateway/projects/{id}/cortex");
+
+    // Rebuild indexes the folder and migrates memory.md into Knowledge once.
+    let (st, rb) = send_json(&gw.app, "POST", &format!("{base}/rebuild"), json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{rb}");
+    assert_eq!(rb["migrated_knowledge"], 1);
+    assert_eq!(rb["cortex"]["map"]["symbols"], 2);
+
+    // Cortex on: the Core reaches the prompt, memory.md is not repeated, and cortex tools are offered.
+    let ask = json!({ "model": "auto", "messages": hello() });
+    post_raw(&gw.app, "/v1/chat/completions", ask.clone(), &[("x-eay-project", &id)]).await;
+    let sent = gw.seen.lock().unwrap().first().unwrap().clone();
+    let system = sent["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(system.contains("[Project Cortex]") && system.contains("charge_card") && system.contains("integer cents"), "{system}");
+    assert!(!system.contains("[Project Memory (.eay/memory.md)]"), "memory lives in Knowledge now");
+    let tools: Vec<String> =
+        sent["tools"].as_array().unwrap().iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect();
+    assert!(tools.iter().any(|t| t == "mcp__eay_cortex__cortex_search"), "{tools:?}");
+
+    // The Core endpoint returns exactly what was injected.
+    let (_, core) = get_json(&gw.app, &format!("{base}/core")).await;
+    assert!(system.contains(core["core"].as_str().unwrap()));
+
+    // Session toggle: no Core, no cortex tools, memory.md is back.
+    gw.seen.lock().unwrap().clear();
+    post_raw(&gw.app, "/v1/chat/completions", ask.clone(), &[("x-eay-project", &id), ("x-eay-cortex", "off")]).await;
+    let sent = gw.seen.lock().unwrap().first().unwrap().clone();
+    let system = sent["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(!system.contains("[Project Cortex]") && system.contains("[Project Memory (.eay/memory.md)]"), "{system}");
+    assert!(!sent["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"].as_str().unwrap_or("").contains("eay_cortex")));
+
+    // Usage separates Cortex on from off.
+    let (_, usage) = get_json(&gw.app, &format!("/gateway/projects/{id}/usage")).await;
+    let cmp = &usage["cortex_comparison"];
+    assert!(cmp["on"]["requests"].as_i64().unwrap() >= 1 && cmp["off"]["requests"].as_i64().unwrap() >= 1, "{cmp}");
+    assert_eq!(cmp["has_baseline"], true);
+
+    // Search over HTTP.
+    let (_, s) = get_json(&gw.app, &format!("{base}/search?q=charge_card")).await;
+    assert_eq!(s["hits"][0]["path"], "src/billing.rs");
+
+    // Knowledge CRUD + proposals review.
+    let (st, k) = send_json(
+        &gw.app,
+        "POST",
+        &format!("{base}/knowledge"),
+        json!({ "kind": "pitfall", "title": "Card retries", "body": "Never retry a declined card.", "sources": ["src/billing.rs"] }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{k}");
+    let kid = k["id"].as_str().unwrap();
+    let (st, _) = send_json(
+        &gw.app,
+        "PUT",
+        &format!("{base}/knowledge/{kid}"),
+        json!({ "kind": "pitfall", "title": "Card retries", "body": "Retry at most once." }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(get_json(&gw.app, &format!("{base}/knowledge/{kid}")).await.1["body"], "Retry at most once.");
+    let (st, _) = send_json(&gw.app, "PUT", &format!("{base}/knowledge/..%2Fescape"), json!({ "title": "x", "body": "y" })).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "ids cannot escape the knowledge folder");
+
+    eay_gateway::core::cortex::propose(
+        dir.path(),
+        &eay_gateway::core::cortex::KnowledgeInput {
+            kind: Some("lesson".into()),
+            title: "Tax rounding".into(),
+            body: "Round per line.".into(),
+            sources: vec![],
+            pinned: false,
+        },
+        None,
+    )
+    .unwrap();
+    let (_, props) = get_json(&gw.app, &format!("{base}/proposals")).await;
+    let pid = props["proposals"][0]["id"].as_str().unwrap().to_string();
+    let (st, approved) = send_json(
+        &gw.app,
+        "POST",
+        &format!("{base}/proposals/{pid}/approve"),
+        json!({ "kind": "lesson", "title": "Tax rounding", "body": "Round per invoice line." }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{approved}");
+    assert_eq!(approved["body"], "Round per invoice line.", "reviewer edits win");
+    let (_, status) = get_json(&gw.app, &base).await;
+    assert_eq!((status["knowledge"].as_i64(), status["proposals"].as_i64()), (Some(3), Some(0)));
+
+    // Project-level off hides Cortex for every session.
+    let (st, s) = send_json(&gw.app, "PATCH", &format!("{base}/settings"), json!({ "enabled": false })).await;
+    assert_eq!((st, s["enabled"].clone()), (StatusCode::OK, json!(false)));
+    gw.seen.lock().unwrap().clear();
+    post_raw(&gw.app, "/v1/chat/completions", ask, &[("x-eay-project", &id)]).await;
+    let system = gw.seen.lock().unwrap().first().unwrap()["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(!system.contains("[Project Cortex]"));
+    let (st, _) = send_json(&gw.app, "POST", &format!("{base}/summaries/generate"), json!({})).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "summaries need an explicit opt-in");
+}
+
+/// Summaries opt-in: estimate first, then generation through the router, cached by source hash.
+#[tokio::test]
+async fn cortex_summaries_are_generated_once_per_source_hash() {
+    let gw = gateway(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "pub fn a() {}\n").unwrap();
+    std::fs::write(dir.path().join("b.py"), "def b():\n    pass\n").unwrap();
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "S", "root": dir.path() })).await;
+    let base = format!("/gateway/projects/{}/cortex", p["project"]["id"].as_str().unwrap());
+
+    let (_, est) = get_json(&gw.app, &format!("{base}/summaries/estimate")).await;
+    assert_eq!((est["files"].as_i64(), est["pending"].as_i64()), (Some(2), Some(2)), "{est}");
+
+    send_json(&gw.app, "PATCH", &format!("{base}/settings"), json!({ "summaries_enabled": true })).await;
+    let (st, r) = send_json(&gw.app, "POST", &format!("{base}/summaries/generate"), json!({})).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!((r["summarized"].as_i64(), r["remaining"].as_i64()), (Some(2), Some(0)), "{r}");
+    assert!(dir.path().join(".eay/cortex/summaries/a.rs.md").is_file());
+
+    let calls = gw.seen.lock().unwrap().len();
+    let (_, again) = send_json(&gw.app, "POST", &format!("{base}/summaries/generate"), json!({})).await;
+    assert_eq!(again["summarized"], 0);
+    assert_eq!(gw.seen.lock().unwrap().len(), calls, "unchanged files are not re-summarized");
+
+    send_json(&gw.app, "PATCH", &format!("{base}/settings"), json!({ "summaries_daily_token_cap": 1 })).await;
+    std::fs::write(dir.path().join("a.rs"), "pub fn a() { changed() }\n").unwrap();
+    let (_, capped) = send_json(&gw.app, "POST", &format!("{base}/summaries/generate"), json!({})).await;
+    assert_eq!((capped["capped"].clone(), capped["summarized"].clone()), (json!(true), json!(0)));
+}
+
+/// #49: a structure question is answered from Cortex, with no list_dir/read_file round trips,
+/// and the run is recorded with its file-read and cortex-call counts.
+#[tokio::test]
+async fn an_agent_answers_a_structure_question_from_cortex() {
+    let gw = gateway(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/auth")).unwrap();
+    std::fs::write(dir.path().join("src/auth/session.rs"), "pub fn refresh_session() {}\n").unwrap();
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "A", "root": dir.path() })).await;
+    let id = p["project"]["id"].as_str().unwrap().to_string();
+
+    let (st, body) = post_raw(
+        &gw.app,
+        "/v1/chat/completions",
+        json!({ "model": "auto", "messages": [{ "role": "user", "content": "WHERE: refresh_session" }] }),
+        &[("x-eay-project", &id)],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("found: [symbol] src/auth/session.rs:1"), "{body}");
+    let called: Vec<String> = gw
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["messages"].as_array().cloned().unwrap_or_default())
+        .filter_map(|m| m["tool_calls"][0]["function"]["name"].as_str().map(String::from))
+        .collect();
+    assert!(called.iter().all(|n| !n.contains("eay_project")), "no file tools needed: {called:?}");
+
+    let (_, usage) = get_json(&gw.app, &format!("/gateway/projects/{id}/usage")).await;
+    let on = &usage["cortex_comparison"]["on"];
+    assert_eq!(
+        (on["runs"].as_i64(), on["avg_file_reads"].as_f64(), on["avg_cortex_calls"].as_f64()),
+        (Some(1), Some(0.0), Some(1.0)),
+        "{usage}"
+    );
+    assert_eq!(on["avg_turns"].as_f64(), Some(2.0));
 }

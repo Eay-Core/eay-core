@@ -62,6 +62,9 @@ pub struct ChatOptions {
     /// `x-eay-web-search: deep`: web search plus a research protocol (several queries, several
     /// sources read in full, cited report). Implies `web_search`.
     pub deep_research: bool,
+    /// `x-eay-cortex: off`: run this session without Project Cortex (no Core block, no `cortex_*`
+    /// tools). Inherited by subagents. Such sessions are the baseline for savings comparisons.
+    pub cortex_off: bool,
 }
 
 /// Who a usage row is billed to. Cloned into stream guards, so it owns its strings.
@@ -75,6 +78,8 @@ pub(crate) struct UsageTags {
     pub project: Option<String>,
     /// Caller tag from `x-eay-source`.
     pub source: Option<String>,
+    /// Project Cortex on/off for this run; `None` when there is no project folder.
+    pub cortex: Option<bool>,
 }
 
 use self::routing::{cool_key, cooldown_for, filter_multimodal_targets};
@@ -291,6 +296,7 @@ impl GatewayEngine {
             team: tags.team.as_deref(),
             project: tags.project.as_deref(),
             source: tags.source.as_deref(),
+            cortex: tags.cortex,
         });
         let mut msg = format!("{} HTTP {}: {}", target.public(), status, err_text.chars().take(300).collect::<String>());
         if let Some(secs) = cooldown_for(status.as_u16(), retry_after, &err_text, cooldown_secs) {
@@ -413,6 +419,7 @@ impl GatewayEngine {
                             team: None,
                             project: passthrough_tags.project.as_deref(),
                             source: None,
+                            cortex: None,
                         });
                         return Ok(PassthroughReply { status: 200, content_type, body });
                     }
@@ -486,6 +493,7 @@ impl GatewayEngine {
                 team: None,
                 project: passthrough_tags.project.as_deref(),
                 source: None,
+                cortex: None,
             });
             return Ok(PassthroughReply { status: status.as_u16(), content_type, body: resp_bytes });
         }

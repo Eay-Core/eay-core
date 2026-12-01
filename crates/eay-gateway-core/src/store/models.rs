@@ -26,6 +26,8 @@ pub struct UsageEntry<'a> {
     pub project: Option<&'a str>,
     /// Optional caller tag from `x-eay-source` (e.g. "workspace", "battle", "benchmark").
     pub source: Option<&'a str>,
+    /// Whether Project Cortex was active for this request (`None` outside a project folder).
+    pub cortex: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

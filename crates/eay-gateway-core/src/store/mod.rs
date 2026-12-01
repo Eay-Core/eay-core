@@ -262,6 +262,17 @@ impl GatewayStore {
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN source TEXT", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN account_id TEXT", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS usage_account ON usage(account_id, ts)", []);
+        // Project Cortex savings: per-request flag, plus per-run counters for file reads and turns.
+        let _ = conn.execute("ALTER TABLE usage ADD COLUMN cortex INTEGER", []);
+        let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS cortex_runs (
+               id TEXT PRIMARY KEY, ts REAL NOT NULL, project TEXT NOT NULL, cortex INTEGER NOT NULL,
+               turns INTEGER NOT NULL, file_reads INTEGER NOT NULL, cortex_calls INTEGER NOT NULL,
+               core_tokens INTEGER NOT NULL
+             )",
+            [],
+        );
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS cortex_runs_project ON cortex_runs(project, ts)", []);
         let _ = conn.execute("ALTER TABLE mcp_servers ADD COLUMN account_label TEXT", []);
         backfill_zero_usage_costs(&conn);
         Ok(())

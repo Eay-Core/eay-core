@@ -63,6 +63,11 @@ pub(crate) const SKIP_DIRS: &[&str] = &[
     "__pycache__",
 ];
 
+/// True for folder names in [`SKIP_DIRS`] (build output, dependencies, VCS internals).
+pub fn is_skipped_dir(name: &str) -> bool {
+    SKIP_DIRS.contains(&name)
+}
+
 /// Resolves `rel` inside `root`, refusing anything that ends up outside it (`..`, absolute paths
 /// elsewhere, symlinks pointing out). The target itself may not exist yet (for writes).
 pub(crate) fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -167,6 +172,20 @@ mod tests {
             assert!(r("read_file", json!({ "path": "link/secret" })).is_err(), "symlinks out of root are refused");
             assert!(r("write_file", json!({ "path": "link/new", "content": "x" })).is_err());
         }
+    }
+
+    #[test]
+    fn save_memory_files_a_proposal_when_cortex_is_on_and_appends_when_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = serde_json::json!({ "title": "Ports", "note": "Gateway 20129." });
+        let out = tools::run(dir.path(), "save_memory", &args).unwrap();
+        assert!(out.contains("Proposed"), "{out}");
+        assert_eq!(crate::cortex::list_proposals(dir.path()).len(), 1);
+        assert!(!dir.path().join(".eay/memory.md").exists());
+
+        crate::cortex::update_settings(dir.path(), &serde_json::json!({ "enabled": false })).unwrap();
+        tools::run(dir.path(), "save_memory", &args).unwrap();
+        assert!(std::fs::read_to_string(dir.path().join(".eay/memory.md")).unwrap().contains("Gateway 20129."));
     }
 
     #[test]
