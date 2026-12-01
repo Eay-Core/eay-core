@@ -274,12 +274,15 @@ pub fn get(root: &Path, target: &str) -> Option<Value> {
     let map = load_map(root)?;
     if let Some(f) = map.files.get(target) {
         let summary = read_summary(root, target, Some(&f.hash));
+        let importers = super::imported_by(&map, target);
         return Some(json!({
             "kind": "file",
             "path": target,
             "size": f.size,
             "lang": f.lang,
             "symbols": f.symbols,
+            "imports": f.imports,
+            "imported_by": importers,
             "summary": summary.as_ref().map(|s| &s.text),
             "stale": summary.as_ref().is_some_and(|s| s.stale),
         }));
@@ -376,7 +379,17 @@ mod tests {
     #[test]
     fn get_resolves_files_symbols_and_knowledge() {
         let dir = project();
-        assert_eq!(get(dir.path(), "src/main.rs").unwrap()["symbols"][0]["name"], "main");
+        fs::write(dir.path().join("src/main.rs"), "mod auth;\nuse crate::auth::token::refresh_token;\nfn main() { refresh_token(); }\n")
+            .unwrap();
+        refresh_map(dir.path()).unwrap();
+
+        let main_detail = get(dir.path(), "src/main.rs").unwrap();
+        assert!(main_detail["symbols"].as_array().unwrap().iter().any(|s| s["name"] == "main"));
+        assert_eq!(main_detail["imports"], json!(["src/auth/token.rs"]));
+
+        let token_detail = get(dir.path(), "src/auth/token.rs").unwrap();
+        assert_eq!(token_detail["imported_by"], json!(["src/main.rs"]));
+
         assert_eq!(get(dir.path(), "Session").unwrap()["definitions"][0]["path"], "src/auth/token.rs");
         assert_eq!(get(dir.path(), "knowledge/token-refresh").unwrap()["entry"]["kind"], "pitfall");
         assert!(get(dir.path(), "missing.rs").is_none());

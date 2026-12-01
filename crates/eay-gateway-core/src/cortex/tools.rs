@@ -15,7 +15,7 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
         "type": "function",
         "function": {
             "name": index.insert_with(CORTEX_SERVER, CORTEX_TOOL, true),
-            "description": "Look up Project Cortex before reading files. A file path, symbol or knowledge/<id> returns its detail; other text searches symbols, files, summaries and knowledge.",
+            "description": "Look up Project Cortex before reading files. A file path returns symbols, imports and imported_by; a symbol or knowledge/<id> returns detail; other text searches.",
             "parameters": {
                 "type": "object",
                 "properties": { "q": { "type": "string" } },

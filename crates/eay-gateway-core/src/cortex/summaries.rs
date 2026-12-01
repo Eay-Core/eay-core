@@ -148,7 +148,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("src")).unwrap();
         fs::write(dir.path().join("src/a.rs"), "pub fn a() {}\n").unwrap();
-        fs::write(dir.path().join("notes.md"), "# notes\n").unwrap();
+        fs::write(dir.path().join("notes.txt"), "notes\n").unwrap();
         let (map, _) = refresh_map(dir.path()).unwrap();
         assert_eq!(pending_files(dir.path(), &map), ["src/a.rs"], "only parsed languages are summarized");
 
