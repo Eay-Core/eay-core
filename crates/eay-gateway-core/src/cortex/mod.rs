@@ -5,16 +5,18 @@
 //! nothing here needs SQLite, so the folder can be committed and reviewed in PRs.
 
 mod core;
+mod graph;
 mod knowledge;
 mod map;
 mod summaries;
-mod symbols;
 mod tools;
 
 pub use self::core::{
     estimate_tokens, get, load_settings, render_core, search, update_settings, CortexSettings, SearchHit, DEFAULT_CORE_BUDGET_TOKENS,
     SETTINGS_FILE,
 };
+pub use eay_codemap::{extract_symbols, language_for, Lang, Symbol};
+pub use graph::{build_graph, imported_by, CortexGraph, GraphEdge, GraphNode, MAX_FILE_GRAPH_NODES};
 pub use knowledge::{
     approve_proposal, delete_knowledge, get_knowledge, list_knowledge, list_proposals, migrate_legacy_memory, propose, reject_proposal,
     save_knowledge, KnowledgeEntry, KnowledgeInput, Proposal, KNOWLEDGE_SUBDIR, PROPOSALS_SUBDIR,
@@ -24,7 +26,6 @@ pub use summaries::{
     add_usage, estimate as estimate_summaries, pending_files, read_summary, request_cost, summary_prompt, used_today, write_summary,
     Summary, SummaryEstimate, SUMMARIES_SUBDIR,
 };
-pub use symbols::{extract_symbols, language_for, Lang, Symbol};
 pub use tools::{call as call_tool, tools, CORTEX_SERVER, CORTEX_TOOL};
 
 use std::path::{Path, PathBuf};

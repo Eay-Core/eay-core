@@ -110,6 +110,25 @@ pub async fn handle_cortex_search(
     Ok(Json(json!({ "hits": hits })))
 }
 
+#[derive(Deserialize, Default)]
+pub struct GraphQuery {
+    level: Option<String>,
+    focus: Option<String>,
+}
+
+/// `GET /gateway/projects/:id/cortex/graph?level=folder|file&focus=<path>`
+pub async fn handle_cortex_graph(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+    Query(q): Query<GraphQuery>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = root_of(&engine, &id)?;
+    let level = q.level.unwrap_or_else(|| "folder".to_string());
+    let focus = q.focus;
+    let graph = blocking(move || cortex::build_graph(&root, &level, focus.as_deref())).await?;
+    Ok(Json(serde_json::to_value(graph).map_err(|e| GatewayError::Internal(e.to_string()))?))
+}
+
 /// `GET /gateway/projects/:id/cortex/knowledge`
 pub async fn handle_list_knowledge(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
     let root = root_of(&engine, &id)?;

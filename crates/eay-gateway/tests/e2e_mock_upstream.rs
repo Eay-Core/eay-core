@@ -88,6 +88,21 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
         let finish = if tool_result.is_some() { "stop" } else { "tool_calls" };
         return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
     }
+    // "which files use <path>" asks for importers; answers from cortex `imported_by` without grep.
+    if let Some(target) = user_text.strip_prefix("which files use ") {
+        let delta = match &tool_result {
+            Some(out) => {
+                let parsed: Value = serde_json::from_str(out.as_str().unwrap_or("{}")).unwrap_or_default();
+                let importers: Vec<&str> =
+                    parsed["imported_by"].as_array().map(|arr| arr.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+                json!({ "role": "assistant", "content": format!("used by: {}", importers.join(", ")) })
+            }
+            None => json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": "call_u", "type": "function",
+                "function": { "name": "mcp__eay_cortex__cortex", "arguments": json!({ "q": target.trim() }).to_string() } }] }),
+        };
+        let finish = if tool_result.is_some() { "stop" } else { "tool_calls" };
+        return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
+    }
     let mcp_tool = body["tools"]
         .as_array()
         .and_then(|t| t.iter().find_map(|t| t["function"]["name"].as_str().filter(|n| n.starts_with("mcp__") || *n == "eay_delegate")));
@@ -1149,4 +1164,69 @@ async fn small_projects_skip_cortex_until_they_reach_min_files() {
     let (system, tools) = system_and_tools(&gw.seen);
     assert!(system.contains("[Project Cortex]"), "{system}");
     assert_eq!(tools.iter().filter(|t| t.contains("eay_cortex")).count(), 1, "one cortex tool: {tools:?}");
+}
+
+/// Graph endpoint returns folder & file views, and an agent answers "which files use X" from
+/// Cortex `imported_by` without calling any grep or file-read tools.
+#[tokio::test]
+async fn cortex_graph_endpoint_and_imported_by_answer_without_grep() {
+    let gw = gateway(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src/auth")).unwrap();
+    std::fs::create_dir_all(dir.path().join("src/api")).unwrap();
+    std::fs::write(dir.path().join("src/auth/token.ts"), "export function verifyToken() {}\n").unwrap();
+    std::fs::write(
+        dir.path().join("src/api/login.ts"),
+        "import { verifyToken } from '../auth/token';\nexport function login() { verifyToken(); }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("src/api/refresh.ts"),
+        "import { verifyToken } from '../auth/token';\nexport function refresh() { verifyToken(); }\n",
+    )
+    .unwrap();
+
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "GraphApp", "root": dir.path() })).await;
+    let id = p["project"]["id"].as_str().unwrap().to_string();
+    let base = format!("/gateway/projects/{id}/cortex");
+    send_json(&gw.app, "PATCH", &format!("{base}/settings"), json!({ "min_files": 0 })).await;
+
+    // Folder-level graph aggregates src/api -> src/auth with weight 2.
+    let (st, folder_graph) = get_json(&gw.app, &format!("{base}/graph?level=folder")).await;
+    assert_eq!(st, StatusCode::OK, "{folder_graph}");
+    assert_eq!(folder_graph["level"], "folder");
+    assert_eq!(folder_graph["edges"][0]["from"], "src/api");
+    assert_eq!(folder_graph["edges"][0]["to"], "src/auth");
+    assert_eq!(folder_graph["edges"][0]["weight"], 2);
+
+    // File-level graph centered on focus returns in_degree and stays under 300 nodes.
+    let (st, file_graph) = get_json(&gw.app, &format!("{base}/graph?level=file&focus=src/auth/token.ts")).await;
+    assert_eq!(st, StatusCode::OK, "{file_graph}");
+    assert_eq!(file_graph["level"], "file");
+    let nodes = file_graph["nodes"].as_array().unwrap();
+    assert!(nodes.len() <= 300);
+    let token_node = nodes.iter().find(|n| n["path"] == "src/auth/token.ts").unwrap();
+    assert_eq!(token_node["in_degree"], 2);
+
+    // Agent answers "which files use src/auth/token.ts" from Cortex `imported_by` without grep.
+    gw.seen.lock().unwrap().clear();
+    let ask = json!({
+        "model": "auto",
+        "stream": true,
+        "messages": [{ "role": "user", "content": "which files use src/auth/token.ts" }]
+    });
+    let (st, body) = post_raw(&gw.app, "/v1/chat/completions", ask, &[("x-eay-project", &id)]).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("used by: src/api/login.ts, src/api/refresh.ts"), "{body}");
+
+    let called: Vec<String> = gw
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|b| b["messages"].as_array().cloned().unwrap_or_default())
+        .filter_map(|m| m["tool_calls"][0]["function"]["name"].as_str().map(String::from))
+        .collect();
+    assert!(called.iter().any(|n| n == "mcp__eay_cortex__cortex"), "expected cortex tool call: {called:?}");
+    assert!(called.iter().all(|n| !n.contains("eay_project")), "no grep/file tools allowed: {called:?}");
 }
