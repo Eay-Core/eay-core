@@ -33,8 +33,8 @@ pub struct KnowledgeEntry {
     /// Session that proposed it, for traceability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_session: Option<String>,
-    /// Computed on read, never stored.
-    #[serde(default, skip_serializing)]
+    /// Computed on read and returned by the API; stripped before writing the file.
+    #[serde(default)]
     pub stale: bool,
 }
 
@@ -124,6 +124,7 @@ fn render(entry: &KnowledgeEntry) -> String {
     let mut meta = serde_json::to_value(entry).unwrap_or_default();
     if let Some(o) = meta.as_object_mut() {
         o.remove("body");
+        o.remove("stale");
     }
     format!("---\n{meta}\n---\n# {}\n\n{}\n", entry.title, entry.body)
 }
@@ -447,7 +448,11 @@ mod tests {
 
         fs::write(dir.path().join("auth.rs"), "fn a() { changed() }").unwrap();
         crate::cortex::refresh_map(dir.path()).unwrap();
-        assert!(get_knowledge(dir.path(), &e.id).unwrap().unwrap().stale);
+        let stale = get_knowledge(dir.path(), &e.id).unwrap().unwrap();
+        assert!(stale.stale);
+        assert_eq!(serde_json::to_value(&stale).unwrap()["stale"], true, "the API sees it");
+        let file = std::fs::read_to_string(dir.path().join(".eay/cortex/knowledge/auth-flow.md")).unwrap();
+        assert!(!file.contains("stale"), "never written to disk: {file}");
 
         // Re-saving re-captures the hash and clears it.
         save_knowledge(
