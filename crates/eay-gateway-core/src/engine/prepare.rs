@@ -176,7 +176,7 @@ impl GatewayEngine {
             let mut text = p.instructions.trim().to_string();
             if let Some(root) = &project_root {
                 let cortex_hint = if cortex_active {
-                    " Project Cortex (below) indexes this project: consult it and cortex_search / cortex_get before list_dir, find_files, read_file or grep, and only open files when you need exact code."
+                    " Check Project Cortex (below) and the cortex tool before list_dir, find_files, read_file or grep."
                 } else {
                     ""
                 };
@@ -259,15 +259,22 @@ impl GatewayEngine {
     }
 }
 
-/// Refreshes the Map and renders the Core, or `None` when Cortex is disabled for the project or
-/// the folder cannot be indexed (the run then behaves exactly as without Cortex).
+/// Refreshes the Map and renders the Core, or `None` when Cortex is disabled, the project is below
+/// `min_files`, or the folder cannot be indexed (the run then behaves exactly as without Cortex).
 fn cortex_core_for(root: &std::path::Path) -> Option<String> {
     let settings = crate::cortex::load_settings(root);
     if !settings.enabled {
         return None;
     }
-    if let Err(e) = crate::cortex::refresh_map(root) {
-        tracing::warn!("cortex map refresh failed for {}: {e}", root.display());
+    // The Map stays fresh for the Cortex tab even when the project is too small to inject it.
+    let files = match crate::cortex::refresh_map(root) {
+        Ok((map, _)) => map.files.len(),
+        Err(e) => {
+            tracing::warn!("cortex map refresh failed for {}: {e}", root.display());
+            return None;
+        }
+    };
+    if files < settings.min_files {
         return None;
     }
     Some(crate::cortex::render_core(root, settings.core_budget_tokens))

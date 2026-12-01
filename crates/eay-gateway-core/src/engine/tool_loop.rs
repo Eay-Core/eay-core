@@ -409,9 +409,8 @@ impl GatewayEngine {
                             },
                             _ if srv_name == crate::cortex::CORTEX_SERVER => match &project_root {
                                 Some(root) => {
-                                    let (root, tool, args, session) =
-                                        (std::path::PathBuf::from(root), tool_name.to_string(), args.clone(), opts.session_id.clone());
-                                    tokio::task::spawn_blocking(move || crate::cortex::call_tool(&root, &tool, &args, session.as_deref()))
+                                    let (root, tool, args) = (std::path::PathBuf::from(root), tool_name.to_string(), args.clone());
+                                    tokio::task::spawn_blocking(move || crate::cortex::call_tool(&root, &tool, &args))
                                         .await
                                         .unwrap_or_else(|e| format!("Error: {e}"))
                                 }

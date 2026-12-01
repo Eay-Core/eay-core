@@ -4,3 +4,6 @@ node_modules
 docs/.vitepress/dist
 docs/.vitepress/cache
 .DS_Store
+
+# Local eay-gateway state for this checkout (sessions, Cortex index from dev runs)
+.eay/

@@ -1,5 +1,4 @@
-//! The Core (what is prepended to every prompt) and on-demand retrieval (`cortex_search`,
-//! `cortex_get`). The Core is rendered deterministically from saved files so that, when nothing
+//! The Core (what is prepended to every prompt) and on-demand retrieval (the `cortex` tool). The Core is rendered deterministically from saved files so that, when nothing
 //! changed, it is byte-identical across turns and provider prompt caching keeps applying.
 
 use super::{cortex_dir, list_knowledge, load_map, read_summary, write_atomic, CortexMap, KnowledgeEntry};
@@ -10,6 +9,9 @@ use std::path::Path;
 
 pub const SETTINGS_FILE: &str = "settings.json";
 pub const DEFAULT_CORE_BUDGET_TOKENS: usize = 3_000;
+/// Below this many indexed files the agent reads files directly for less than the Core and tool
+/// schema would cost, so Cortex stays out of the prompt.
+pub const DEFAULT_MIN_FILES: usize = 40;
 const MIN_BUDGET: usize = 500;
 const MAX_BUDGET: usize = 16_000;
 
@@ -24,6 +26,9 @@ pub struct CortexSettings {
     pub enabled: bool,
     #[serde(default = "default_budget")]
     pub core_budget_tokens: usize,
+    /// Inject Cortex only when the project has at least this many indexed files (0 = always).
+    #[serde(default = "default_min_files")]
+    pub min_files: usize,
     #[serde(default)]
     pub summaries_enabled: bool,
     #[serde(default = "default_daily_cap")]
@@ -39,6 +44,9 @@ fn yes() -> bool {
 fn default_budget() -> usize {
     DEFAULT_CORE_BUDGET_TOKENS
 }
+fn default_min_files() -> usize {
+    DEFAULT_MIN_FILES
+}
 fn default_daily_cap() -> u64 {
     200_000
 }
@@ -51,6 +59,7 @@ impl Default for CortexSettings {
         Self {
             enabled: true,
             core_budget_tokens: DEFAULT_CORE_BUDGET_TOKENS,
+            min_files: DEFAULT_MIN_FILES,
             summaries_enabled: false,
             summaries_daily_token_cap: default_daily_cap(),
             summaries_model: default_summary_model(),
@@ -73,6 +82,7 @@ pub fn update_settings(root: &Path, patch: &Value) -> Result<CortexSettings, Str
                 let n = v.as_u64().ok_or("core_budget_tokens must be a number")? as usize;
                 s.core_budget_tokens = n.clamp(MIN_BUDGET, MAX_BUDGET);
             }
+            "min_files" => s.min_files = v.as_u64().ok_or("min_files must be a number")?.min(1_000_000) as usize,
             "summaries_enabled" => s.summaries_enabled = v.as_bool().ok_or("summaries_enabled must be a boolean")?,
             "summaries_daily_token_cap" => s.summaries_daily_token_cap = v.as_u64().ok_or("summaries_daily_token_cap must be a number")?,
             "summaries_model" => {
@@ -94,8 +104,8 @@ pub fn render_core(root: &Path, budget_tokens: usize) -> String {
     let knowledge = list_knowledge(root);
     let budget_chars = budget_tokens * 4;
     let mut out = String::from(
-        "Compact, always-current index of this project (Project Cortex). Check it before reading files; \
-         use cortex_search / cortex_get for details. Entries marked (stale) changed since they were written: verify against the file.\n",
+        "Project index. Use the cortex tool for exact locations; never guess a path. \
+         (stale) = changed since written; verify.\n",
     );
 
     if !knowledge.is_empty() {
@@ -103,7 +113,7 @@ pub fn render_core(root: &Path, budget_tokens: usize) -> String {
         for k in &knowledge {
             let line = knowledge_line(k);
             if out.len() + line.len() > budget_chars * 6 / 10 {
-                out.push_str(&format!("- … {} more (cortex_search)\n", knowledge.len() - out.matches("\n- ").count()));
+                out.push_str(&format!("- … {} more (use cortex)\n", knowledge.len() - out.matches("\n- ").count()));
                 break;
             }
             out.push_str(&line);
@@ -114,7 +124,7 @@ pub fn render_core(root: &Path, budget_tokens: usize) -> String {
         out.push_str(&format!("\n## Map ({} files, {} symbols)\n", map.files.len(), map.symbol_count()));
         for line in map_overview(&map) {
             if out.len() + line.len() + 1 > budget_chars {
-                out.push_str("… (truncated; use cortex_search)\n");
+                out.push_str("… (truncated; use cortex)\n");
                 break;
             }
             out.push_str(&line);
@@ -129,6 +139,7 @@ fn knowledge_line(k: &KnowledgeEntry) -> String {
     format!("- [{}]{}{} {}: {}\n", k.kind, if k.pinned { " (pinned)" } else { "" }, if k.stale { " (stale)" } else { "" }, k.title, first)
 }
 
+/// One line per directory (files, top symbols), largest directories first, stable order.
 /// One line per directory (files, top symbols), largest directories first, stable order.
 fn map_overview(map: &CortexMap) -> Vec<String> {
     let mut dirs: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
@@ -316,7 +327,7 @@ mod tests {
         let dir = project();
         let core = render_core(dir.path(), 3_000);
         assert!(core.contains("[pitfall] (pinned) Token refresh: Never refresh tokens"));
-        assert!(core.contains("src/auth/ (1 files): refresh_token, Session"));
+        assert!(core.contains("src/auth/ (1 files): refresh_token, Session"), "{core}");
         assert_eq!(core, render_core(dir.path(), 3_000), "byte-identical when nothing changed");
         assert!(estimate_tokens(&render_core(dir.path(), 600)) <= 650);
     }
@@ -341,6 +352,9 @@ mod tests {
         let s = update_settings(dir.path(), &json!({ "enabled": false, "core_budget_tokens": 99_999 })).unwrap();
         assert_eq!((s.enabled, s.core_budget_tokens), (false, MAX_BUDGET));
         assert_eq!(load_settings(dir.path()), s);
+        assert_eq!(load_settings(dir.path()).min_files, DEFAULT_MIN_FILES);
+        assert_eq!(update_settings(dir.path(), &json!({ "min_files": 0 })).unwrap().min_files, 0);
+        assert!(update_settings(dir.path(), &json!({ "min_files": "x" })).is_err());
         assert!(update_settings(dir.path(), &json!({ "nope": 1 })).is_err());
         assert!(update_settings(dir.path(), &json!({ "enabled": "yes" })).is_err());
     }
