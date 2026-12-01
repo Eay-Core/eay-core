@@ -356,6 +356,8 @@ mod tests {
         assert!(run_git(root, &["init", "-b", "main"]).unwrap().status.success());
         assert!(run_git(root, &["config", "user.email", "t@eay.dev"]).unwrap().status.success());
         assert!(run_git(root, &["config", "user.name", "Test"]).unwrap().status.success());
+        // Windows runners default to autocrlf=true, which rewrites merged files with \r\n.
+        assert!(run_git(root, &["config", "core.autocrlf", "false"]).unwrap().status.success());
         fs::write(root.join("app.txt"), "v1\n").unwrap();
         assert!(run_git(root, &["add", "."]).unwrap().status.success());
         assert!(run_git(root, &["commit", "-m", "init"]).unwrap().status.success());

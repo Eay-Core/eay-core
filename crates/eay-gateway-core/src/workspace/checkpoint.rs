@@ -231,6 +231,8 @@ mod tests {
         assert!(run_git_env(root, &["init", "-b", "main"], &[]).unwrap().status.success());
         assert!(run_git_env(root, &["config", "user.email", "t@eay.dev"], &[]).unwrap().status.success());
         assert!(run_git_env(root, &["config", "user.name", "Test"], &[]).unwrap().status.success());
+        // Windows runners default to autocrlf=true, which rewrites restored files with \r\n.
+        assert!(run_git_env(root, &["config", "core.autocrlf", "false"], &[]).unwrap().status.success());
         fs::write(root.join("main.rs"), "fn main() { println!(\"v1\"); }\n").unwrap();
         assert!(run_git_env(root, &["add", "."], &[]).unwrap().status.success());
         assert!(run_git_env(root, &["commit", "-m", "init"], &[]).unwrap().status.success());
