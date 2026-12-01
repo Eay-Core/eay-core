@@ -2,6 +2,19 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.14.0 — 2026-12-01
+
+- **Project Cortex**: compact per-project index under `.eay/cortex/` (file Map, Knowledge entries, opt-in LLM file Summaries) injected into project runs within a token budget. One read-only `cortex` agent tool looks up a path, symbol or `knowledge/<id>`, or searches everything else. `save_memory` files Knowledge proposals for human review. Routes under `/gateway/projects/:id/cortex/*` cover status, rebuild, settings, search, Knowledge, proposals and summaries.
+- **eay-codemap**: new crate bundled in the gateway (no plugin install). Parses symbols in ~35 languages with tree-sitter, falling back to line patterns for SQL, OCaml and Julia. Resolves local imports from tsconfig paths, Cargo workspaces, `go.mod`, `composer.json`, `pubspec.yaml` and package layouts; uncertain imports are skipped, not guessed.
+- **Cortex graph**: `GET /gateway/projects/:id/cortex/graph` returns folder- and file-level import graphs (file level capped at 300 nodes). The `cortex` tool lists `imports` and `imported_by` for a file.
+- **Cortex usage comparison**: usage rows tag Cortex on/off, `cortex_runs` records file reads and Cortex calls, and project usage returns `cortex_comparison`. Send `x-eay-cortex: off` to run a request without Cortex.
+- **Benchmark script**: `scripts/cortex_bench.py` measures tokens, file reads and accuracy with Cortex on and off.
+- Skip Cortex in projects below `min_files` (default 40); the Map still refreshes.
+- Migrate `.eay/memory.md` and `metadata.cortex` into Knowledge on first rebuild.
+- Strip the Windows `\\?\` prefix from git checkpoint and worktree roots.
+- Return the Knowledge `stale` flag in the API.
+- Store Map `built_at` in whole seconds so it round-trips through JSON.
+
 ## v0.13.0 — 2026-11-29
 
 - **Isolated Per-Ticket Git Worktrees & 1-Click GitHub PRs:** ticket runs automatically provision an isolated worktree at `<repo>/.eay/worktrees/<KEY>` on branch `eay/<key>-<slug>` (`project_root_override` inherited by subagents), with `GET /tasks/:task_id/worktree`, 1-click merge + cleanup on `POST /approve`, and 1-click push + GitHub PR creation (`POST /tasks/:task_id/create-pr`).
