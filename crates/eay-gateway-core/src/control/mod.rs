@@ -2,6 +2,8 @@
 //! run the whole gateway and workspace. Offered only to runs of that agent. Outputs never carry
 //! secrets (API keys, OAuth credentials, virtual key values, MCP env/headers).
 
+mod change;
+
 use crate::engine::GatewayEngine;
 use crate::mcp::McpToolIndex;
 use crate::providers::{OAUTH_PROVIDERS, PROVIDERS};
@@ -125,6 +127,9 @@ fn specs() -> Vec<(&'static str, &'static str, Tier, Value)> {
         ("open_session", "Open an existing chat session by id (find it with list_sessions or search_sessions).", Tier::Ui,
             json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] })),
     ]
+    .into_iter()
+    .chain(change::specs().into_iter().map(|(n, d, p)| (n, d, Tier::Change, p)))
+    .collect()
 }
 
 pub fn tools() -> (Vec<Value>, McpToolIndex) {
@@ -144,11 +149,13 @@ pub fn call_tool(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value)
     let out = match tool {
         "set_theme" | "navigate" | "open_project" | "open_session" => match ui_action(engine, tool, args) {
             Ok(ui) => {
-                let message = format!("UI: {tool}");
-                let meta = crate::engine::ActivityMeta { action: Some("UI".into()), ui: Some(ui.clone()), ..Default::default() };
-                engine.activity.emit_with_meta(run_id, None, Some(ASSISTANT_AGENT), "ui_action", message, None, None, Some(meta));
+                change::emit(engine, run_id, ui.clone());
                 json!({ "ok": true, "sent": ui })
             }
+            Err(e) => return e,
+        },
+        _ if change::specs().iter().any(|s| s.0 == tool) => match change::call(engine, run_id, tool, args) {
+            Ok(v) => v,
             Err(e) => return e,
         },
         "overview" => overview(engine),
@@ -356,6 +363,9 @@ mod tests {
             for (name, _, tier, _) in specs() {
                 let r = index.get(&crate::mcp::encode_tool_name(SERVER, name)).unwrap();
                 assert_eq!(policy.permits(r), tier <= max, "{mode} / {name}");
+                // Approval keys off this: only reads and UI tools skip `manual_for_writes`.
+                assert_eq!(r.read_only, tier <= Tier::Ui, "{name}");
+                assert_eq!(policy.needs_approval(r.read_only), tier > Tier::Ui, "{name}");
             }
         }
         assert!(set_assistant_access(&e.store, Some("root"), None).is_err());
@@ -434,6 +444,40 @@ mod tests {
         assert!(call_tool(&e, "run1", "navigate", &json!({ "page": "nope" })).starts_with("Error"));
         assert!(call_tool(&e, "run1", "open_session", &json!({ "id": "missing" })).starts_with("No session"));
         assert!(rx.try_recv().is_err(), "bad input must not send events");
+    }
+
+    #[test]
+    fn change_tools_validate_and_never_touch_the_assistant() {
+        let (e, _d) = engine();
+        seed_assistant(&e.store).unwrap();
+        let run = |tool: &str, args: Value| call_tool(&e, "r", tool, &args);
+        assert!(run("set_pref", json!({ "key": "eay_secret_v1", "value": 1 })).starts_with("Error"));
+        assert!(run("set_pref", json!({ "key": "eay_project_order_v1", "value": ["p1"] })).contains("\"ok\":true"));
+        assert_eq!(e.store.workspace_prefs()["eay_project_order_v1"], json!(["p1"]));
+
+        let palette: serde_json::Map<String, Value> = change::PALETTE_KEYS.iter().map(|k| (k.to_string(), json!("#112233"))).collect();
+        let mut bad = palette.clone();
+        bad.insert("accent".into(), json!("blue"));
+        assert!(run("save_custom_theme", json!({ "name": "Ocean", "is_dark": true, "palette": bad })).contains("palette.accent"));
+        assert!(!e.store.workspace_prefs().contains_key("eay_workspace_custom_themes_v1"), "invalid theme must not be stored");
+        let mut rx = e.activity.subscribe();
+        let out = run("save_custom_theme", json!({ "name": "Ocean Night", "is_dark": true, "palette": palette }));
+        assert!(out.contains("custom-ocean-night"), "{out}");
+        run("save_custom_theme", json!({ "name": "Ocean Night", "is_dark": false, "palette": palette, "apply": false }));
+        let themes = e.store.workspace_prefs()["eay_workspace_custom_themes_v1"].clone();
+        assert_eq!(themes.as_array().unwrap().len(), 1, "same name updates in place");
+        assert_eq!(themes[0]["isDark"], false);
+        let kinds: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|ev| ev.meta.unwrap().ui.unwrap()["kind"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(kinds, ["reload_prefs", "set_theme", "reload_prefs"]);
+
+        assert!(run("toggle_agent", json!({ "name": ASSISTANT_AGENT })).contains("cannot change its own"));
+        assert!(e.store.get_agent(ASSISTANT_AGENT).unwrap().enabled);
+        assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b"] })).contains("god mode"));
+        e.store.save_combo("fast", &["x/y".into()]).unwrap();
+        assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b", " "] })).contains("\"ok\":true"));
+        assert_eq!(e.store.list_combos()["fast"], ["a/b"]);
     }
 
     #[test]
