@@ -15,38 +15,103 @@ pub const KNOWLEDGE: &str = include_str!("knowledge.md");
 
 const MAX_SESSIONS: i64 = 500;
 
+/// What a tool needs before the assistant may use it; modes unlock tiers in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Tier {
+    Read,
+    /// Changes only what the user sees (theme, page); never server data.
+    Ui,
+    Change,
+    /// Create and delete.
+    God,
+}
+
+pub const MODES: [&str; 3] = ["read_only", "standard", "god"];
+pub const APPROVALS: [&str; 3] = ["auto", "manual_for_writes", "manual"];
+
+fn mode_tier(mode: &str) -> Tier {
+    match mode {
+        "god" => Tier::God,
+        "read_only" => Tier::Ui,
+        _ => Tier::Change,
+    }
+}
+
+/// The assistant's `(mode, approval)`, from settings, defaulting to `standard` + `manual_for_writes`.
+pub fn assistant_access(store: &crate::store::GatewayStore) -> (String, String) {
+    let pick = |key: &str, allowed: &[&str], default: &str| {
+        store.get_setting(key).filter(|v| allowed.contains(&v.as_str())).unwrap_or_else(|| default.to_string())
+    };
+    (pick("assistant_mode", &MODES, "standard"), pick("assistant_approval", &APPROVALS, "manual_for_writes"))
+}
+
+pub fn set_assistant_access(store: &crate::store::GatewayStore, mode: Option<&str>, approval: Option<&str>) -> Result<(), String> {
+    if let Some(m) = mode {
+        if !MODES.contains(&m) {
+            return Err(format!("unknown assistant mode '{m}'; use read_only, standard or god"));
+        }
+        store.set_setting("assistant_mode", m)?;
+    }
+    if let Some(a) = approval {
+        if !APPROVALS.contains(&a) {
+            return Err(format!("unknown approval '{a}'; use auto, manual_for_writes or manual"));
+        }
+        store.set_setting("assistant_approval", a)?;
+    }
+    Ok(())
+}
+
+/// The policy every `eay-assistant` run uses, built from settings at run time so editing the agent
+/// record can never widen it: tools above the mode's tier are denied by name.
+pub fn assistant_policy(store: &crate::store::GatewayStore) -> crate::mcp::ToolPolicy {
+    let (mode, approval) = assistant_access(store);
+    let max = mode_tier(&mode);
+    let deny = specs().into_iter().filter(|s| s.2 > max).map(|s| format!("{SERVER}/{}", s.0)).collect();
+    crate::mcp::ToolPolicy { approval: Some(approval), deny, ..Default::default() }
+}
+
+/// Refuses any change aimed at the assistant itself, in every mode; only a person may do that.
+pub fn guard_self(target: &str) -> Result<(), String> {
+    if target.trim() == ASSISTANT_AGENT {
+        return Err("The assistant cannot change its own configuration. Ask the user to use the Assistant settings page.".into());
+    }
+    Ok(())
+}
+
 /// Creates `eay-assistant` on first boot; an existing one (with the user's model choice) is kept.
 pub fn seed_assistant(store: &crate::store::GatewayStore) -> Result<(), String> {
     if store.get_agent(ASSISTANT_AGENT).is_some() {
         return Ok(());
     }
-    let policy = crate::mcp::ToolPolicy { approval: Some("manual_for_writes".into()), ..Default::default() };
-    store.save_agent(ASSISTANT_AGENT, "EAY Workspace Assistant", "auto", &[], KNOWLEDGE, None, None, &policy, true, &[]).map(|_| ())
+    // Its real policy comes from `assistant_policy` at run time; the stored one is unused.
+    store
+        .save_agent(ASSISTANT_AGENT, "EAY Workspace Assistant", "auto", &[], KNOWLEDGE, None, None, &Default::default(), true, &[])
+        .map(|_| ())
 }
 
-/// `(name, description, read_only, parameters)` for every tool.
-fn specs() -> Vec<(&'static str, &'static str, bool, Value)> {
+/// `(name, description, tier, parameters)` for every tool.
+fn specs() -> Vec<(&'static str, &'static str, Tier, Value)> {
     let none = json!({ "type": "object", "properties": {} });
     let query = |d: &str| json!({ "type": "object", "properties": { "query": { "type": "string", "description": d } } });
     vec![
-        ("overview", "Snapshot of the whole setup: request/token totals, connected providers, routing strategy and counts of agents, combos, skills, MCP servers, projects and sessions.", true, none.clone()),
-        ("list_providers", "Connected providers and their status (enabled, has key, last error, latency) plus the order `auto` tries them. Never returns keys or tokens.", true, none.clone()),
-        ("list_models", "Model ids usable right now: auto modes, combos, then each connected provider's models.", true,
+        ("overview", "Snapshot of the whole setup: request/token totals, connected providers, routing strategy and counts of agents, combos, skills, MCP servers, projects and sessions.", Tier::Read, none.clone()),
+        ("list_providers", "Connected providers and their status (enabled, has key, last error, latency) plus the order `auto` tries them. Never returns keys or tokens.", Tier::Read, none.clone()),
+        ("list_models", "Model ids usable right now: auto modes, combos, then each connected provider's models.", Tier::Read,
             json!({ "type": "object", "properties": { "provider": { "type": "string", "description": "Only this provider id (for example `claude`, `openai`)." } } })),
-        ("list_combos", "Saved combos and the models each one tries, in order.", true, none.clone()),
-        ("list_agents", "Saved agents: name, description, model, skills, MCP servers, enabled.", true, none.clone()),
-        ("list_skills", "Installed skills: name, description, enabled, source.", true, none.clone()),
-        ("list_mcp_servers", "External MCP servers: name, transport, enabled.", true, none),
-        ("get_usage", "Usage totals plus the most recent requests (provider, model, tokens, status).", true,
+        ("list_combos", "Saved combos and the models each one tries, in order.", Tier::Read, none.clone()),
+        ("list_agents", "Saved agents: name, description, model, skills, MCP servers, enabled.", Tier::Read, none.clone()),
+        ("list_skills", "Installed skills: name, description, enabled, source.", Tier::Read, none.clone()),
+        ("list_mcp_servers", "External MCP servers: name, transport, enabled.", Tier::Read, none),
+        ("get_usage", "Usage totals plus the most recent requests (provider, model, tokens, status).", Tier::Read,
             json!({ "type": "object", "properties": { "recent": { "type": "integer", "description": "How many recent requests (0-50, default 10)." } } })),
-        ("list_projects", "Projects (id, name, folder). Pass `query` to find one by name; every word must match.", true, query("Part of the project name.")),
-        ("get_prefs", "Workspace prefs. Without `key`: the keys and their sizes. With `key`: that value.", true,
+        ("list_projects", "Projects (id, name, folder). Pass `query` to find one by name; every word must match.", Tier::Read, query("Part of the project name.")),
+        ("get_prefs", "Workspace prefs. Without `key`: the keys and their sizes. With `key`: that value.", Tier::Read,
             json!({ "type": "object", "properties": { "key": { "type": "string" } } })),
-        ("list_sessions", "Chat sessions, newest first: id, title, project, message count, updated time. Metadata only, never message content.", true,
+        ("list_sessions", "Chat sessions, newest first: id, title, project, message count, updated time. Metadata only, never message content.", Tier::Read,
             json!({ "type": "object", "properties": {
                 "project": { "type": "string", "description": "Project id or name to filter by." },
                 "limit": { "type": "integer", "description": "1-100, default 30." } } })),
-        ("search_sessions", "Sessions whose title matches `query` (every word must match). Metadata only.", true, query("Words from the session title.")),
+        ("search_sessions", "Sessions whose title matches `query` (every word must match). Metadata only.", Tier::Read, query("Words from the session title.")),
     ]
 }
 
@@ -54,9 +119,9 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
     let mut index = McpToolIndex::default();
     let defs = specs()
         .into_iter()
-        .map(|(name, description, read_only, parameters)| {
+        .map(|(name, description, tier, parameters)| {
             json!({ "type": "function", "function": {
-                "name": index.insert_with(SERVER, name, read_only), "description": description, "parameters": parameters } })
+                "name": index.insert_with(SERVER, name, tier <= Tier::Ui), "description": description, "parameters": parameters } })
         })
         .collect();
     (defs, index)
@@ -222,6 +287,29 @@ mod tests {
     }
 
     #[test]
+    fn each_mode_offers_exactly_its_tiers() {
+        let (e, _d) = engine();
+        let (_, index) = tools();
+        for (mode, max) in [("read_only", Tier::Ui), ("standard", Tier::Change), ("god", Tier::God)] {
+            set_assistant_access(&e.store, Some(mode), None).unwrap();
+            let policy = assistant_policy(&e.store);
+            for (name, _, tier, _) in specs() {
+                let r = index.get(&crate::mcp::encode_tool_name(SERVER, name)).unwrap();
+                assert_eq!(policy.permits(r), tier <= max, "{mode} / {name}");
+            }
+        }
+        assert!(set_assistant_access(&e.store, Some("root"), None).is_err());
+        assert!(set_assistant_access(&e.store, None, Some("never")).is_err());
+    }
+
+    #[test]
+    fn defaults_to_standard_with_approval_for_writes() {
+        let (e, _d) = engine();
+        assert_eq!(assistant_access(&e.store), ("standard".into(), "manual_for_writes".into()));
+        assert!(guard_self(ASSISTANT_AGENT).is_err() && guard_self("coder").is_ok());
+    }
+
+    #[test]
     fn assistant_is_seeded_once_and_cannot_be_deleted() {
         let (e, _d) = engine();
         seed_assistant(&e.store).unwrap();
@@ -231,6 +319,7 @@ mod tests {
         seed_assistant(&e.store).unwrap();
         assert_eq!(e.store.get_agent(ASSISTANT_AGENT).unwrap().model, "cc/some-model", "reseed keeps the user's choice");
         assert!(e.store.delete_agent(ASSISTANT_AGENT).is_err());
+        assert!(e.store.toggle_agent(ASSISTANT_AGENT).is_err());
         assert!(e.store.get_agent(ASSISTANT_AGENT).is_some());
     }
 

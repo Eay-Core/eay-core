@@ -178,3 +178,51 @@ pub async fn handle_delete_session(State(engine): State<GatewayEngine>, Path(id)
 fn default_true() -> bool {
     true
 }
+
+/// The workspace assistant's settings: access mode, approval and model (agent model id or combo).
+pub async fn handle_get_assistant(State(engine): State<GatewayEngine>) -> Json<Value> {
+    Json(assistant_json(&engine))
+}
+
+fn assistant_json(engine: &GatewayEngine) -> Value {
+    use eay_gateway_core::control;
+    let (mode, approval) = control::assistant_access(&engine.store);
+    let model = engine.store.get_agent(control::ASSISTANT_AGENT).map(|a| a.model).unwrap_or_else(|| "auto".into());
+    json!({ "agent": control::ASSISTANT_AGENT, "mode": mode, "approval": approval, "model": model,
+            "modes": control::MODES, "approvals": control::APPROVALS })
+}
+
+#[derive(Deserialize)]
+pub struct AssistantPayload {
+    mode: Option<String>,
+    approval: Option<String>,
+    model: Option<String>,
+}
+
+pub async fn handle_put_assistant(
+    State(engine): State<GatewayEngine>,
+    Json(p): Json<AssistantPayload>,
+) -> Result<Json<Value>, GatewayError> {
+    use eay_gateway_core::control;
+    control::set_assistant_access(&engine.store, p.mode.as_deref(), p.approval.as_deref()).map_err(GatewayError::BadRequest)?;
+    if let Some(model) = p.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        control::seed_assistant(&engine.store).map_err(GatewayError::Internal)?;
+        let a = engine.store.get_agent(control::ASSISTANT_AGENT).ok_or_else(|| GatewayError::Internal("assistant missing".into()))?;
+        engine
+            .store
+            .save_agent(
+                &a.name,
+                &a.description,
+                model,
+                &a.skills,
+                &a.personality,
+                a.temperature,
+                a.max_tokens,
+                &a.tool_policy,
+                true,
+                &a.mcp,
+            )
+            .map_err(GatewayError::BadRequest)?;
+    }
+    Ok(Json(assistant_json(&engine)))
+}
