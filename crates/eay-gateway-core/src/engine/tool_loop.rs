@@ -441,7 +441,7 @@ impl GatewayEngine {
                                 }
                                 None => "No project is attached to this session.".into(),
                             },
-                            _ if srv_name == crate::control::SERVER => crate::control::call_tool(self, tool_name, &args),
+                            _ if srv_name == crate::control::SERVER => crate::control::call_tool(self, run_id, tool_name, &args),
                             _ if srv_name == SKILLS_SERVER => {
                                 let skill_name = args["name"].as_str().unwrap_or("").trim();
                                 match self.store.get_skill(skill_name).filter(|s| s.enabled) {

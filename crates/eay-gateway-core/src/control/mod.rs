@@ -14,6 +14,8 @@ pub const ASSISTANT_AGENT: &str = "eay-assistant";
 pub const KNOWLEDGE: &str = include_str!("knowledge.md");
 
 const MAX_SESSIONS: i64 = 500;
+/// Top-level pages of eay-workspace (its router paths).
+const PAGES: [&str; 9] = ["workspace", "projects", "tasks", "agents", "activity", "skills", "mcp", "github", "gateway"];
 
 /// What a tool needs before the assistant may use it; modes unlock tiers in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,6 +114,16 @@ fn specs() -> Vec<(&'static str, &'static str, Tier, Value)> {
                 "project": { "type": "string", "description": "Project id or name to filter by." },
                 "limit": { "type": "integer", "description": "1-100, default 30." } } })),
         ("search_sessions", "Sessions whose title matches `query` (every word must match). Metadata only.", Tier::Read, query("Words from the session title.")),
+        ("set_theme", "Switch the workspace theme. Use an id from the theme list in the UI context.", Tier::Ui,
+            json!({ "type": "object", "properties": { "theme": { "type": "string" } }, "required": ["theme"] })),
+        ("navigate", "Open a page of the workspace app.", Tier::Ui,
+            json!({ "type": "object", "properties": {
+                "page": { "type": "string", "enum": PAGES },
+                "project_id": { "type": "string", "description": "For `projects` and `tasks`." },
+                "tab": { "type": "string", "description": "Sub-tab of `projects` or `gateway`, if any." } }, "required": ["page"] })),
+        ("open_project", "Find a project by name or id and open it in a new chat session.", Tier::Ui, query("Project name or id.")),
+        ("open_session", "Open an existing chat session by id (find it with list_sessions or search_sessions).", Tier::Ui,
+            json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] })),
     ]
 }
 
@@ -127,8 +139,18 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
     (defs, index)
 }
 
-pub fn call_tool(engine: &GatewayEngine, tool: &str, args: &Value) -> String {
+/// Runs one tool. `run_id` tags the `ui_action` events UI tools send.
+pub fn call_tool(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> String {
     let out = match tool {
+        "set_theme" | "navigate" | "open_project" | "open_session" => match ui_action(engine, tool, args) {
+            Ok(ui) => {
+                let message = format!("UI: {tool}");
+                let meta = crate::engine::ActivityMeta { action: Some("UI".into()), ui: Some(ui.clone()), ..Default::default() };
+                engine.activity.emit_with_meta(run_id, None, Some(ASSISTANT_AGENT), "ui_action", message, None, None, Some(meta));
+                json!({ "ok": true, "sent": ui })
+            }
+            Err(e) => return e,
+        },
         "overview" => overview(engine),
         "list_providers" => list_providers(engine),
         "list_models" => list_models(engine, args["provider"].as_str()),
@@ -161,6 +183,44 @@ pub fn call_tool(engine: &GatewayEngine, tool: &str, args: &Value) -> String {
         _ => return format!("Error: unknown eay_control tool `{tool}`"),
     };
     serde_json::to_string(&out).unwrap_or_default()
+}
+
+/// The `ui_action` payload for a UI tool, or a message for the model when the input is wrong.
+fn ui_action(engine: &GatewayEngine, tool: &str, args: &Value) -> Result<Value, String> {
+    let arg = |k: &str| args[k].as_str().map(str::trim).filter(|v| !v.is_empty());
+    match tool {
+        // The workspace owns the theme list (built-in + custom) and ignores ids it does not know.
+        "set_theme" => Ok(json!({ "kind": "set_theme", "theme": arg("theme").ok_or("Error: `theme` is required")? })),
+        "navigate" => {
+            let page =
+                arg("page").filter(|p| PAGES.contains(p)).ok_or_else(|| format!("Error: `page` must be one of {}", PAGES.join(", ")))?;
+            Ok(json!({ "kind": "navigate", "page": page, "project_id": arg("project_id"), "tab": arg("tab") }))
+        }
+        "open_project" => {
+            let q = arg("query").ok_or("Error: `query` is required")?;
+            let all = engine.store.list_projects();
+            let hits: Vec<_> = match all.iter().find(|p| p.id == q) {
+                Some(p) => vec![p],
+                None => all.iter().filter(|p| matches(&p.name, q)).collect(),
+            };
+            match hits.as_slice() {
+                [p] => Ok(json!({ "kind": "open_project", "project_id": p.id, "name": p.name, "new_session": true })),
+                [] => Err(format!("No project matches `{q}`. Use list_projects to see them all.")),
+                many => Err(format!(
+                    "Several projects match `{q}`; ask the user which one: {}",
+                    serde_json::to_string(&many.iter().map(|p| json!({ "id": p.id, "name": p.name })).collect::<Vec<_>>())
+                        .unwrap_or_default()
+                )),
+            }
+        }
+        _ => {
+            let id = arg("id").ok_or("Error: `id` is required")?;
+            match engine.store.get_workspace_session(id) {
+                Some(s) => Ok(json!({ "kind": "open_session", "session_id": id, "project_id": s["projectId"] })),
+                None => Err(format!("No session with id `{id}`.")),
+            }
+        }
+    }
 }
 
 /// Every whitespace-separated word of `query` appears in `text`, case-insensitive.
@@ -336,12 +396,44 @@ mod tests {
         s.save_project(None, "Alpha App", "", &Value::Null, None).unwrap();
         let (defs, _) = tools();
         assert_eq!(defs.len(), specs().len());
-        for (name, ..) in specs() {
-            let out = call_tool(&e, name, &json!({}));
+        for (name, ..) in specs().into_iter().filter(|s| s.2 == Tier::Read) {
+            let out = call_tool(&e, "run", name, &json!({}));
             assert!(!out.starts_with("Error"), "{name}: {out}");
             assert!(!out.contains("SECRET"), "{name} leaked a secret: {out}");
             assert!(!out.contains(&vk), "{name} leaked the virtual key");
         }
+    }
+
+    #[test]
+    fn ui_tools_send_one_event_each() {
+        let (e, _d) = engine();
+        let a = e.store.save_project(None, "Alpha App", "", &Value::Null, None).unwrap();
+        e.store.save_project(None, "Alpha Docs", "", &Value::Null, None).unwrap();
+        e.store.save_workspace_session("s1", &json!({ "id": "s1", "title": "t", "projectId": a.id, "updatedAt": 1 })).unwrap();
+        let mut rx = e.activity.subscribe();
+        let cases = [
+            ("set_theme", json!({ "theme": "paper-studio" }), json!({ "kind": "set_theme", "theme": "paper-studio" })),
+            ("navigate", json!({ "page": "skills" }), json!({ "kind": "navigate", "page": "skills", "project_id": null, "tab": null })),
+            (
+                "open_project",
+                json!({ "query": "alpha app" }),
+                json!({ "kind": "open_project", "project_id": a.id, "name": "Alpha App", "new_session": true }),
+            ),
+            ("open_session", json!({ "id": "s1" }), json!({ "kind": "open_session", "session_id": "s1", "project_id": a.id })),
+        ];
+        for (tool, args, want) in cases {
+            let out = call_tool(&e, "run1", tool, &args);
+            assert!(out.contains("\"ok\":true"), "{tool}: {out}");
+            let ev = rx.try_recv().unwrap();
+            assert_eq!((ev.phase.as_str(), ev.id.as_str()), ("ui_action", "run1"));
+            assert_eq!(ev.meta.unwrap().ui.unwrap(), want, "{tool}");
+            assert!(rx.try_recv().is_err(), "{tool} sent more than one event");
+        }
+        let ambiguous = call_tool(&e, "run1", "open_project", &json!({ "query": "alpha" }));
+        assert!(ambiguous.contains("Alpha Docs") && ambiguous.contains("Alpha App"), "{ambiguous}");
+        assert!(call_tool(&e, "run1", "navigate", &json!({ "page": "nope" })).starts_with("Error"));
+        assert!(call_tool(&e, "run1", "open_session", &json!({ "id": "missing" })).starts_with("No session"));
+        assert!(rx.try_recv().is_err(), "bad input must not send events");
     }
 
     #[test]
@@ -360,13 +452,13 @@ mod tests {
         save("s2", "other", None);
         save("s3", &a.id, Some("assistant"));
 
-        let found: Value = serde_json::from_str(&call_tool(&e, "list_projects", &json!({ "query": "alpha" }))).unwrap();
+        let found: Value = serde_json::from_str(&call_tool(&e, "run", "list_projects", &json!({ "query": "alpha" }))).unwrap();
         assert_eq!(found["projects"].as_array().unwrap().len(), 1);
-        let listed: Value = serde_json::from_str(&call_tool(&e, "list_sessions", &json!({ "project": "alpha app" }))).unwrap();
+        let listed: Value = serde_json::from_str(&call_tool(&e, "run", "list_sessions", &json!({ "project": "alpha app" }))).unwrap();
         let ids: Vec<&str> = listed["sessions"].as_array().unwrap().iter().filter_map(|s| s["id"].as_str()).collect();
         assert_eq!(ids, ["s1"], "filters by project name and hides assistant threads");
         assert_eq!(listed["sessions"][0]["messages"], 2);
-        let hit: Value = serde_json::from_str(&call_tool(&e, "search_sessions", &json!({ "query": "CHAT s2" }))).unwrap();
+        let hit: Value = serde_json::from_str(&call_tool(&e, "run", "search_sessions", &json!({ "query": "CHAT s2" }))).unwrap();
         assert_eq!(hit["sessions"][0]["id"], "s2");
     }
 }
