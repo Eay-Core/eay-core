@@ -11,6 +11,9 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 - **Standard-mode tools**: `set_pref` (synced keys only), `save_custom_theme` (validated palette), `toggle_agent`/`toggle_skill`/`toggle_mcp_server`, `save_combo` for existing combos (#70).
 - **God-mode tools**: create/delete projects, sessions, combos, MCP servers and custom themes (#71).
 
+### Changed
+- **Antigravity models**: Gemini 4 Hydrogen / Carbon / Neon and Claude 5.5 via Antigravity. Chat now sends the ids `fetchAvailableModels` lists unchanged (the old `(level)` suffix returns 404); `gemini-3.8-flash-*` maps to `gemini-3.8-flash-tiered`. Default model is `gemini-4-hydrogen-medium` (all plans).
+
 ## [0.14.1] - 2026-12-03
 
 ### Changed

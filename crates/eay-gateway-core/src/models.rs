@@ -271,8 +271,10 @@ mod tests {
         #[test]
         fn reads_antigravity_model_maps_without_internal_models() {
             assert_eq!(
-                parse_model_ids(&json!({"models":{"gemini-3.8-flash-medium":{},"tab_flash":{"isInternal":true}}})),
-                vec!["gemini-3.8-flash-medium"]
+                parse_model_ids(
+                    &json!({"models":{"gemini-4-hydrogen-medium":{},"gemini-4-neon-disabled":{},"tab_flash":{"isInternal":true}}})
+                ),
+                vec!["gemini-4-hydrogen-medium"]
             );
         }
     }

@@ -146,27 +146,14 @@ pub async fn complete_antigravity_flow(
     Ok(())
 }
 
-/// Antigravity's own model names (e.g. `gemini-4-carbon-high(high)`).
+/// The model name Antigravity's chat endpoint expects. Since the Gemini 4 release it takes the ids
+/// `fetchAvailableModels` lists, unchanged (`gemini-4-hydrogen-medium`); a `(level)` suffix is a 404.
+/// Only names that were renamed upstream are mapped.
 pub fn ag_upstream_model(model: &str) -> String {
-    let tiered = ["gemini-3.7-flash", "gemini-3.6-flash"];
-    for lvl in ["high", "medium", "low"] {
-        if let Some(base) = model.strip_suffix(&format!("-{lvl}")) {
-            if base == "gemini-3.1-pro" && lvl == "high" {
-                return "gemini-pro-agent".into();
-            }
-            if tiered.contains(&base) {
-                return format!("{base}-tiered({lvl})");
-            }
-            if base.starts_with("gpt-oss") || base == "gemini-3.8-flash" {
-                return model.into();
-            }
-            return format!("{model}({lvl})");
-        }
-    }
     match model {
-        "gemini-3.8-flash" => "gemini-3.8-flash-medium".into(),
-        "gemini-4-carbon" => format!("{model}-medium(medium)"),
-        "claude-sonnet-5-5" | "claude-opus-5-5" => format!("{model}-high(high)"),
+        // 3.8 Flash is now one tiered model; the level comes from the thinking config.
+        m if m == "gemini-3.8-flash" || m.starts_with("gemini-3.8-flash-") => "gemini-3.8-flash-tiered".into(),
+        "gemini-4-carbon" | "gemini-4-hydrogen" | "gemini-4-neon" | "claude-sonnet-5-5" | "claude-opus-5-5" => format!("{model}-medium"),
         _ => model.into(),
     }
 }
