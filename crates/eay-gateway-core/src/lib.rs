@@ -3,6 +3,7 @@
 //! The HTTP server lives in the `eay-gateway` crate; embed this crate to run routing in-process.
 
 pub mod cipher;
+pub mod control;
 pub mod cortex;
 pub mod engine;
 pub mod github;

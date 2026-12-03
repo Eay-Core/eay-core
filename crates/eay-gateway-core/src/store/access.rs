@@ -424,12 +424,18 @@ impl GatewayStore {
     }
 
     pub fn delete_agent(&self, name: &str) -> Result<bool, String> {
+        if name == crate::control::ASSISTANT_AGENT {
+            return Err("The workspace assistant is built in and cannot be deleted".into());
+        }
         let conn = self.conn.lock();
         let rows = conn.execute("DELETE FROM agents WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
         Ok(rows > 0)
     }
 
     pub fn toggle_agent(&self, name: &str) -> Result<AgentProfile, String> {
+        if name == crate::control::ASSISTANT_AGENT {
+            return Err("The workspace assistant is built in and cannot be turned off".into());
+        }
         let conn = self.conn.lock();
         conn.execute("UPDATE agents SET enabled = 1 - enabled, updated_at = ?1 WHERE name = ?2", params![now(), name])
             .map_err(|e| e.to_string())?;

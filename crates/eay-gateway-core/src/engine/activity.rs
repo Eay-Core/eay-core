@@ -44,6 +44,9 @@ pub struct ActivityMeta {
     pub steps: Option<Vec<PlanStep>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<i64>,
+    /// `ui_action` events: what the workspace should do (`{ "kind": "set_theme", ... }`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ui: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -823,6 +826,7 @@ pub fn build_tool_activity_meta(tool_name: &str, args: &Value) -> (ActivityMeta,
         output_preview: None,
         steps: None,
         duration_ms: None,
+        ui: None,
     };
     (meta, msg)
 }

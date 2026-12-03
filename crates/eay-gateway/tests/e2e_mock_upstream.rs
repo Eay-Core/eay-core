@@ -88,6 +88,25 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
         let finish = if tool_result.is_some() { "stop" } else { "tool_calls" };
         return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
     }
+    // "CHAIN:<name>" is the assistant chaining two eay_control tools: find the project, then its sessions.
+    if let Some(name) = user_text.strip_prefix("CHAIN:") {
+        let tool_msgs: Vec<&Value> = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").collect();
+        let call = |id: &str, tool: &str, args: Value| {
+            json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": id, "type": "function",
+                "function": { "name": format!("mcp__eay_control__{tool}"), "arguments": args.to_string() } }] })
+        };
+        let (delta, finish) = match tool_msgs.as_slice() {
+            [] => (call("call_p", "list_projects", json!({ "query": name.trim() })), "tool_calls"),
+            [projects] => {
+                let parsed: Value = serde_json::from_str(projects["content"].as_str().unwrap_or("{}")).unwrap_or_default();
+                (call("call_s", "list_sessions", json!({ "project": parsed["projects"][0]["id"] })), "tool_calls")
+            }
+            [.., last] => {
+                (json!({ "role": "assistant", "content": format!("sessions: {}", last["content"].as_str().unwrap_or("")) }), "stop")
+            }
+        };
+        return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
+    }
     // "which files use <path>" asks for importers; answers from cortex `imported_by` without grep.
     if let Some(target) = user_text.strip_prefix("which files use ") {
         let delta = match &tool_result {
@@ -1229,4 +1248,56 @@ async fn cortex_graph_endpoint_and_imported_by_answer_without_grep() {
         .collect();
     assert!(called.iter().any(|n| n == "mcp__eay_cortex__cortex"), "expected cortex tool call: {called:?}");
     assert!(called.iter().all(|n| !n.contains("eay_project")), "no grep/file tools allowed: {called:?}");
+}
+
+#[tokio::test]
+async fn workspace_assistant_chains_control_tools() {
+    let (base, seen) = start_upstream().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = GatewayEngine::new(GatewayStore::new(dir.path()).unwrap());
+    engine.store.connect_provider("deepseek", "sk-test", Some(&format!("{base}/ok/v1"))).unwrap();
+    engine.store.set_provider_models("deepseek", &["mock-model".to_string()]).unwrap();
+    engine.store.set_setting("provider_priority", &json!(["deepseek"]).to_string()).unwrap();
+    eay_gateway::core::control::seed_assistant(&engine.store).unwrap();
+    let project = engine.store.save_project(None, "Alpha App", "", &Value::Null, None).unwrap();
+    let session = json!({ "id": "s1", "title": "Fix login", "projectId": project.id, "updatedAt": 1000, "messages": [] });
+    engine.store.save_workspace_session("s1", &session).unwrap();
+    let app = gateway_router(engine);
+
+    let (st, body) = post_raw(
+        &app,
+        "/v1/chat/completions",
+        json!({ "model": "agent/eay-assistant", "messages": [{ "role": "user", "content": "CHAIN: alpha" }] }),
+        &[],
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let reply = serde_json::from_str::<Value>(&body).unwrap()["choices"][0]["message"]["content"].as_str().unwrap().to_string();
+    assert!(reply.contains("Fix login"), "{reply}");
+    // A normal run (no assistant agent) is never offered eay_control.
+    post_raw(&app, "/v1/chat/completions", json!({ "model": "auto", "messages": hello() }), &[]).await;
+    let last = seen.lock().unwrap().last().unwrap().clone();
+    assert!(!last.to_string().contains("eay_control"), "eay_control leaked to a normal run");
+}
+
+#[tokio::test]
+async fn assistant_settings_round_trip_and_limit_tools() {
+    let gw = gateway(false).await;
+    let req = |method: &str, uri: &str, body: Value| {
+        Request::builder().method(method).uri(uri).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    };
+    let get = gw.app.clone().oneshot(req("GET", "/gateway/assistant", json!({}))).await.unwrap();
+    let cur: Value = serde_json::from_slice(&get.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!((cur["mode"].as_str(), cur["approval"].as_str()), (Some("standard"), Some("manual_for_writes")));
+
+    let put = gw.app.clone().oneshot(req("PUT", "/gateway/assistant", json!({ "mode": "read_only", "model": "auto" }))).await.unwrap();
+    assert_eq!(put.status(), StatusCode::OK);
+    let bad = gw.app.clone().oneshot(req("PUT", "/gateway/assistant", json!({ "mode": "root" }))).await.unwrap();
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+    let toggle = gw.app.clone().oneshot(req("PATCH", "/gateway/agents/eay-assistant/toggle", json!({}))).await.unwrap();
+    assert_eq!(toggle.status(), StatusCode::BAD_REQUEST, "assistant must not be toggled off");
+
+    post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "agent/eay-assistant", "messages": hello() }), &[]).await;
+    let offered = gw.seen.lock().unwrap().last().unwrap()["tools"].to_string();
+    assert!(offered.contains("mcp__eay_control__list_projects"), "{offered}");
 }

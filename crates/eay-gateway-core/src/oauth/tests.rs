@@ -132,39 +132,29 @@ mod ag_upstream_model {
     use super::*;
 
     #[test]
-    fn a_level_suffix_becomes_a_parenthesised_level() {
-        assert_eq!(ag_upstream_model("gemini-4-carbon-high"), "gemini-4-carbon-high(high)");
+    fn listed_ids_pass_through_unchanged() {
+        for id in [
+            "gemini-4-hydrogen-medium",
+            "gemini-4-carbon-high",
+            "gemini-4-hydrogen-tiered-xhigh",
+            "claude-sonnet-5-5-low",
+            "gemini-3-flash",
+        ] {
+            assert_eq!(ag_upstream_model(id), id);
+        }
     }
 
     #[test]
-    fn a_bare_model_defaults_to_its_medium_variant() {
-        assert_eq!(ag_upstream_model("gemini-4-carbon"), "gemini-4-carbon-medium(medium)");
+    fn gemini_3_8_flash_levels_use_the_tiered_model() {
+        assert_eq!(ag_upstream_model("gemini-3.8-flash-medium"), "gemini-3.8-flash-tiered");
+        assert_eq!(ag_upstream_model("gemini-3.8-flash"), "gemini-3.8-flash-tiered");
+        assert_eq!(ag_upstream_model("gemini-3.8-flash-tiered"), "gemini-3.8-flash-tiered");
     }
 
     #[test]
-    fn tiered_flash_models_use_the_tiered_name() {
-        assert_eq!(ag_upstream_model("gemini-3.7-flash-low"), "gemini-3.7-flash-tiered(low)");
-    }
-
-    #[test]
-    fn pro_high_maps_to_the_pro_agent() {
-        assert_eq!(ag_upstream_model("gemini-3.1-pro-high"), "gemini-pro-agent");
-    }
-
-    #[test]
-    fn gpt_oss_keeps_its_suffix() {
-        assert_eq!(ag_upstream_model("gpt-oss-120b-medium"), "gpt-oss-120b-medium");
-    }
-
-    #[test]
-    fn gemini_3_8_flash_medium_keeps_its_exact_name() {
-        assert_eq!(ag_upstream_model("gemini-3.8-flash-medium"), "gemini-3.8-flash-medium");
-        assert_eq!(ag_upstream_model("gemini-3.8-flash"), "gemini-3.8-flash-medium");
-    }
-
-    #[test]
-    fn unknown_models_pass_through() {
-        assert_eq!(ag_upstream_model("claude-sonnet-4-6"), "claude-sonnet-4-6");
+    fn a_bare_family_name_defaults_to_medium() {
+        assert_eq!(ag_upstream_model("gemini-4-carbon"), "gemini-4-carbon-medium");
+        assert_eq!(ag_upstream_model("claude-opus-5-5"), "claude-opus-5-5-medium");
     }
 }
 

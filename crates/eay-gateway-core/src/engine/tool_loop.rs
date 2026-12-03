@@ -88,6 +88,7 @@ impl GatewayEngine {
             .is_some_and(|pid| project_root.is_some() || !self.store.list_tasks(pid).unwrap_or_default().is_empty());
         // What a subagent started here may do: the strictest of everything above, one level deeper.
         let child_policy = combine_policies(&policies);
+        let is_assistant = running_agent.as_deref() == Some(crate::control::ASSISTANT_AGENT);
         let mut merged_tools: Vec<Value> = Vec::new();
         let mut mcp_index = crate::mcp::McpToolIndex::default();
         if !mcp_records.is_empty()
@@ -97,6 +98,7 @@ impl GatewayEngine {
             || has_skill_catalog
             || github_connected
             || has_project_tasks
+            || is_assistant
         {
             merged_tools = body.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
             if in_team {
@@ -127,6 +129,9 @@ impl GatewayEngine {
             }
             if has_project_tasks {
                 offer_permitted(crate::store::task_tools(), &policies, &mut merged_tools, &mut mcp_index);
+            }
+            if is_assistant {
+                offer_permitted(crate::control::tools(), &policies, &mut merged_tools, &mut mcp_index);
             }
             if has_skill_catalog {
                 let (tools, index) = skill_tools();
@@ -436,6 +441,7 @@ impl GatewayEngine {
                                 }
                                 None => "No project is attached to this session.".into(),
                             },
+                            _ if srv_name == crate::control::SERVER => crate::control::call_tool(self, run_id, tool_name, &args),
                             _ if srv_name == SKILLS_SERVER => {
                                 let skill_name = args["name"].as_str().unwrap_or("").trim();
                                 match self.store.get_skill(skill_name).filter(|s| s.enabled) {

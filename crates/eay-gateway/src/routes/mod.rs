@@ -361,6 +361,7 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/skills/:name", put(skills::handle_put_skill).delete(skills::handle_delete_skill))
         .route("/gateway/skills/:name/toggle", patch(skills::handle_toggle_skill))
         .route("/gateway/agents", get(agents::handle_list_agents).post(agents::handle_save_agent))
+        .route("/gateway/assistant", get(agents::handle_get_assistant).put(agents::handle_put_assistant))
         .route("/gateway/agents/:name", put(agents::handle_put_agent).delete(agents::handle_delete_agent))
         .route("/gateway/agents/:name/toggle", patch(agents::handle_toggle_agent))
         .route("/gateway/teams", get(agents::handle_list_teams).post(agents::handle_save_team))

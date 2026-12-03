@@ -57,7 +57,11 @@ impl GatewayEngine {
             running_agent = Some(agent.name.clone());
             combined_skills.extend(agent.skills);
             agent_mcp = agent.mcp;
-            agent_tool_policy = agent.tool_policy.clone();
+            agent_tool_policy = if agent.name == crate::control::ASSISTANT_AGENT {
+                crate::control::assistant_policy(&self.store)
+            } else {
+                agent.tool_policy.clone()
+            };
             if !agent.personality.is_empty() {
                 agent_personality = Some((agent.name, agent.personality));
             }
