@@ -509,8 +509,29 @@ mod tests {
         )
         .contains("syntax.string"));
         let themes = e.store.workspace_prefs()["eay_workspace_custom_themes_v1"].clone();
-        assert_eq!(themes.as_array().unwrap().len(), 2);
+        assert_eq!(themes.as_array().unwrap().len(), 2, "{themes}");
         assert_eq!(themes[1]["name"], "Sunset Glass");
+        let fx = json!({ "pattern": "blueprint", "gradient": "mesh", "patternSize": 24, "borderWidth": 2, "shadow": "glow", "selection": "#ff00aa", "caret": "accent" });
+        let out = run("save_custom_theme", json!({ "name": "Neon", "is_dark": true, "palette": palette, "fx": fx, "apply": false }));
+        assert!(out.contains("\"ok\":true"), "{out}");
+        let neon = e.store.workspace_prefs()["eay_workspace_custom_themes_v1"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "Neon")
+            .cloned()
+            .unwrap();
+        assert_eq!(neon["fx"]["selection"], "#FF00AA");
+        assert_eq!(neon["fx"]["borderWidth"], 2);
+        for (bad, why) in [
+            (json!({ "pattern": "hex" }), "fx.pattern"),
+            (json!({ "patternSize": 500 }), "fx.patternSize"),
+            (json!({ "caret": "red;}" }), "fx.caret"),
+            (json!({ "css": "x" }), "unknown fx field"),
+        ] {
+            let out = run("save_custom_theme", json!({ "name": "Bad fx", "is_dark": true, "palette": palette, "fx": bad }));
+            assert!(out.contains(why), "{out}");
+        }
         let first = run("get_prefs", json!({ "key": "eay_workspace_custom_themes_v1" }));
         assert!(first.contains("Sunset Glass"));
 

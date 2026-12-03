@@ -36,6 +36,26 @@ const DENSITY: [&str; 2] = ["compact", "comfortable"];
 const RADIUS: [&str; 3] = ["sharp", "balanced", "soft"];
 const FONT_UI: [&str; 8] = ["Plus Jakarta Sans", "Manrope", "DM Sans", "Outfit", "Bricolage Grotesque", "Urbanist", "Public Sans", "Lora"];
 const FONT_MONO: [&str; 4] = ["JetBrains Mono", "IBM Plex Mono", "Fira Code", "Space Mono"];
+/// `ThemeFx` in eay-workspace `types/theme.ts` / `lib/theme/themeFx.ts`: (field, allowed values).
+const FX_ENUMS: [(&str, &[&str]); 8] = [
+    (
+        "pattern",
+        &["none", "dots", "grid", "blueprint", "stripes", "crosshatch", "checker", "waves", "halftone", "topo", "scanlines", "noise"],
+    ),
+    ("gradient", &["solid", "linear", "radial", "conic", "mesh"]),
+    ("borderStyle", &["solid", "dashed", "glow"]),
+    ("shadow", &["flat", "soft", "hard", "glow"]),
+    ("iconStyle", &["colorful", "monochrome", "accent", "duotone"]),
+    ("iconStroke", &["thin", "regular", "bold"]),
+    ("scrollbar", &["thin", "accent", "hidden"]),
+    ("focusRing", &["accent", "glow"]),
+];
+/// (field, min, max) for the numeric fx fields.
+const FX_NUMBERS: [(&str, i64, i64); 5] =
+    [("patternSize", 8, 96), ("patternOpacity", 0, 100), ("gradientAngle", 0, 360), ("gradientIntensity", 0, 100), ("borderWidth", 0, 2)];
+/// fx fields that take `accent`, `border` or #rrggbb.
+const FX_COLORS: [&str; 3] = ["patternColor", "selection", "caret"];
+
 /// `ThemeSyntaxPalette` in eay-workspace `types/theme.ts`; all or nothing.
 const SYNTAX_KEYS: [&str; 10] = ["keyword", "string", "comment", "number", "type", "function", "property", "tag", "attr", "operator"];
 
@@ -68,6 +88,7 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
                 "syntax": { "type": "object", "description": "Code highlight colors.", "properties": syntax, "required": SYNTAX_KEYS },
                 "glass": { "type": "boolean", "description": "Frosted liquid-glass surfaces." },
                 "colorful": { "type": "boolean", "description": "Use the secondary/tertiary accents across the UI." },
+                "fx": fx_schema(),
                 "density": { "type": "string", "enum": DENSITY },
                 "radius": { "type": "string", "enum": RADIUS },
                 "font_ui": { "type": "string", "enum": FONT_UI },
@@ -176,6 +197,48 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
     }
 }
 
+fn fx_schema() -> Value {
+    let mut props = Map::new();
+    for (k, vals) in FX_ENUMS {
+        props.insert(k.into(), json!({ "type": "string", "enum": vals }));
+    }
+    for (k, min, max) in FX_NUMBERS {
+        props.insert(k.into(), json!({ "type": "integer", "minimum": min, "maximum": max }));
+    }
+    for k in FX_COLORS {
+        props.insert(k.into(), json!({ "type": "string", "description": "`accent`, `border` or #rrggbb" }));
+    }
+    json!({ "type": "object", "description": "Effects: background pattern and gradient, borders, shadow depth, icon color/stroke, selection, caret, scrollbar, focus ring. Omit a field to keep the default.", "properties": props })
+}
+
+/// The theme `fx` block, or the first invalid field. Values end up in CSS, so only the known shape passes.
+fn build_fx(given: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    let mut fx = Map::new();
+    for (key, v) in given {
+        let k = key.as_str();
+        if let Some((_, min, max)) = FX_NUMBERS.iter().find(|(f, ..)| *f == k) {
+            match v.as_i64().filter(|n| (*min..=*max).contains(n)) {
+                Some(n) => fx.insert(key.clone(), json!(n)),
+                None => return Err(format!("Error: fx.{k} must be a whole number {min}-{max}")),
+            };
+        } else if let Some((_, vals)) = FX_ENUMS.iter().find(|(f, _)| *f == k) {
+            match v.as_str().filter(|s| vals.contains(s)) {
+                Some(s) => fx.insert(key.clone(), json!(s)),
+                None => return Err(format!("Error: fx.{k} must be one of {}", vals.join(", "))),
+            };
+        } else if FX_COLORS.contains(&k) {
+            match v.as_str() {
+                Some(c @ ("accent" | "border")) => fx.insert(key.clone(), json!(c)),
+                Some(c) if is_hex(c) => fx.insert(key.clone(), json!(c.to_ascii_uppercase())),
+                _ => return Err(format!("Error: fx.{k} must be accent, border or #rrggbb")),
+            };
+        } else {
+            return Err(format!("Error: unknown fx field `{k}`"));
+        }
+    }
+    Ok(fx)
+}
+
 pub(super) fn emit(engine: &GatewayEngine, run_id: &str, ui: Value) {
     let message = format!("UI: {}", ui["kind"].as_str().unwrap_or(""));
     let meta = ActivityMeta { action: Some("UI".into()), ui: Some(ui), ..Default::default() };
@@ -242,6 +305,12 @@ fn build_theme(args: &Value) -> Result<Value, String> {
     for flag in ["glass", "colorful"] {
         if let Some(b) = args[flag].as_bool() {
             theme[flag] = json!(b);
+        }
+    }
+    if let Some(given) = args["fx"].as_object() {
+        let fx = build_fx(given)?;
+        if !fx.is_empty() {
+            theme["fx"] = Value::Object(fx);
         }
     }
     if !syntax.is_empty() {
