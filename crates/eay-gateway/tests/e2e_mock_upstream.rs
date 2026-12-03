@@ -1295,7 +1295,7 @@ async fn assistant_settings_round_trip_and_limit_tools() {
     let bad = gw.app.clone().oneshot(req("PUT", "/gateway/assistant", json!({ "mode": "root" }))).await.unwrap();
     assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
     let toggle = gw.app.clone().oneshot(req("PATCH", "/gateway/agents/eay-assistant/toggle", json!({}))).await.unwrap();
-    assert!(!toggle.status().is_success(), "assistant must not be toggled off");
+    assert_eq!(toggle.status(), StatusCode::BAD_REQUEST, "assistant must not be toggled off");
 
     post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "agent/eay-assistant", "messages": hello() }), &[]).await;
     let offered = gw.seen.lock().unwrap().last().unwrap()["tools"].to_string();

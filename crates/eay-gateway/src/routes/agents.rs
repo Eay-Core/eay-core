@@ -87,7 +87,13 @@ pub async fn handle_delete_agent(State(engine): State<GatewayEngine>, Path(name)
 }
 
 pub async fn handle_toggle_agent(State(engine): State<GatewayEngine>, Path(name): Path<String>) -> Result<Json<Value>, GatewayError> {
-    let agent = engine.store.toggle_agent(&name).map_err(GatewayError::NotFound)?;
+    let agent = engine.store.toggle_agent(&name).map_err(|e| {
+        if e == "Agent not found" {
+            GatewayError::NotFound(e)
+        } else {
+            GatewayError::BadRequest(e)
+        }
+    })?;
     Ok(Json(json!({ "agent": agent })))
 }
 
