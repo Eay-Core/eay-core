@@ -2,6 +2,13 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.14.1] - 2026-12-03
+
+### Changed
+- Bump `tree-sitter-proto` grammar crate from `0.4.0` to `0.6.1` in `eay-codemap` (#65).
+- Bump `bytes` from `1.12.1` to `1.12.2` (#64).
+- Update GitHub Actions workflow dependencies across CI and release pipelines (#63).
+
 ## [0.14.0] - 2026-12-01
 
 ### Added
