@@ -14,7 +14,7 @@ pub const SYNCED_PREF_KEYS: [&str; 6] = [
     "eay_agent_personality_prefs_v1",
     "eay_workspace_custom_themes_v1",
 ];
-const CUSTOM_THEMES_KEY: &str = "eay_workspace_custom_themes_v1";
+pub(super) const CUSTOM_THEMES_KEY: &str = "eay_workspace_custom_themes_v1";
 
 /// `WorkspaceTheme.palette` in eay-workspace `types/theme.ts`; the last three are optional.
 pub const PALETTE_KEYS: [&str; 12] = [
@@ -119,6 +119,7 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
         }
         "toggle_mcp_server" => {
             let m = s.toggle_mcp_server(name()?)?;
+            crate::mcp::shutdown_server(&m.name);
             Ok(json!({ "ok": true, "server": m.name, "enabled": m.enabled }))
         }
         "save_combo" => {

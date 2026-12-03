@@ -3,6 +3,7 @@
 //! secrets (API keys, OAuth credentials, virtual key values, MCP env/headers).
 
 mod change;
+mod god;
 
 use crate::engine::GatewayEngine;
 use crate::mcp::McpToolIndex;
@@ -129,6 +130,7 @@ fn specs() -> Vec<(&'static str, &'static str, Tier, Value)> {
     ]
     .into_iter()
     .chain(change::specs().into_iter().map(|(n, d, p)| (n, d, Tier::Change, p)))
+    .chain(god::specs().into_iter().map(|(n, d, p)| (n, d, Tier::God, p)))
     .collect()
 }
 
@@ -155,6 +157,10 @@ pub fn call_tool(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value)
             Err(e) => return e,
         },
         _ if change::specs().iter().any(|s| s.0 == tool) => match change::call(engine, run_id, tool, args) {
+            Ok(v) => v,
+            Err(e) => return e,
+        },
+        _ if god::specs().iter().any(|s| s.0 == tool) => match god::call(engine, run_id, tool, args) {
             Ok(v) => v,
             Err(e) => return e,
         },
@@ -478,6 +484,41 @@ mod tests {
         e.store.save_combo("fast", &["x/y".into()]).unwrap();
         assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b", " "] })).contains("\"ok\":true"));
         assert_eq!(e.store.list_combos()["fast"], ["a/b"]);
+    }
+
+    #[test]
+    fn god_tools_create_and_delete() {
+        let (e, d) = engine();
+        let run = |tool: &str, args: Value| call_tool(&e, "r", tool, &args);
+        let ok = |out: String| {
+            assert!(out.contains("\"ok\":true"), "{out}");
+            serde_json::from_str::<Value>(&out).unwrap()
+        };
+        let folder = d.path().join("newproj");
+        let p = ok(run("create_project", json!({ "name": "New", "root": folder.to_str().unwrap(), "create_folder": true })));
+        assert!(folder.is_dir());
+        let pid = p["project_id"].as_str().unwrap();
+        ok(run("delete_project", json!({ "id": pid })));
+        assert!(run("delete_project", json!({ "id": pid })).starts_with("No project"));
+
+        e.store.save_workspace_session("s1", &json!({ "id": "s1", "updatedAt": 1 })).unwrap();
+        ok(run("delete_session", json!({ "id": "s1" })));
+        assert!(run("delete_session", json!({ "id": "s1" })).starts_with("No session"));
+
+        ok(run("create_combo", json!({ "name": "fast", "targets": ["a/b"] })));
+        assert!(run("create_combo", json!({ "name": "fast", "targets": ["a/b"] })).contains("already exists"));
+        ok(run("delete_combo", json!({ "name": "fast" })));
+        assert!(run("delete_combo", json!({ "name": "fast" })).starts_with("No combo"));
+
+        ok(run("add_mcp_server", json!({ "name": "web", "transport": "http", "url": "http://127.0.0.1:9/mcp" })));
+        ok(run("delete_mcp_server", json!({ "name": "web" })));
+        assert!(run("delete_mcp_server", json!({ "name": "web" })).starts_with("No MCP server"));
+
+        let theme = json!([{ "id": "custom-a" }, { "id": "custom-b" }]);
+        e.store.set_workspace_pref("eay_workspace_custom_themes_v1", &theme).unwrap();
+        ok(run("delete_custom_theme", json!({ "id": "custom-a" })));
+        assert_eq!(e.store.workspace_prefs()["eay_workspace_custom_themes_v1"], json!([{ "id": "custom-b" }]));
+        assert!(run("delete_custom_theme", json!({ "id": "custom-a" })).starts_with("No custom theme"));
     }
 
     #[test]
