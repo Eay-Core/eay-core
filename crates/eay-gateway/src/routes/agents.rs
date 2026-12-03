@@ -81,9 +81,9 @@ pub async fn handle_put_agent(
     Ok(Json(json!({ "agent": agent })))
 }
 
-pub async fn handle_delete_agent(State(engine): State<GatewayEngine>, Path(name): Path<String>) -> Json<Value> {
-    let deleted = engine.store.delete_agent(&name).unwrap_or(false);
-    Json(json!({ "status": if deleted { "deleted" } else { "not_found" } }))
+pub async fn handle_delete_agent(State(engine): State<GatewayEngine>, Path(name): Path<String>) -> Result<Json<Value>, GatewayError> {
+    let deleted = engine.store.delete_agent(&name).map_err(GatewayError::BadRequest)?;
+    Ok(Json(json!({ "status": if deleted { "deleted" } else { "not_found" } })))
 }
 
 pub async fn handle_toggle_agent(State(engine): State<GatewayEngine>, Path(name): Path<String>) -> Result<Json<Value>, GatewayError> {

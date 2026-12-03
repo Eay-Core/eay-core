@@ -424,6 +424,9 @@ impl GatewayStore {
     }
 
     pub fn delete_agent(&self, name: &str) -> Result<bool, String> {
+        if name == crate::control::ASSISTANT_AGENT {
+            return Err("The workspace assistant is built in and cannot be deleted".into());
+        }
         let conn = self.conn.lock();
         let rows = conn.execute("DELETE FROM agents WHERE name = ?1", params![name]).map_err(|e| e.to_string())?;
         Ok(rows > 0)

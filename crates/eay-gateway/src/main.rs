@@ -207,6 +207,9 @@ async fn main() {
         }
     };
     store.seed_default_skills();
+    if let Err(e) = eay_gateway::core::control::seed_assistant(&store) {
+        eprintln!("failed to seed the workspace assistant: {e}");
+    }
 
     let engine = GatewayEngine::new(store);
     engine.restore_subagent_history();
