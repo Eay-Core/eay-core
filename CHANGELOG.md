@@ -2,6 +2,15 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Workspace Assistant backend**: built-in `eay_control` tool server, offered only to the reserved `eay-assistant` agent (seeded on first boot; cannot be deleted or turned off). Read tools cover providers (status only, never secrets), models, combos, agents, skills, MCP servers, usage, projects, prefs and session metadata (#67).
+- **Assistant access modes**: `read_only`, `standard` (default) and `god`, plus approval `auto` / `manual_for_writes` (default) / `manual`, set via `GET/PUT /gateway/assistant`. Enforced in the engine on every run; the assistant can never change its own configuration (#68).
+- **`ui_action` events** on `/gateway/events`: `set_theme`, `navigate`, `open_project` (opens a new session), `open_session`, `reload_prefs`, `reload_data` (#69).
+- **Standard-mode tools**: `set_pref` (synced keys only), `save_custom_theme` (validated palette), `toggle_agent`/`toggle_skill`/`toggle_mcp_server`, `save_combo` for existing combos (#70).
+- **God-mode tools**: create/delete projects, sessions, combos, MCP servers and custom themes (#71).
+
 ## [0.14.1] - 2026-12-03
 
 ### Changed
