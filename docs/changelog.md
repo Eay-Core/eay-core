@@ -2,6 +2,10 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.14.1 — 2026-12-03
+
+- Updated `tree-sitter-proto` (`0.4.0` → `0.6.1`) in `eay-codemap`, `bytes` (`1.12.1` → `1.12.2`), and GitHub Actions workflow dependencies.
+
 ## v0.14.0 — 2026-12-01
 
 - **Project Cortex**: compact per-project index under `.eay/cortex/` (file Map, Knowledge entries, opt-in LLM file Summaries) injected into project runs within a token budget. One read-only `cortex` agent tool looks up a path, symbol or `knowledge/<id>`, or searches everything else. `save_memory` files Knowledge proposals for human review. Routes under `/gateway/projects/:id/cortex/*` cover status, rebuild, settings, search, Knowledge, proposals and summaries.
