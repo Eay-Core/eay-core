@@ -36,6 +36,8 @@ const DENSITY: [&str; 2] = ["compact", "comfortable"];
 const RADIUS: [&str; 3] = ["sharp", "balanced", "soft"];
 const FONT_UI: [&str; 8] = ["Plus Jakarta Sans", "Manrope", "DM Sans", "Outfit", "Bricolage Grotesque", "Urbanist", "Public Sans", "Lora"];
 const FONT_MONO: [&str; 4] = ["JetBrains Mono", "IBM Plex Mono", "Fira Code", "Space Mono"];
+/// `ThemeSyntaxPalette` in eay-workspace `types/theme.ts`; all or nothing.
+const SYNTAX_KEYS: [&str; 10] = ["keyword", "string", "comment", "number", "type", "function", "property", "tag", "attr", "operator"];
 
 pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
     let palette: Map<String, Value> = PALETTE_KEYS
@@ -43,6 +45,8 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         .chain(PALETTE_OPTIONAL.iter())
         .map(|k| (k.to_string(), json!({ "type": "string", "description": "#rrggbb" })))
         .collect();
+    let syntax: Map<String, Value> =
+        SYNTAX_KEYS.iter().map(|k| (k.to_string(), json!({ "type": "string", "description": "#rrggbb" }))).collect();
     let name =
         |what: &str| json!({ "type": "object", "properties": { "name": { "type": "string", "description": what } }, "required": ["name"] });
     vec![
@@ -54,18 +58,29 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
         ),
         (
             "save_custom_theme",
-            "Create or update a custom theme (matched by name) and optionally apply it. Colors are #rrggbb.",
+            "Create or update a custom theme preset and optionally apply it. Pass `id` (from get_prefs eay_workspace_custom_themes_v1) to edit or rename one; otherwise it matches by name or makes a new one. Colors are #rrggbb.",
             json!({ "type": "object", "properties": {
+                "id": { "type": "string", "description": "Existing custom theme id to update." },
                 "name": { "type": "string" },
                 "description": { "type": "string" },
                 "is_dark": { "type": "boolean" },
                 "palette": { "type": "object", "properties": palette, "required": PALETTE_KEYS },
+                "syntax": { "type": "object", "description": "Code highlight colors.", "properties": syntax, "required": SYNTAX_KEYS },
+                "glass": { "type": "boolean", "description": "Frosted liquid-glass surfaces." },
+                "colorful": { "type": "boolean", "description": "Use the secondary/tertiary accents across the UI." },
                 "density": { "type": "string", "enum": DENSITY },
                 "radius": { "type": "string", "enum": RADIUS },
                 "font_ui": { "type": "string", "enum": FONT_UI },
                 "font_mono": { "type": "string", "enum": FONT_MONO },
                 "apply": { "type": "boolean", "description": "Switch to it right away (default true)." } },
                 "required": ["name", "is_dark", "palette"] }),
+        ),
+        (
+            "set_project_folder",
+            "Point a project at another folder (absolute path), e.g. when list_projects shows `folder_missing`.",
+            json!({ "type": "object", "properties": {
+                "id": { "type": "string", "description": "Project id." },
+                "root": { "type": "string", "description": "Absolute path of an existing folder." } }, "required": ["id", "root"] }),
         ),
         ("toggle_agent", "Turn a saved agent on or off.", name("Agent name.")),
         ("toggle_skill", "Turn a skill on or off.", name("Skill name.")),
@@ -94,8 +109,20 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
             Ok(json!({ "ok": true, "key": key }))
         }
         "save_custom_theme" => {
-            let theme = build_theme(args)?;
             let mut themes = s.workspace_prefs().get(CUSTOM_THEMES_KEY).and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut theme = build_theme(args)?;
+            // Presets made in the app carry a random id suffix, so match an existing one by id, then by name.
+            let wanted = args["id"].as_str().map(str::trim).filter(|v| !v.is_empty());
+            if let Some(id) = wanted {
+                if !themes.iter().any(|t| t["id"] == id) {
+                    return Err(format!("No custom theme `{id}`."));
+                }
+                theme["id"] = json!(id);
+            } else if let Some(t) =
+                themes.iter().find(|t| t["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(theme["name"].as_str().unwrap_or(""))))
+            {
+                theme["id"] = t["id"].clone();
+            }
             match themes.iter_mut().find(|t| t["id"] == theme["id"]) {
                 Some(t) => *t = theme.clone(),
                 None => themes.push(theme.clone()),
@@ -106,6 +133,14 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
                 emit(engine, run_id, json!({ "kind": "set_theme", "theme": theme["id"] }));
             }
             Ok(json!({ "ok": true, "theme_id": theme["id"] }))
+        }
+        "set_project_folder" => {
+            let id = args["id"].as_str().map(str::trim).unwrap_or("");
+            let p = s.get_project(id).ok_or_else(|| format!("No project `{id}`."))?;
+            let root = crate::workspace::prepare_root(args["root"].as_str().unwrap_or(""), false)?;
+            let p = s.save_project(Some(&p.id), &p.name, &p.instructions, &p.metadata, Some(&root))?;
+            emit(engine, run_id, json!({ "kind": "reload_data", "what": "projects" }));
+            Ok(json!({ "ok": true, "project_id": p.id, "root": p.root }))
         }
         "toggle_agent" => {
             let n = name()?;
@@ -178,9 +213,21 @@ fn build_theme(args: &Value) -> Result<Value, String> {
             Some(v) => Err(format!("Error: {field} `{v}` must be one of {}", allowed.join(", "))),
         }
     };
+    let mut syntax = Map::new();
+    if let Some(given) = args["syntax"].as_object() {
+        for key in SYNTAX_KEYS {
+            match given.get(key).and_then(Value::as_str) {
+                Some(v) if is_hex(v) => {
+                    syntax.insert(key.to_string(), json!(v.to_ascii_uppercase()));
+                }
+                Some(v) => return Err(format!("Error: syntax.{key} `{v}` is not a #rrggbb color")),
+                None => return Err(format!("Error: syntax.{key} is missing")),
+            }
+        }
+    }
     let slug: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     let slug = slug.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
-    Ok(json!({
+    let mut theme = json!({
         "id": format!("custom-{}", if slug.is_empty() { "theme" } else { &slug }),
         "name": name,
         "description": args["description"].as_str().unwrap_or("Made by the workspace assistant"),
@@ -191,5 +238,14 @@ fn build_theme(args: &Value) -> Result<Value, String> {
         "radius": pick("radius", &RADIUS, "balanced")?,
         "fontUI": pick("font_ui", &FONT_UI, "Plus Jakarta Sans")?,
         "fontMono": pick("font_mono", &FONT_MONO, "JetBrains Mono")?,
-    }))
+    });
+    for flag in ["glass", "colorful"] {
+        if let Some(b) = args[flag].as_bool() {
+            theme[flag] = json!(b);
+        }
+    }
+    if !syntax.is_empty() {
+        theme["syntax"] = Value::Object(syntax);
+    }
+    Ok(theme)
 }
