@@ -546,7 +546,9 @@ mod tests {
         let p = e.store.save_project(None, "Moved", "keep me", &Value::Null, Some("/nope/gone")).unwrap();
         let listed = run("list_projects", json!({ "query": "moved" }));
         assert!(listed.contains("\"folder_missing\":true"), "{listed}");
-        assert!(run("set_project_folder", json!({ "id": p.id, "root": "/nope/still-gone" })).contains("not an existing folder"));
+        // An absolute path on every OS that does not exist.
+        let gone = dir.path().join("still-gone");
+        assert!(run("set_project_folder", json!({ "id": p.id, "root": gone.to_str().unwrap() })).contains("not an existing folder"));
         assert!(run("set_project_folder", json!({ "id": "prj_x", "root": dir.path().to_str().unwrap() })).contains("No project"));
         assert!(run("set_project_folder", json!({ "id": p.id, "root": dir.path().to_str().unwrap() })).contains("\"ok\":true"));
         let moved = e.store.get_project(&p.id).unwrap();
