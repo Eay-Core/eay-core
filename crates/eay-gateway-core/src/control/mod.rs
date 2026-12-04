@@ -307,7 +307,10 @@ fn list_projects(engine: &GatewayEngine, query: Option<&str>) -> Value {
         .list_projects()
         .into_iter()
         .filter(|p| matches(&p.name, q))
-        .map(|p| json!({ "id": p.id, "name": p.name, "root": p.root, "updated_at": p.updated_at }))
+        .map(|p| {
+            let missing = p.root.as_deref().is_some_and(|r| !std::path::Path::new(r).is_dir());
+            json!({ "id": p.id, "name": p.name, "root": p.root, "folder_missing": missing, "updated_at": p.updated_at })
+        })
         .collect();
     json!({ "projects": projects })
 }
@@ -478,12 +481,79 @@ mod tests {
             .collect();
         assert_eq!(kinds, ["reload_prefs", "set_theme", "reload_prefs"]);
 
+        // A preset made in the app (random id suffix) is edited by id or by name, never duplicated.
+        let app_made = json!([{ "id": "custom-sunset-x1y2", "name": "Sunset", "isCustom": true }]);
+        let mut all = e.store.workspace_prefs()["eay_workspace_custom_themes_v1"].as_array().unwrap().clone();
+        all.extend(app_made.as_array().unwrap().iter().cloned());
+        e.store.set_workspace_pref("eay_workspace_custom_themes_v1", &Value::Array(all)).unwrap();
+        let syntax: serde_json::Map<String, Value> =
+            ["keyword", "string", "comment", "number", "type", "function", "property", "tag", "attr", "operator"]
+                .iter()
+                .map(|k| (k.to_string(), json!("#abcdef")))
+                .collect();
+        let out = run(
+            "save_custom_theme",
+            json!({ "name": "sunset", "is_dark": true, "palette": palette, "glass": true, "syntax": syntax, "apply": false }),
+        );
+        assert!(out.contains("custom-sunset-x1y2"), "{out}");
+        let out = run(
+            "save_custom_theme",
+            json!({ "id": "custom-sunset-x1y2", "name": "Sunset Glass", "is_dark": true, "palette": palette, "apply": false }),
+        );
+        assert!(out.contains("custom-sunset-x1y2"), "{out}");
+        assert!(run("save_custom_theme", json!({ "id": "custom-nope", "name": "X", "is_dark": true, "palette": palette }))
+            .contains("No custom theme"));
+        assert!(run(
+            "save_custom_theme",
+            json!({ "name": "Bad", "is_dark": true, "palette": palette, "syntax": { "keyword": "#000000" } })
+        )
+        .contains("syntax.string"));
+        let themes = e.store.workspace_prefs()["eay_workspace_custom_themes_v1"].clone();
+        assert_eq!(themes.as_array().unwrap().len(), 2, "{themes}");
+        assert_eq!(themes[1]["name"], "Sunset Glass");
+        let fx = json!({ "pattern": "blueprint", "gradient": "mesh", "patternSize": 24, "borderWidth": 2, "shadow": "glow", "selection": "#ff00aa", "caret": "accent" });
+        let out = run("save_custom_theme", json!({ "name": "Neon", "is_dark": true, "palette": palette, "fx": fx, "apply": false }));
+        assert!(out.contains("\"ok\":true"), "{out}");
+        let neon = e.store.workspace_prefs()["eay_workspace_custom_themes_v1"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "Neon")
+            .cloned()
+            .unwrap();
+        assert_eq!(neon["fx"]["selection"], "#FF00AA");
+        assert_eq!(neon["fx"]["borderWidth"], 2);
+        for (bad, why) in [
+            (json!({ "pattern": "hex" }), "fx.pattern"),
+            (json!({ "patternSize": 500 }), "fx.patternSize"),
+            (json!({ "caret": "red;}" }), "fx.caret"),
+            (json!({ "css": "x" }), "unknown fx field"),
+        ] {
+            let out = run("save_custom_theme", json!({ "name": "Bad fx", "is_dark": true, "palette": palette, "fx": bad }));
+            assert!(out.contains(why), "{out}");
+        }
+        let first = run("get_prefs", json!({ "key": "eay_workspace_custom_themes_v1" }));
+        assert!(first.contains("Sunset Glass"));
+
         assert!(run("toggle_agent", json!({ "name": ASSISTANT_AGENT })).contains("cannot change its own"));
         assert!(e.store.get_agent(ASSISTANT_AGENT).unwrap().enabled);
         assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b"] })).contains("god mode"));
         e.store.save_combo("fast", &["x/y".into()]).unwrap();
         assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b", " "] })).contains("\"ok\":true"));
         assert_eq!(e.store.list_combos()["fast"], ["a/b"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = e.store.save_project(None, "Moved", "keep me", &Value::Null, Some("/nope/gone")).unwrap();
+        let listed = run("list_projects", json!({ "query": "moved" }));
+        assert!(listed.contains("\"folder_missing\":true"), "{listed}");
+        // An absolute path on every OS that does not exist.
+        let gone = dir.path().join("still-gone");
+        assert!(run("set_project_folder", json!({ "id": p.id, "root": gone.to_str().unwrap() })).contains("not an existing folder"));
+        assert!(run("set_project_folder", json!({ "id": "prj_x", "root": dir.path().to_str().unwrap() })).contains("No project"));
+        assert!(run("set_project_folder", json!({ "id": p.id, "root": dir.path().to_str().unwrap() })).contains("\"ok\":true"));
+        let moved = e.store.get_project(&p.id).unwrap();
+        assert_eq!(moved.root.as_deref(), Some(dir.path().canonicalize().unwrap().to_str().unwrap()));
+        assert_eq!(moved.instructions, "keep me");
     }
 
     #[test]
