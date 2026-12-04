@@ -52,11 +52,13 @@ fn allowed_origins() -> Vec<String> {
 /// `http://tauri.localhost`, `https://tauri.localhost`) are always allowed so local
 /// consoles and desktop apps work out of the box.
 fn origin_allowed(origin: &str, allowed: &[String]) -> bool {
+    let trimmed = origin.trim().trim_end_matches('/');
+    let lower = trimmed.to_ascii_lowercase();
     let local = ["http://localhost:", "http://127.0.0.1:", "http://[::1]:"]
         .iter()
-        .any(|p| origin.strip_prefix(p).is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())));
-    let tauri = matches!(origin, "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost");
-    local || tauri || allowed.iter().any(|a| a == origin)
+        .any(|p| lower.strip_prefix(p).is_some_and(|port| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit())));
+    let tauri = matches!(lower.as_str(), "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost");
+    local || tauri || allowed.iter().any(|a| a.eq_ignore_ascii_case(trimmed))
 }
 
 /// CORS for the console. Requests without an `Origin` (CLIs, SDKs, desktop apps calling from
@@ -110,7 +112,12 @@ pub(crate) fn is_loopback_host(headers: &axum::http::HeaderMap) -> bool {
         return true; // HTTP/1.0 or in-process calls; browsers always send Host
     };
     let name = if host.starts_with('[') { host.split(']').next().map(|h| &h[1..]) } else { host.split(':').next() };
-    matches!(name, Some("localhost" | "127.0.0.1" | "::1"))
+    name.is_some_and(|n| n.eq_ignore_ascii_case("localhost") || matches!(n, "127.0.0.1" | "::1"))
+}
+
+pub(crate) fn admin_auth_required() -> bool {
+    let has = |name: &str| std::env::var(name).ok().is_some_and(|t| !t.trim().is_empty());
+    has("EAY_GATEWAY_ADMIN_TOKEN") || has("EAY_GATEWAY_ADMIN_READ_TOKEN")
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -459,19 +466,31 @@ mod tests {
 
     #[test]
     fn only_the_console_and_local_dev_origins_are_allowed() {
-        use super::origin_allowed;
+        use super::{is_loopback_host, origin_allowed};
+        use axum::http::{header, HeaderMap, HeaderValue};
         let allowed = vec!["https://nannndev.github.io".to_string()];
         assert!(origin_allowed("https://nannndev.github.io", &allowed));
         assert!(origin_allowed("http://localhost:5173", &allowed));
         assert!(origin_allowed("http://127.0.0.1:4173", &allowed));
         assert!(origin_allowed("tauri://localhost", &allowed));
         assert!(origin_allowed("http://tauri.localhost", &allowed));
+        assert!(origin_allowed("http://tauri.localhost/", &allowed));
+        assert!(origin_allowed("HTTP://TAURI.LOCALHOST", &allowed));
         assert!(origin_allowed("https://tauri.localhost", &allowed));
         assert!(!origin_allowed("https://evil.example", &allowed));
         assert!(!origin_allowed("https://nannndev.github.io.evil.example", &allowed));
         assert!(!origin_allowed("http://localhost.evil.example:80", &allowed));
         assert!(!origin_allowed("http://localhost:", &allowed));
         assert!(!origin_allowed("null", &allowed));
+
+        for host in ["LOCALHOST:20129", "127.0.0.1:20129", "[::1]:20129"] {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::HOST, HeaderValue::from_static(host));
+            assert!(is_loopback_host(&headers), "{host} should be loopback");
+        }
+        let mut bad = HeaderMap::new();
+        bad.insert(header::HOST, HeaderValue::from_static("evil.example:20129"));
+        assert!(!is_loopback_host(&bad));
     }
 
     #[test]
