@@ -2,17 +2,22 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
-## [Unreleased]
+## [0.14.2] - 2026-12-05
 
 ### Added
 - **Workspace Assistant backend**: built-in `eay_control` tool server, offered only to the reserved `eay-assistant` agent (seeded on first boot; cannot be deleted or turned off). Read tools cover providers (status only, never secrets), models, combos, agents, skills, MCP servers, usage, projects, prefs and session metadata (#67).
 - **Assistant access modes**: `read_only`, `standard` (default) and `god`, plus approval `auto` / `manual_for_writes` (default) / `manual`, set via `GET/PUT /gateway/assistant`. Enforced in the engine on every run; the assistant can never change its own configuration (#68).
 - **`ui_action` events** on `/gateway/events`: `set_theme`, `navigate`, `open_project` (opens a new session), `open_session`, `reload_prefs`, `reload_data` (#69).
-- **Standard-mode tools**: `set_pref` (synced keys only), `save_custom_theme` (validated palette), `toggle_agent`/`toggle_skill`/`toggle_mcp_server`, `save_combo` for existing combos (#70).
+- **Standard-mode tools**: `set_pref` (synced keys only), `save_custom_theme` (validated palette + theme `fx`), `toggle_agent`/`toggle_skill`/`toggle_mcp_server`, `save_combo` for existing combos, `set_project_folder`, and `folder_missing` flag (#70, #74).
 - **God-mode tools**: create/delete projects, sessions, combos, MCP servers and custom themes (#71).
+- **Health auth flag**: `/gateway/health` now includes `admin_auth_required` (#75).
 
 ### Changed
 - **Antigravity models**: Gemini 4 Hydrogen / Carbon / Neon and Claude 5.5 via Antigravity. Chat now sends the ids `fetchAvailableModels` lists unchanged (the old `(level)` suffix returns 404); `gemini-3.8-flash-*` maps to `gemini-3.8-flash-tiered`. Default model is `gemini-4-hydrogen-medium` (all plans).
+
+### Fixed
+- Normalize case-insensitive and trailing-slash checks for `localhost` and Tauri WebView origins (`tauri.localhost`) in CORS and loopback host guards (#75).
+- Return `400` instead of `404` when refusing to toggle the reserved `eay-assistant` agent.
 
 ## [0.14.1] - 2026-12-03
 

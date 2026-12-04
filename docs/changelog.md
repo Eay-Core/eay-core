@@ -2,6 +2,12 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.14.2 — 2026-12-05
+
+- **Workspace Assistant backend (`eay_control`):** built-in `eay_control` tool server for the reserved `eay-assistant` agent with `read_only`, `standard`, and `god` access modes, approval policies (`GET/PUT /gateway/assistant`), `ui_action` SSE events, theme `fx` support in `save_custom_theme`, and `set_project_folder` / `folder_missing` support.
+- **Antigravity models:** added Gemini 4 Hydrogen / Carbon / Neon and Claude 5.5, sending listed model IDs unchanged (default `gemini-4-hydrogen-medium`).
+- **Auth & Health hardening (`#75`):** normalized case-insensitive/trailing-slash `localhost` and Tauri origin checks (`tauri.localhost`) and added `admin_auth_required` to `/gateway/health`.
+
 ## v0.14.1 — 2026-12-03
 
 - Updated `tree-sitter-proto` (`0.4.0` → `0.6.1`) in `eay-codemap`, `bytes` (`1.12.1` → `1.12.2`), and GitHub Actions workflow dependencies.
