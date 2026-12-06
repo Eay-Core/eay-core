@@ -143,7 +143,9 @@ pub fn import_opencode_from_cli(store: &GatewayStore) -> Result<String, OAuthErr
         .or_else(|| entry["key"].as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| OAuthError::LocalCredentials("The OpenCode CLI login has no access token or key; run `opencode auth login` again.".into()))?;
+        .ok_or_else(|| {
+            OAuthError::LocalCredentials("The OpenCode CLI login has no access token or key; run `opencode auth login` again.".into())
+        })?;
 
     let refresh = entry["refresh"].as_str().or_else(|| entry["refresh_token"].as_str());
     let expires_at = entry["expires"].as_i64().or_else(|| entry["expires_at"].as_i64()).map(|ts| {

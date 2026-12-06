@@ -563,9 +563,7 @@ mod tests {
         let team_id = team_json["team"]["id"].as_str().unwrap();
         let listed_teams = run("list_teams", json!({}));
         assert!(listed_teams.contains("web-squad") && listed_teams.contains(team_id), "{listed_teams}");
-        let team_events: Vec<Value> = std::iter::from_fn(|| rx_agents.try_recv().ok())
-            .map(|ev| ev.meta.unwrap().ui.unwrap())
-            .collect();
+        let team_events: Vec<Value> = std::iter::from_fn(|| rx_agents.try_recv().ok()).map(|ev| ev.meta.unwrap().ui.unwrap()).collect();
         assert!(team_events.iter().any(|u| u == &json!({ "kind": "reload_data", "what": "agents" })));
         assert!(team_events.iter().any(|u| u == &json!({ "kind": "reload_data", "what": "teams" })));
         assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b"] })).contains("god mode"));

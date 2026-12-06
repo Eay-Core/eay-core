@@ -6,8 +6,8 @@ use super::device::post_form_json;
 use super::error::OAuthError;
 use super::html::parse_callback_code_or_token;
 use super::{
-    extract_jwt_claims, generate_pkce_challenge, generate_pkce_verifier, now_ms, spawn_callback_listener, urlencoding_encode,
-    OAuthManager, OAuthSession,
+    extract_jwt_claims, generate_pkce_challenge, generate_pkce_verifier, now_ms, spawn_callback_listener, urlencoding_encode, OAuthManager,
+    OAuthSession,
 };
 use crate::store::GatewayStore;
 use reqwest::Client;
@@ -23,12 +23,7 @@ const OPENCODE_PORT: u16 = 54549;
 const OPENCODE_REDIRECT_URI: &str = "http://127.0.0.1:54549/callback";
 const OPENCODE_UA: &str = "opencode/2.4.4";
 
-pub async fn start_opencode_pkce_flow(
-    client: &Client,
-    mgr: &OAuthManager,
-    store: &GatewayStore,
-    account_id: Option<String>,
-) -> Value {
+pub async fn start_opencode_pkce_flow(client: &Client, mgr: &OAuthManager, store: &GatewayStore, account_id: Option<String>) -> Value {
     let session_id = Uuid::new_v4().to_string();
     let verifier = generate_pkce_verifier();
     let challenge = generate_pkce_challenge(&verifier);
@@ -104,10 +99,7 @@ pub async fn complete_opencode_pkce_flow(
         return Err(OAuthError::provider("OpenCode OAuth error", desc));
     }
 
-    let access_token = body
-        .get("access_token")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| OAuthError::missing("access_token", "OpenCode"))?;
+    let access_token = body.get("access_token").and_then(|v| v.as_str()).ok_or_else(|| OAuthError::missing("access_token", "OpenCode"))?;
     let refresh_token = body.get("refresh_token").and_then(|v| v.as_str());
     let expires_in = body.get("expires_in").and_then(|v| v.as_i64()).unwrap_or(3600);
     let expires_at = now_ms() + (expires_in * 1000);
@@ -127,9 +119,7 @@ pub async fn complete_opencode_pkce_flow(
         "expires_at": expires_at,
     });
 
-    store
-        .update_or_save_account("opencode", &cred, None, email.as_deref(), target_account_id)
-        .map_err(OAuthError::Store)?;
+    store.update_or_save_account("opencode", &cred, None, email.as_deref(), target_account_id).map_err(OAuthError::Store)?;
 
     mgr.remove_session(session_id);
     Ok(())
@@ -139,21 +129,13 @@ pub async fn refresh_opencode_token(client: &Client, refresh_token: &str) -> Res
     post_form_json(
         client,
         OPENCODE_TOKEN_URL,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh_token),
-            ("client_id", OPENCODE_CLIENT_ID),
-        ],
+        &[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", OPENCODE_CLIENT_ID)],
         &[],
     )
     .await
 }
 
-pub fn chat_request(
-    client: &Client,
-    cred: &Value,
-    openai_body: &Value,
-) -> (reqwest::RequestBuilder, &'static str) {
+pub fn chat_request(client: &Client, cred: &Value, openai_body: &Value) -> (reqwest::RequestBuilder, &'static str) {
     let tok = cred["access_token"].as_str().unwrap_or("");
     let mut r = client
         .post(format!("{OPENCODE_API_BASE}/chat/completions"))
@@ -169,10 +151,7 @@ pub fn chat_request(
 
 pub fn models_request(client: &Client, cred: &Value) -> reqwest::RequestBuilder {
     let tok = cred["access_token"].as_str().unwrap_or("");
-    let mut r = client
-        .get(format!("{OPENCODE_API_BASE}/models"))
-        .bearer_auth(tok)
-        .header("User-Agent", OPENCODE_UA);
+    let mut r = client.get(format!("{OPENCODE_API_BASE}/models")).bearer_auth(tok).header("User-Agent", OPENCODE_UA);
     if let Some(org) = cred["org_id"].as_str().filter(|s| !s.is_empty()) {
         r = r.header("x-opencode-org", org);
     }
