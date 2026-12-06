@@ -199,15 +199,23 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
             let n = name()?;
             guard_self(n)?;
             let existing = s.get_agent(n);
-            let description = args.get("description").and_then(Value::as_str).map(String::from).unwrap_or_else(|| {
-                existing.as_ref().map(|a| a.description.clone()).unwrap_or_default()
-            });
-            let model = args.get("model").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| {
-                existing.as_ref().map(|a| a.model.clone()).unwrap_or_else(|| "auto".into())
-            });
-            let personality = args.get("personality").and_then(Value::as_str).map(String::from).unwrap_or_else(|| {
-                existing.as_ref().map(|a| a.personality.clone()).unwrap_or_default()
-            });
+            let description = args
+                .get("description")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| existing.as_ref().map(|a| a.description.clone()).unwrap_or_default());
+            let model = args
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| existing.as_ref().map(|a| a.model.clone()).unwrap_or_else(|| "auto".into()));
+            let personality = args
+                .get("personality")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .unwrap_or_else(|| existing.as_ref().map(|a| a.personality.clone()).unwrap_or_default());
             let skills: Vec<String> = match args.get("skills").and_then(Value::as_array) {
                 Some(arr) => arr.iter().filter_map(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
                 None => existing.as_ref().map(|a| a.skills.clone()).unwrap_or_default(),
@@ -226,7 +234,8 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
                 Some(v) => v.as_u64().or_else(|| existing.as_ref().and_then(|a| a.max_tokens)),
                 None => existing.as_ref().and_then(|a| a.max_tokens),
             };
-            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or_else(|| existing.as_ref().map(|a| a.enabled).unwrap_or(true));
+            let enabled =
+                args.get("enabled").and_then(Value::as_bool).unwrap_or_else(|| existing.as_ref().map(|a| a.enabled).unwrap_or(true));
             let tool_policy = existing.as_ref().map(|a| a.tool_policy.clone()).unwrap_or_default();
             let a = s.save_agent(n, &description, &model, &skills, &personality, temperature, max_tokens, &tool_policy, enabled, &mcp)?;
             emit(engine, run_id, json!({ "kind": "reload_data", "what": "agents" }));

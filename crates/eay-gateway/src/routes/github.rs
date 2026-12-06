@@ -182,9 +182,8 @@ pub async fn handle_project_github_pr_detail(
 ) -> Result<Json<Value>, GatewayError> {
     let project = engine.store.get_project(&id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
     let root = project.root.as_deref().filter(|r| !r.is_empty()).ok_or_else(|| GatewayError::BadRequest("Project has no folder".into()))?;
-    let detail = github::project_github_pr_detail(&engine.store, root, q.repo.as_deref(), number)
-        .await
-        .map_err(GatewayError::BadRequest)?;
+    let detail =
+        github::project_github_pr_detail(&engine.store, root, q.repo.as_deref(), number).await.map_err(GatewayError::BadRequest)?;
     Ok(Json(detail))
 }
 
@@ -195,9 +194,8 @@ pub async fn handle_project_github_issue_detail(
 ) -> Result<Json<Value>, GatewayError> {
     let project = engine.store.get_project(&id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
     let root = project.root.as_deref().filter(|r| !r.is_empty()).ok_or_else(|| GatewayError::BadRequest("Project has no folder".into()))?;
-    let detail = github::project_github_issue_detail(&engine.store, root, q.repo.as_deref(), number)
-        .await
-        .map_err(GatewayError::BadRequest)?;
+    let detail =
+        github::project_github_issue_detail(&engine.store, root, q.repo.as_deref(), number).await.map_err(GatewayError::BadRequest)?;
     Ok(Json(detail))
 }
 

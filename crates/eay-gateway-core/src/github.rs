@@ -603,7 +603,8 @@ pub async fn project_github_summary_with_options(
 
     let repo_url = format!("https://api.github.com/repos/{owner}/{repo}");
     let prs_url = format!("https://api.github.com/repos/{owner}/{repo}/pulls?state={pr_state}&sort=updated&direction=desc&per_page=30");
-    let issues_url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state={issue_state}&sort=updated&direction=desc&per_page=30");
+    let issues_url =
+        format!("https://api.github.com/repos/{owner}/{repo}/issues?state={issue_state}&sort=updated&direction=desc&per_page=30");
     let runs_url = format!("https://api.github.com/repos/{owner}/{repo}/actions/runs?per_page=15");
     let branches_url = format!("https://api.github.com/repos/{owner}/{repo}/branches?per_page=50");
 
@@ -616,11 +617,7 @@ pub async fn project_github_summary_with_options(
     );
 
     let repo_meta = repo_res.ok();
-    let default_branch = repo_meta
-        .as_ref()
-        .and_then(|v| v.get("default_branch").and_then(Value::as_str))
-        .unwrap_or("main")
-        .to_string();
+    let default_branch = repo_meta.as_ref().and_then(|v| v.get("default_branch").and_then(Value::as_str)).unwrap_or("main").to_string();
 
     let pull_requests: Vec<Value> = prs_res
         .ok()
@@ -738,9 +735,7 @@ pub async fn project_github_summary_with_options(
         let bd = b["is_default"].as_bool().unwrap_or(false);
         let ap = a["protected"].as_bool().unwrap_or(false);
         let bp = b["protected"].as_bool().unwrap_or(false);
-        bd.cmp(&ad)
-            .then_with(|| bp.cmp(&ap))
-            .then_with(|| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")))
+        bd.cmp(&ad).then_with(|| bp.cmp(&ap)).then_with(|| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")))
     });
 
     Ok(json!({
@@ -765,12 +760,7 @@ pub async fn project_github_summary_with_options(
     }))
 }
 
-pub async fn project_github_pr_detail(
-    store: &GatewayStore,
-    root: &str,
-    repo_override: Option<&str>,
-    number: u64,
-) -> Result<Value, String> {
+pub async fn project_github_pr_detail(store: &GatewayStore, root: &str, repo_override: Option<&str>, number: u64) -> Result<Value, String> {
     let root_owned = root.to_string();
     let discovered = tokio::task::spawn_blocking(move || detect_project_github_repos(&root_owned))
         .await
@@ -862,10 +852,8 @@ pub async fn project_github_issue_detail(
     let issue_url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}");
     let comments_url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments?per_page=30");
 
-    let (issue_res, comments_res) = tokio::join!(
-        gh_get_json(&client, token_ref, &issue_url),
-        gh_get_json(&client, token_ref, &comments_url),
-    );
+    let (issue_res, comments_res) =
+        tokio::join!(gh_get_json(&client, token_ref, &issue_url), gh_get_json(&client, token_ref, &comments_url),);
 
     let issue = issue_res?;
     let assignees: Vec<String> = issue

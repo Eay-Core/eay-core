@@ -1711,15 +1711,7 @@ pub static OAUTH_PROVIDERS: &[OAuthProviderMeta] = &[
         default_model_free: "deepseek-v4-flash-free",
         preferred_auto: &["gemini-3.1-pro", "deepseek-v4-pro", "big-pickle", "glm-5.3"],
         preferred_auto_free: &["deepseek-v4-flash-free", "big-pickle"],
-        seed_models: &[
-            "big-pickle",
-            "gemini-3.1-pro",
-            "deepseek-v4-pro",
-            "glm-5.3",
-            "kimi-k3",
-            "minimax-m3",
-            "deepseek-v4-flash-free",
-        ],
+        seed_models: &["big-pickle", "gemini-3.1-pro", "deepseek-v4-pro", "glm-5.3", "kimi-k3", "minimax-m3", "deepseek-v4-flash-free"],
     },
 ];
 

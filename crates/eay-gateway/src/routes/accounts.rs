@@ -212,13 +212,9 @@ pub async fn handle_oauth_start(
             Err(e) => (StatusCode::BAD_REQUEST, oauth_error(&e)),
         },
         "opencode" => {
-            let val = eay_gateway_core::oauth::start_opencode_pkce_flow(
-                &engine.http_client,
-                &engine.oauth,
-                &engine.store,
-                payload.account_id,
-            )
-            .await;
+            let val =
+                eay_gateway_core::oauth::start_opencode_pkce_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id)
+                    .await;
             (StatusCode::OK, Json(val))
         }
         "gemini-cli" => {
