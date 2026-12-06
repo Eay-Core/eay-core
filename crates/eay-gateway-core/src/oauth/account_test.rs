@@ -141,6 +141,39 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                 "error": "Gemini CLI OAuth token missing or invalid."
             })
         }
+        "opencode" => {
+            if account.cred.get("access_token").and_then(|t| t.as_str()).is_some() {
+                let res = opencode::models_request(client, &account.cred).send().await;
+                let latency_ms = start.elapsed().as_millis() as u64;
+                if let Ok(resp) = res {
+                    if resp.status().is_success() {
+                        let models: Vec<String> = resp
+                            .json::<Value>()
+                            .await
+                            .ok()
+                            .and_then(|v| v["data"].as_array().cloned())
+                            .map(|arr| arr.iter().filter_map(|m| m["id"].as_str().map(String::from)).take(8).collect())
+                            .unwrap_or_default();
+                        return json!({
+                            "valid": true,
+                            "latency_ms": latency_ms,
+                            "email": email,
+                            "models": models
+                        });
+                    }
+                }
+                return json!({
+                    "valid": false,
+                    "latency_ms": latency_ms,
+                    "error": "OpenCode token expired or rejected; reconnect or re-import from CLI."
+                });
+            }
+            json!({
+                "valid": false,
+                "latency_ms": start.elapsed().as_millis() as u64,
+                "error": "OpenCode OAuth token missing or invalid."
+            })
+        }
         _ => {
             json!({
                 "valid": true,

@@ -128,7 +128,32 @@ pub async fn handle_github_clone(
     })))
 }
 
-pub async fn handle_project_github(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
+#[derive(Deserialize)]
+pub struct ProjectGitHubQuery {
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    pr_state: Option<String>,
+    #[serde(default)]
+    issue_state: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ProjectGitHubRepoQuery {
+    #[serde(default)]
+    repo: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct AddCommentPayload {
+    body: String,
+}
+
+pub async fn handle_project_github(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+    Query(q): Query<ProjectGitHubQuery>,
+) -> Result<Json<Value>, GatewayError> {
     let project = engine.store.get_project(&id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
     let Some(root) = project.root.as_deref().filter(|r| !r.is_empty()) else {
         return Ok(Json(json!({
@@ -139,8 +164,53 @@ pub async fn handle_project_github(State(engine): State<GatewayEngine>, Path(id)
             "pull_requests": [],
             "issues": [],
             "workflow_runs": [],
+            "branches": [],
         })));
     };
-    let summary = github::project_github_summary(&engine.store, root).await.map_err(GatewayError::BadRequest)?;
+    let pr_state = q.pr_state.as_deref().unwrap_or("all");
+    let issue_state = q.issue_state.as_deref().unwrap_or("all");
+    let summary = github::project_github_summary_with_options(&engine.store, root, q.repo.as_deref(), pr_state, issue_state)
+        .await
+        .map_err(GatewayError::BadRequest)?;
     Ok(Json(summary))
+}
+
+pub async fn handle_project_github_pr_detail(
+    State(engine): State<GatewayEngine>,
+    Path((id, number)): Path<(String, u64)>,
+    Query(q): Query<ProjectGitHubRepoQuery>,
+) -> Result<Json<Value>, GatewayError> {
+    let project = engine.store.get_project(&id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
+    let root = project.root.as_deref().filter(|r| !r.is_empty()).ok_or_else(|| GatewayError::BadRequest("Project has no folder".into()))?;
+    let detail = github::project_github_pr_detail(&engine.store, root, q.repo.as_deref(), number)
+        .await
+        .map_err(GatewayError::BadRequest)?;
+    Ok(Json(detail))
+}
+
+pub async fn handle_project_github_issue_detail(
+    State(engine): State<GatewayEngine>,
+    Path((id, number)): Path<(String, u64)>,
+    Query(q): Query<ProjectGitHubRepoQuery>,
+) -> Result<Json<Value>, GatewayError> {
+    let project = engine.store.get_project(&id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
+    let root = project.root.as_deref().filter(|r| !r.is_empty()).ok_or_else(|| GatewayError::BadRequest("Project has no folder".into()))?;
+    let detail = github::project_github_issue_detail(&engine.store, root, q.repo.as_deref(), number)
+        .await
+        .map_err(GatewayError::BadRequest)?;
+    Ok(Json(detail))
+}
+
+pub async fn handle_project_github_add_comment(
+    State(engine): State<GatewayEngine>,
+    Path((id, number)): Path<(String, u64)>,
+    Query(q): Query<ProjectGitHubRepoQuery>,
+    Json(payload): Json<AddCommentPayload>,
+) -> Result<Json<Value>, GatewayError> {
+    let project = engine.store.get_project(&id).ok_or_else(|| GatewayError::NotFound(format!("Project '{id}' not found")))?;
+    let root = project.root.as_deref().filter(|r| !r.is_empty()).ok_or_else(|| GatewayError::BadRequest("Project has no folder".into()))?;
+    let comment = github::project_github_add_comment(&engine.store, root, q.repo.as_deref(), number, &payload.body)
+        .await
+        .map_err(GatewayError::BadRequest)?;
+    Ok(Json(comment))
 }

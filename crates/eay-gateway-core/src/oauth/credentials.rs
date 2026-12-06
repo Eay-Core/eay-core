@@ -127,6 +127,7 @@ pub async fn fresh_credential(client: &Client, store: &GatewayStore, acc: &Accou
                     let (at, rt, exp) = trae::exchange(client, &rt, None, now_ms()).await?;
                     json!({ "access_token": at, "refresh_token": rt, "expires_in": (exp - now_ms()) / 1000 })
                 }
+                "opencode" => super::opencode::refresh_opencode_token(client, &rt).await?,
                 "minimax-code" | "minimax-code-global" => {
                     let (acct, _) = minimax_hosts(p);
                     post_form_json(

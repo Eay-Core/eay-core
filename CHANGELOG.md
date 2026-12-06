@@ -2,6 +2,13 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.15.0] - 2026-12-06
+
+### Added
+- **Workspace Assistant Agents & Teams tools**: added `list_teams` (Read), `save_agent` and `save_team` (Standard, approval-gated with `guard_self` protection and `reload_data` UI events), and `delete_agent` / `delete_team` (God mode), plus live `KNOWLEDGE` prompt loading at runtime with clarifying-questions & team-recommendation workflow.
+- **OpenCode OAuth & CLI import**: added `opencode` (`oc`) subscription provider using OpenCode Console OAuth 2.0 (PKCE S256 with CIMD client ID, loopback callback on port `54549`, token refresh, and `opencode.ai/zen/v1` routing) plus one-click CLI credential import from `~/.local/share/opencode/opencode.db` (OpenCode v2 SQLite) and legacy `auth.json`.
+- **Per-Project GitHub detail, branches & comments API**: extended `GET /gateway/projects/:id/github` with `?repo=`, `?pr_state=all|open|closed`, `?issue_state=all|open|closed`, repo metadata, `branches`, and richer PR/Issue/Run fields; added `GET /gateway/projects/:id/github/pulls/:number`, `GET /gateway/projects/:id/github/issues/:number`, and `POST /gateway/projects/:id/github/issues/:number/comments`.
+
 ## [0.14.2] - 2026-12-05
 
 ### Added

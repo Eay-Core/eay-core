@@ -1700,6 +1700,27 @@ pub static OAUTH_PROVIDERS: &[OAuthProviderMeta] = &[
             "MiniMax-M2.5",
         ],
     },
+    OAuthProviderMeta {
+        id: "opencode",
+        alias: "oc",
+        name: "OpenCode (OAuth / CLI)",
+        plan: "OpenCode Zen / Go",
+        flow: "redirect",
+        family: "openai",
+        default_model: "big-pickle",
+        default_model_free: "deepseek-v4-flash-free",
+        preferred_auto: &["gemini-3.1-pro", "deepseek-v4-pro", "big-pickle", "glm-5.3"],
+        preferred_auto_free: &["deepseek-v4-flash-free", "big-pickle"],
+        seed_models: &[
+            "big-pickle",
+            "gemini-3.1-pro",
+            "deepseek-v4-pro",
+            "glm-5.3",
+            "kimi-k3",
+            "minimax-m3",
+            "deepseek-v4-flash-free",
+        ],
+    },
 ];
 
 pub fn find_provider_by_id(id: &str) -> Option<&'static Provider> {

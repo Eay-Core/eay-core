@@ -211,6 +211,16 @@ pub async fn handle_oauth_start(
             Ok(val) => (StatusCode::OK, Json(val)),
             Err(e) => (StatusCode::BAD_REQUEST, oauth_error(&e)),
         },
+        "opencode" => {
+            let val = eay_gateway_core::oauth::start_opencode_pkce_flow(
+                &engine.http_client,
+                &engine.oauth,
+                &engine.store,
+                payload.account_id,
+            )
+            .await;
+            (StatusCode::OK, Json(val))
+        }
         "gemini-cli" => {
             match eay_gateway_core::oauth::start_gemini_cli_flow(&engine.http_client, &engine.oauth, &engine.store, payload.account_id)
                 .await
@@ -317,6 +327,17 @@ pub async fn handle_oauth_complete(
         }
         "gemini-cli" => {
             eay_gateway_core::oauth::complete_gemini_cli_flow(
+                &engine.http_client,
+                &engine.oauth,
+                &engine.store,
+                &payload.session_id,
+                &payload.callback,
+                target_id,
+            )
+            .await
+        }
+        "opencode" => {
+            eay_gateway_core::oauth::complete_opencode_pkce_flow(
                 &engine.http_client,
                 &engine.oauth,
                 &engine.store,

@@ -62,8 +62,13 @@ impl GatewayEngine {
             } else {
                 agent.tool_policy.clone()
             };
-            if !agent.personality.is_empty() {
-                agent_personality = Some((agent.name, agent.personality));
+            let personality = if agent.name == crate::control::ASSISTANT_AGENT {
+                crate::control::KNOWLEDGE.to_string()
+            } else {
+                agent.personality
+            };
+            if !personality.is_empty() {
+                agent_personality = Some((agent.name, personality));
             }
             if body.get("temperature").is_none() {
                 if let Some(t) = agent.temperature {

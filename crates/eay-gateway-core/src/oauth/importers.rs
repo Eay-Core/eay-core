@@ -84,3 +84,103 @@ pub fn import_kiro_from_ide(store: &GatewayStore) -> Result<String, OAuthError> 
     }
     store.update_or_save_account("kiro", &cred, Some("Kiro IDE"), None, None).map_err(OAuthError::Store)
 }
+
+/// Imports the OpenCode CLI login from OpenCode v2's SQLite store (`~/.local/share/opencode/opencode.db`)
+/// or OpenCode v1's legacy `~/.local/share/opencode/auth.json`.
+pub fn import_opencode_from_cli(store: &GatewayStore) -> Result<String, OAuthError> {
+    let home = std::path::PathBuf::from(std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default());
+    let data_dir = std::env::var("XDG_DATA_HOME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/share"))
+        .join("opencode");
+
+    let mut label: Option<String> = None;
+    let mut parsed: Option<Value> = None;
+
+    // 1. OpenCode v2.x SQLite (`opencode.db` -> `credential` table)
+    let db_path = data_dir.join("opencode.db");
+    if db_path.is_file() {
+        if let Ok(conn) = rusqlite::Connection::open_with_flags(&db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            let row: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT label, value FROM credential WHERE integration_id IN ('opencode', 'opencode-go') ORDER BY COALESCE(active, 0) DESC, time_updated DESC LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .ok();
+            if let Some((lbl, raw)) = row {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    if !lbl.trim().is_empty() {
+                        label = Some(lbl);
+                    }
+                    parsed = Some(v);
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: OpenCode v1 legacy `auth.json`
+    if parsed.is_none() {
+        let auth_path = data_dir.join("auth.json");
+        if let Ok(raw) = std::fs::read_to_string(&auth_path) {
+            if let Ok(auth) = serde_json::from_str::<Value>(&raw) {
+                parsed = auth.get("opencode").or_else(|| auth.get("opencode-go")).cloned();
+            }
+        }
+    }
+
+    let entry = parsed.ok_or_else(|| {
+        OAuthError::LocalCredentials(
+            "No OpenCode CLI login found (~/.local/share/opencode/opencode.db or auth.json); run `opencode auth login` first.".into(),
+        )
+    })?;
+
+    let access = entry["access"]
+        .as_str()
+        .or_else(|| entry["access_token"].as_str())
+        .or_else(|| entry["key"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| OAuthError::LocalCredentials("The OpenCode CLI login has no access token or key; run `opencode auth login` again.".into()))?;
+
+    let refresh = entry["refresh"].as_str().or_else(|| entry["refresh_token"].as_str());
+    let expires_at = entry["expires"].as_i64().or_else(|| entry["expires_at"].as_i64()).map(|ts| {
+        // Normalize seconds vs milliseconds
+        if ts > 0 && ts < 10_000_000_000 {
+            ts * 1000
+        } else {
+            ts
+        }
+    });
+    let meta = &entry["metadata"];
+    let claims = extract_jwt_claims(access).unwrap_or(json!({}));
+    let email = meta["email"].as_str().or_else(|| claims["email"].as_str()).map(String::from);
+    let account_id = meta["accountID"].as_str().or_else(|| claims["sub"].as_str()).map(String::from);
+    let org_id = meta["orgID"].as_str().map(String::from);
+    let org_name = meta["orgName"].as_str().map(String::from);
+    let server = meta["server"].as_str().unwrap_or("https://opencode.ai/console");
+
+    let cred = json!({
+        "access_token": access,
+        "refresh_token": refresh,
+        "email": email,
+        "account_id": account_id,
+        "org_id": org_id,
+        "org_name": org_name,
+        "server": server,
+        "expires_at": expires_at,
+    });
+
+    let effective_label = label.or(org_name).or_else(|| Some("OpenCode CLI".to_string()));
+    let existing = store.list_accounts().into_iter().find(|a| {
+        a.provider == "opencode"
+            && ((account_id.is_some() && a.cred["account_id"].as_str() == account_id.as_deref())
+                || (email.is_some() && a.email.as_deref() == email.as_deref()))
+    });
+
+    store
+        .update_or_save_account("opencode", &cred, effective_label.as_deref(), email.as_deref(), existing.as_ref().map(|a| a.id.as_str()))
+        .map_err(OAuthError::Store)
+}

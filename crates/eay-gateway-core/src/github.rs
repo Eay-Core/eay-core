@@ -502,7 +502,61 @@ pub fn detect_project_github_repos(root: &str) -> Vec<(String, String, String)> 
     found
 }
 
+fn resolve_project_repo(discovered: &[(String, String, String)], repo_override: Option<&str>) -> Option<(String, String)> {
+    if let Some(wanted) = repo_override.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some((_, o, r)) = discovered.iter().find(|(_, o, r)| format!("{o}/{r}").eq_ignore_ascii_case(wanted)) {
+            return Some((o.clone(), r.clone()));
+        }
+    }
+    discovered.first().map(|(_, o, r)| (o.clone(), r.clone()))
+}
+
+fn map_labels_detailed(item: &Value) -> Vec<Value> {
+    item.get("labels")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| {
+                    let name = l.get("name").and_then(Value::as_str)?;
+                    Some(json!({
+                        "name": name,
+                        "color": l.get("color").and_then(Value::as_str).unwrap_or(""),
+                    }))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn map_comments(raw: Option<Value>) -> Vec<Value> {
+    raw.and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| {
+            json!({
+                "id": c.get("id").and_then(Value::as_u64).unwrap_or(0),
+                "user": c.pointer("/user/login").and_then(Value::as_str).unwrap_or(""),
+                "user_avatar": c.pointer("/user/avatar_url").and_then(Value::as_str).unwrap_or(""),
+                "body": c.get("body").and_then(Value::as_str).unwrap_or(""),
+                "created_at": c.get("created_at").and_then(Value::as_str).unwrap_or(""),
+                "updated_at": c.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+                "html_url": c.get("html_url").and_then(Value::as_str).unwrap_or(""),
+            })
+        })
+        .collect()
+}
+
 pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<Value, String> {
+    project_github_summary_with_options(store, root, None, "all", "all").await
+}
+
+pub async fn project_github_summary_with_options(
+    store: &GatewayStore,
+    root: &str,
+    repo_override: Option<&str>,
+    pr_state: &str,
+    issue_state: &str,
+) -> Result<Value, String> {
     let root_owned = root.to_string();
     let discovered = tokio::task::spawn_blocking(move || detect_project_github_repos(&root_owned))
         .await
@@ -521,7 +575,7 @@ pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<
         })
         .collect();
 
-    let Some((_, owner, repo)) = discovered.first().cloned() else {
+    let Some((owner, repo)) = resolve_project_repo(&discovered, repo_override) else {
         return Ok(json!({
             "connected": load_auth(store).is_some(),
             "detected": false,
@@ -530,22 +584,43 @@ pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<
             "pull_requests": [],
             "issues": [],
             "workflow_runs": [],
+            "branches": [],
         }));
+    };
+
+    let pr_state = match pr_state {
+        "open" | "closed" | "all" => pr_state,
+        _ => "all",
+    };
+    let issue_state = match issue_state {
+        "open" | "closed" | "all" => issue_state,
+        _ => "all",
     };
 
     let auth = load_auth(store);
     let token_ref = auth.as_ref().map(|a| a.token.as_str());
     let client = http_client()?;
 
-    let prs_url = format!("https://api.github.com/repos/{owner}/{repo}/pulls?state=open&per_page=15");
-    let issues_url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state=open&per_page=20");
-    let runs_url = format!("https://api.github.com/repos/{owner}/{repo}/actions/runs?per_page=10");
+    let repo_url = format!("https://api.github.com/repos/{owner}/{repo}");
+    let prs_url = format!("https://api.github.com/repos/{owner}/{repo}/pulls?state={pr_state}&sort=updated&direction=desc&per_page=30");
+    let issues_url = format!("https://api.github.com/repos/{owner}/{repo}/issues?state={issue_state}&sort=updated&direction=desc&per_page=30");
+    let runs_url = format!("https://api.github.com/repos/{owner}/{repo}/actions/runs?per_page=15");
+    let branches_url = format!("https://api.github.com/repos/{owner}/{repo}/branches?per_page=50");
 
-    let (prs_res, issues_res, runs_res) = tokio::join!(
+    let (repo_res, prs_res, issues_res, runs_res, branches_res) = tokio::join!(
+        gh_get_json(&client, token_ref, &repo_url),
         gh_get_json(&client, token_ref, &prs_url),
         gh_get_json(&client, token_ref, &issues_url),
         gh_get_json(&client, token_ref, &runs_url),
+        gh_get_json(&client, token_ref, &branches_url),
     );
+
+    let repo_meta = repo_res.ok();
+    let default_branch = repo_meta
+        .as_ref()
+        .and_then(|v| v.get("default_branch").and_then(Value::as_str))
+        .unwrap_or("main")
+        .to_string();
 
     let pull_requests: Vec<Value> = prs_res
         .ok()
@@ -553,15 +628,26 @@ pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<
         .unwrap_or_default()
         .into_iter()
         .map(|pr| {
+            let labels: Vec<String> = pr
+                .get("labels")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_string)).collect())
+                .unwrap_or_default();
             json!({
                 "number": pr.get("number").and_then(Value::as_u64).unwrap_or(0),
                 "title": pr.get("title").and_then(Value::as_str).unwrap_or(""),
                 "state": pr.get("state").and_then(Value::as_str).unwrap_or("open"),
                 "draft": pr.get("draft").and_then(Value::as_bool).unwrap_or(false),
+                "merged_at": pr.get("merged_at").and_then(Value::as_str),
                 "html_url": pr.get("html_url").and_then(Value::as_str).unwrap_or(""),
                 "user": pr.pointer("/user/login").and_then(Value::as_str).unwrap_or(""),
+                "user_avatar": pr.pointer("/user/avatar_url").and_then(Value::as_str).unwrap_or(""),
                 "head_ref": pr.pointer("/head/ref").and_then(Value::as_str).unwrap_or(""),
                 "base_ref": pr.pointer("/base/ref").and_then(Value::as_str).unwrap_or(""),
+                "labels": labels,
+                "label_details": map_labels_detailed(&pr),
+                "body": pr.get("body").and_then(Value::as_str).unwrap_or(""),
+                "created_at": pr.get("created_at").and_then(Value::as_str).unwrap_or(""),
                 "updated_at": pr.get("updated_at").and_then(Value::as_str).unwrap_or(""),
             })
         })
@@ -580,15 +666,27 @@ pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<
                 .and_then(Value::as_array)
                 .map(|arr| arr.iter().filter_map(|l| l.get("name").and_then(Value::as_str).map(str::to_string)).collect())
                 .unwrap_or_default();
+            let assignees: Vec<String> = issue
+                .get("assignees")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|a| a.get("login").and_then(Value::as_str).map(str::to_string)).collect())
+                .unwrap_or_default();
             json!({
                 "number": issue.get("number").and_then(Value::as_u64).unwrap_or(0),
                 "title": issue.get("title").and_then(Value::as_str).unwrap_or(""),
                 "state": issue.get("state").and_then(Value::as_str).unwrap_or("open"),
+                "state_reason": issue.get("state_reason").and_then(Value::as_str),
                 "html_url": issue.get("html_url").and_then(Value::as_str).unwrap_or(""),
                 "user": issue.pointer("/user/login").and_then(Value::as_str).unwrap_or(""),
+                "user_avatar": issue.pointer("/user/avatar_url").and_then(Value::as_str).unwrap_or(""),
                 "labels": labels,
+                "label_details": map_labels_detailed(&issue),
+                "assignees": assignees,
+                "body": issue.get("body").and_then(Value::as_str).unwrap_or(""),
                 "comments": issue.get("comments").and_then(Value::as_u64).unwrap_or(0),
+                "created_at": issue.get("created_at").and_then(Value::as_str).unwrap_or(""),
                 "updated_at": issue.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+                "closed_at": issue.get("closed_at").and_then(Value::as_str),
             })
         })
         .collect();
@@ -601,17 +699,49 @@ pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<
         .map(|run| {
             json!({
                 "id": run.get("id").and_then(Value::as_u64).unwrap_or(0),
+                "run_number": run.get("run_number").and_then(Value::as_u64).unwrap_or(0),
                 "name": run.get("name").and_then(Value::as_str).unwrap_or(""),
                 "display_title": run.get("display_title").and_then(Value::as_str).unwrap_or(""),
                 "status": run.get("status").and_then(Value::as_str).unwrap_or(""),
                 "conclusion": run.get("conclusion").and_then(Value::as_str),
                 "head_branch": run.get("head_branch").and_then(Value::as_str).unwrap_or(""),
+                "head_sha": run.get("head_sha").and_then(Value::as_str).unwrap_or(""),
+                "actor": run.pointer("/actor/login").and_then(Value::as_str).unwrap_or(""),
                 "event": run.get("event").and_then(Value::as_str).unwrap_or(""),
                 "html_url": run.get("html_url").and_then(Value::as_str).unwrap_or(""),
+                "created_at": run.get("created_at").and_then(Value::as_str).unwrap_or(""),
                 "updated_at": run.get("updated_at").and_then(Value::as_str).unwrap_or(""),
             })
         })
         .collect();
+
+    let mut branches: Vec<Value> = branches_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| {
+            let name = b.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let is_default = name == default_branch;
+            json!({
+                "name": name,
+                "protected": b.get("protected").and_then(Value::as_bool).unwrap_or(false),
+                "commit_sha": b.pointer("/commit/sha").and_then(Value::as_str).unwrap_or(""),
+                "is_default": is_default,
+                "html_url": format!("https://github.com/{owner}/{repo}/tree/{name}"),
+            })
+        })
+        .collect();
+    // Put default branch first, then protected branches, then alphabetical.
+    branches.sort_by(|a, b| {
+        let ad = a["is_default"].as_bool().unwrap_or(false);
+        let bd = b["is_default"].as_bool().unwrap_or(false);
+        let ap = a["protected"].as_bool().unwrap_or(false);
+        let bp = b["protected"].as_bool().unwrap_or(false);
+        bd.cmp(&ad)
+            .then_with(|| bp.cmp(&ap))
+            .then_with(|| a["name"].as_str().unwrap_or("").cmp(b["name"].as_str().unwrap_or("")))
+    });
 
     Ok(json!({
         "connected": auth.is_some(),
@@ -621,11 +751,189 @@ pub async fn project_github_summary(store: &GatewayStore, root: &str) -> Result<
             "name": repo,
             "full_name": format!("{owner}/{repo}"),
             "html_url": format!("https://github.com/{owner}/{repo}"),
+            "default_branch": default_branch,
+            "description": repo_meta.as_ref().and_then(|v| v.get("description").and_then(Value::as_str)),
+            "private": repo_meta.as_ref().and_then(|v| v.get("private").and_then(Value::as_bool)).unwrap_or(false),
+            "stargazers_count": repo_meta.as_ref().and_then(|v| v.get("stargazers_count").and_then(Value::as_u64)).unwrap_or(0),
+            "forks_count": repo_meta.as_ref().and_then(|v| v.get("forks_count").and_then(Value::as_u64)).unwrap_or(0),
         },
         "repos": repos_json,
         "pull_requests": pull_requests,
         "issues": issues,
         "workflow_runs": workflow_runs,
+        "branches": branches,
+    }))
+}
+
+pub async fn project_github_pr_detail(
+    store: &GatewayStore,
+    root: &str,
+    repo_override: Option<&str>,
+    number: u64,
+) -> Result<Value, String> {
+    let root_owned = root.to_string();
+    let discovered = tokio::task::spawn_blocking(move || detect_project_github_repos(&root_owned))
+        .await
+        .map_err(|e| format!("Failed to inspect git remote: {e}"))?;
+    let Some((owner, repo)) = resolve_project_repo(&discovered, repo_override) else {
+        return Err("No GitHub repository detected for this project.".to_string());
+    };
+    let auth = load_auth(store);
+    let token_ref = auth.as_ref().map(|a| a.token.as_str());
+    let client = http_client()?;
+
+    let pr_url = format!("https://api.github.com/repos/{owner}/{repo}/pulls/{number}");
+    let comments_url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments?per_page=30");
+    let files_url = format!("https://api.github.com/repos/{owner}/{repo}/pulls/{number}/files?per_page=50");
+
+    let (pr_res, comments_res, files_res) = tokio::join!(
+        gh_get_json(&client, token_ref, &pr_url),
+        gh_get_json(&client, token_ref, &comments_url),
+        gh_get_json(&client, token_ref, &files_url),
+    );
+
+    let pr = pr_res?;
+    let files: Vec<Value> = files_res
+        .ok()
+        .and_then(|v| v.as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| {
+            json!({
+                "filename": f.get("filename").and_then(Value::as_str).unwrap_or(""),
+                "status": f.get("status").and_then(Value::as_str).unwrap_or("modified"),
+                "additions": f.get("additions").and_then(Value::as_u64).unwrap_or(0),
+                "deletions": f.get("deletions").and_then(Value::as_u64).unwrap_or(0),
+                "changes": f.get("changes").and_then(Value::as_u64).unwrap_or(0),
+                "patch": f.get("patch").and_then(Value::as_str).unwrap_or(""),
+            })
+        })
+        .collect();
+    let reviewers: Vec<String> = pr
+        .get("requested_reviewers")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(|r| r.get("login").and_then(Value::as_str).map(str::to_string)).collect())
+        .unwrap_or_default();
+
+    Ok(json!({
+        "number": pr.get("number").and_then(Value::as_u64).unwrap_or(number),
+        "title": pr.get("title").and_then(Value::as_str).unwrap_or(""),
+        "state": pr.get("state").and_then(Value::as_str).unwrap_or("open"),
+        "draft": pr.get("draft").and_then(Value::as_bool).unwrap_or(false),
+        "merged": pr.get("merged").and_then(Value::as_bool).unwrap_or(false),
+        "merged_at": pr.get("merged_at").and_then(Value::as_str),
+        "mergeable_state": pr.get("mergeable_state").and_then(Value::as_str),
+        "body": pr.get("body").and_then(Value::as_str).unwrap_or(""),
+        "user": pr.pointer("/user/login").and_then(Value::as_str).unwrap_or(""),
+        "user_avatar": pr.pointer("/user/avatar_url").and_then(Value::as_str).unwrap_or(""),
+        "head_ref": pr.pointer("/head/ref").and_then(Value::as_str).unwrap_or(""),
+        "base_ref": pr.pointer("/base/ref").and_then(Value::as_str).unwrap_or(""),
+        "additions": pr.get("additions").and_then(Value::as_u64).unwrap_or(0),
+        "deletions": pr.get("deletions").and_then(Value::as_u64).unwrap_or(0),
+        "changed_files": pr.get("changed_files").and_then(Value::as_u64).unwrap_or(files.len() as u64),
+        "commits": pr.get("commits").and_then(Value::as_u64).unwrap_or(0),
+        "label_details": map_labels_detailed(&pr),
+        "reviewers": reviewers,
+        "created_at": pr.get("created_at").and_then(Value::as_str).unwrap_or(""),
+        "updated_at": pr.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+        "html_url": pr.get("html_url").and_then(Value::as_str).unwrap_or(""),
+        "comments": map_comments(comments_res.ok()),
+        "files": files,
+    }))
+}
+
+pub async fn project_github_issue_detail(
+    store: &GatewayStore,
+    root: &str,
+    repo_override: Option<&str>,
+    number: u64,
+) -> Result<Value, String> {
+    let root_owned = root.to_string();
+    let discovered = tokio::task::spawn_blocking(move || detect_project_github_repos(&root_owned))
+        .await
+        .map_err(|e| format!("Failed to inspect git remote: {e}"))?;
+    let Some((owner, repo)) = resolve_project_repo(&discovered, repo_override) else {
+        return Err("No GitHub repository detected for this project.".to_string());
+    };
+    let auth = load_auth(store);
+    let token_ref = auth.as_ref().map(|a| a.token.as_str());
+    let client = http_client()?;
+
+    let issue_url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}");
+    let comments_url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments?per_page=30");
+
+    let (issue_res, comments_res) = tokio::join!(
+        gh_get_json(&client, token_ref, &issue_url),
+        gh_get_json(&client, token_ref, &comments_url),
+    );
+
+    let issue = issue_res?;
+    let assignees: Vec<String> = issue
+        .get("assignees")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(|a| a.get("login").and_then(Value::as_str).map(str::to_string)).collect())
+        .unwrap_or_default();
+
+    Ok(json!({
+        "number": issue.get("number").and_then(Value::as_u64).unwrap_or(number),
+        "title": issue.get("title").and_then(Value::as_str).unwrap_or(""),
+        "state": issue.get("state").and_then(Value::as_str).unwrap_or("open"),
+        "state_reason": issue.get("state_reason").and_then(Value::as_str),
+        "body": issue.get("body").and_then(Value::as_str).unwrap_or(""),
+        "user": issue.pointer("/user/login").and_then(Value::as_str).unwrap_or(""),
+        "user_avatar": issue.pointer("/user/avatar_url").and_then(Value::as_str).unwrap_or(""),
+        "label_details": map_labels_detailed(&issue),
+        "assignees": assignees,
+        "created_at": issue.get("created_at").and_then(Value::as_str).unwrap_or(""),
+        "updated_at": issue.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+        "closed_at": issue.get("closed_at").and_then(Value::as_str),
+        "html_url": issue.get("html_url").and_then(Value::as_str).unwrap_or(""),
+        "comments": map_comments(comments_res.ok()),
+    }))
+}
+
+pub async fn project_github_add_comment(
+    store: &GatewayStore,
+    root: &str,
+    repo_override: Option<&str>,
+    number: u64,
+    body_text: &str,
+) -> Result<Value, String> {
+    let body_text = body_text.trim();
+    if body_text.is_empty() {
+        return Err("Comment body cannot be empty.".to_string());
+    }
+    let auth = load_auth(store).ok_or_else(|| "GitHub is not connected.".to_string())?;
+    let root_owned = root.to_string();
+    let discovered = tokio::task::spawn_blocking(move || detect_project_github_repos(&root_owned))
+        .await
+        .map_err(|e| format!("Failed to inspect git remote: {e}"))?;
+    let Some((owner, repo)) = resolve_project_repo(&discovered, repo_override) else {
+        return Err("No GitHub repository detected for this project.".to_string());
+    };
+    let client = http_client()?;
+    let url = format!("https://api.github.com/repos/{owner}/{repo}/issues/{number}/comments");
+    let resp = client
+        .post(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .bearer_auth(&auth.token)
+        .json(&json!({ "body": body_text }))
+        .send()
+        .await
+        .map_err(|e| format!("GitHub comment request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API HTTP {} while posting comment", resp.status().as_u16()));
+    }
+    let c: Value = resp.json().await.map_err(|e| format!("Invalid GitHub comment JSON: {e}"))?;
+    Ok(json!({
+        "id": c.get("id").and_then(Value::as_u64).unwrap_or(0),
+        "user": c.pointer("/user/login").and_then(Value::as_str).unwrap_or(""),
+        "user_avatar": c.pointer("/user/avatar_url").and_then(Value::as_str).unwrap_or(""),
+        "body": c.get("body").and_then(Value::as_str).unwrap_or(""),
+        "created_at": c.get("created_at").and_then(Value::as_str).unwrap_or(""),
+        "updated_at": c.get("updated_at").and_then(Value::as_str).unwrap_or(""),
+        "html_url": c.get("html_url").and_then(Value::as_str).unwrap_or(""),
     }))
 }
 

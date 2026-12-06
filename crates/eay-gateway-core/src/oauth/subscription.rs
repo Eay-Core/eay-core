@@ -165,6 +165,7 @@ pub fn subscription_request(
         }
         "zed" => zed::chat_request(client, cred, model, body),
         "trae" => trae::chat_request(client, cred, model, body),
+        "opencode" => opencode::chat_request(client, cred, &openai_body),
         "codebuddy-cn" | "codebuddy-intl" => {
             let cb = codebuddy(provider);
             // CodeBuddy's channel check rejects requests without the plugin's conversation ids.
@@ -258,6 +259,7 @@ pub fn subscription_models_request(client: &Client, provider: &str, cred: &Value
             .header("User-Agent", AG_USER_AGENT)
             .json(&json!({ "project": cred["project_id"] })),
         "zed" => zed::models_request(client, cred),
+        "opencode" => opencode::models_request(client, cred),
         "nous" => client.get("https://inference-api.nousresearch.com/v1/models").bearer_auth(cred["api_key"].as_str().unwrap_or(tok)),
         // Claude, Codex, Gemini CLI and Muse have no model list for subscription tokens.
         _ => return None,

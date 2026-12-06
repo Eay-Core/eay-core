@@ -1,6 +1,7 @@
 //! `god`-mode tools: create and delete. Each still goes through the assistant's approval setting.
 
 use super::change::{emit, CUSTOM_THEMES_KEY};
+use super::guard_self;
 use crate::engine::GatewayEngine;
 use serde_json::{json, Value};
 
@@ -26,6 +27,8 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
                 "required": ["name", "transport"] })),
         ("delete_mcp_server", "Remove an external MCP server.", by("name", "MCP server name.")),
         ("delete_custom_theme", "Delete a custom theme.", by("id", "Theme id (custom-…).")),
+        ("delete_agent", "Delete a saved agent profile.", by("name", "Agent name.")),
+        ("delete_team", "Delete a saved team.", by("id", "Team id (tm_…).")),
     ]
 }
 
@@ -118,6 +121,23 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
             }
             s.set_workspace_pref(CUSTOM_THEMES_KEY, &Value::Array(themes))?;
             emit(engine, run_id, json!({ "kind": "reload_prefs", "keys": [CUSTOM_THEMES_KEY] }));
+            Ok(json!({ "ok": true }))
+        }
+        "delete_agent" => {
+            let name = arg("name")?;
+            guard_self(name)?;
+            if !s.delete_agent(name)? {
+                return gone("agent", "name");
+            }
+            emit(engine, run_id, json!({ "kind": "reload_data", "what": "agents" }));
+            Ok(json!({ "ok": true }))
+        }
+        "delete_team" => {
+            let id = arg("id")?;
+            if !s.delete_team(id)? {
+                return gone("team", "id");
+            }
+            emit(engine, run_id, json!({ "kind": "reload_data", "what": "teams" }));
             Ok(json!({ "ok": true }))
         }
         _ => Err(format!("Error: unknown eay_control tool `{tool}`")),

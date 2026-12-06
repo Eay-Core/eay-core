@@ -104,6 +104,31 @@ pub fn specs() -> Vec<(&'static str, &'static str, Value)> {
                 "root": { "type": "string", "description": "Absolute path of an existing folder." } }, "required": ["id", "root"] }),
         ),
         ("toggle_agent", "Turn a saved agent on or off.", name("Agent name.")),
+        (
+            "save_agent",
+            "Create or update a saved agent profile. `name` must use only ASCII letters, digits, '-' or '_'. When updating an existing agent, omitted optional fields keep their current values.",
+            json!({ "type": "object", "properties": {
+                "name": { "type": "string", "description": "Slug name using letters, digits, '-' or '_' (e.g. 'frontend-architect')." },
+                "description": { "type": "string", "description": "Short summary of what this agent does." },
+                "model": { "type": "string", "description": "Model id from list_models (e.g. 'auto', 'auto/fast', 'cc/claude-…'). Defaults to 'auto'." },
+                "personality": { "type": "string", "description": "System prompt / role instructions for this agent." },
+                "skills": { "type": "array", "items": { "type": "string" }, "description": "Installed skill names to attach." },
+                "mcp": { "type": "array", "items": { "type": "string" }, "description": "External MCP server names to attach." },
+                "temperature": { "type": "number", "description": "Optional sampling temperature (0.0-2.0)." },
+                "max_tokens": { "type": "integer", "description": "Optional max output tokens." },
+                "enabled": { "type": "boolean", "description": "Whether the agent is enabled (default true)." } },
+                "required": ["name"] }),
+        ),
+        (
+            "save_team",
+            "Create or update a multi-agent team. Every member must already exist as a saved agent (create missing agents first with save_agent). Pass `id` (tm_…) to update an existing team.",
+            json!({ "type": "object", "properties": {
+                "id": { "type": "string", "description": "Existing team id (tm_…) to update; omit to create a new team." },
+                "name": { "type": "string", "description": "Team slug using letters, digits, '-' or '_' (max 64 chars)." },
+                "lead": { "type": "string", "description": "Name of the lead agent (must be in `members`; defaults to first member)." },
+                "members": { "type": "array", "items": { "type": "string" }, "description": "1-12 saved agent names in this team." } },
+                "required": ["name", "members"] }),
+        ),
         ("toggle_skill", "Turn a skill on or off.", name("Skill name.")),
         ("toggle_mcp_server", "Turn an external MCP server on or off.", name("MCP server name.")),
         (
@@ -167,7 +192,71 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
             let n = name()?;
             guard_self(n)?;
             let a = s.toggle_agent(n)?;
+            emit(engine, run_id, json!({ "kind": "reload_data", "what": "agents" }));
             Ok(json!({ "ok": true, "agent": a.name, "enabled": a.enabled }))
+        }
+        "save_agent" => {
+            let n = name()?;
+            guard_self(n)?;
+            let existing = s.get_agent(n);
+            let description = args.get("description").and_then(Value::as_str).map(String::from).unwrap_or_else(|| {
+                existing.as_ref().map(|a| a.description.clone()).unwrap_or_default()
+            });
+            let model = args.get("model").and_then(Value::as_str).map(str::trim).filter(|m| !m.is_empty()).map(String::from).unwrap_or_else(|| {
+                existing.as_ref().map(|a| a.model.clone()).unwrap_or_else(|| "auto".into())
+            });
+            let personality = args.get("personality").and_then(Value::as_str).map(String::from).unwrap_or_else(|| {
+                existing.as_ref().map(|a| a.personality.clone()).unwrap_or_default()
+            });
+            let skills: Vec<String> = match args.get("skills").and_then(Value::as_array) {
+                Some(arr) => arr.iter().filter_map(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
+                None => existing.as_ref().map(|a| a.skills.clone()).unwrap_or_default(),
+            };
+            let mcp: Vec<String> = match args.get("mcp").and_then(Value::as_array) {
+                Some(arr) => arr.iter().filter_map(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect(),
+                None => existing.as_ref().map(|a| a.mcp.clone()).unwrap_or_default(),
+            };
+            let temperature = match args.get("temperature") {
+                Some(Value::Null) => None,
+                Some(v) => v.as_f64().or_else(|| existing.as_ref().and_then(|a| a.temperature)),
+                None => existing.as_ref().and_then(|a| a.temperature),
+            };
+            let max_tokens = match args.get("max_tokens") {
+                Some(Value::Null) => None,
+                Some(v) => v.as_u64().or_else(|| existing.as_ref().and_then(|a| a.max_tokens)),
+                None => existing.as_ref().and_then(|a| a.max_tokens),
+            };
+            let enabled = args.get("enabled").and_then(Value::as_bool).unwrap_or_else(|| existing.as_ref().map(|a| a.enabled).unwrap_or(true));
+            let tool_policy = existing.as_ref().map(|a| a.tool_policy.clone()).unwrap_or_default();
+            let a = s.save_agent(n, &description, &model, &skills, &personality, temperature, max_tokens, &tool_policy, enabled, &mcp)?;
+            emit(engine, run_id, json!({ "kind": "reload_data", "what": "agents" }));
+            Ok(json!({
+                "ok": true,
+                "created": existing.is_none(),
+                "agent": { "name": a.name, "description": a.description, "model": a.model, "skills": a.skills, "mcp": a.mcp, "enabled": a.enabled }
+            }))
+        }
+        "save_team" => {
+            let n = name()?;
+            let id = args["id"].as_str().map(str::trim).filter(|v| !v.is_empty());
+            let members: Vec<String> = args["members"]
+                .as_array()
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect())
+                .unwrap_or_default();
+            for m in &members {
+                guard_self(m)?;
+            }
+            let lead = args["lead"].as_str().map(str::trim).unwrap_or("");
+            if !lead.is_empty() {
+                guard_self(lead)?;
+            }
+            let t = s.save_team(id, n, lead, &members)?;
+            emit(engine, run_id, json!({ "kind": "reload_data", "what": "teams" }));
+            Ok(json!({
+                "ok": true,
+                "created": id.is_none(),
+                "team": { "id": t.id, "name": t.name, "lead": t.lead, "members": t.members }
+            }))
         }
         "toggle_skill" => {
             let k = s.toggle_skill(name()?)?;
