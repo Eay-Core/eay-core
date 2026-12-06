@@ -2,6 +2,12 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.15.1 — 2026-12-06
+
+- **OpenCode OAuth Device Flow fix:** switched `opencode` (`oc`) to the official OpenCode CLI Device Authorization flow (`/console/auth/device/code` & `/token` with `client_id: "opencode-cli"`) and updated the inference org header to `x-opencode-org-id`.
+- **Gemini CLI OAuth env fallback:** added `GEMINI_OAUTH_CLIENT_ID` and `GEMINI_OAUTH_CLIENT_SECRET` fallback alongside stored gateway settings.
+- **Per-turn token efficiency:** reduced default Cortex Core budget (`3,000` → `1,200` tokens), adaptively compacted large `*` Gateway Skills catalogs, intent-gated `eay_github` and `eay_tasks` tool schemas, capped `eay_delegate` roster to 12 agents, and lowered tool-output compaction threshold (`120k` → `48k` chars, every 4 rounds).
+
 ## v0.15.0 — 2026-12-06
 
 - **Workspace Assistant Agents & Teams tools (`eay_control`):** added `list_teams`, `save_agent`, `save_team`, `delete_agent`, and `delete_team` with live `KNOWLEDGE` loading so the assistant can ask clarifying questions, recommend rosters, and create/update agents and teams directly.

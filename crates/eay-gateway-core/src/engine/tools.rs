@@ -23,11 +23,10 @@ pub(super) fn delegate_tool_schema(agents: &[(String, String)]) -> Value {
         "model": { "type": "string", "description": "Optional model id; defaults to this request's model" }
     });
     if !agents.is_empty() {
-        description.push_str(
-            "\n\nSaved agents you can hand work to with `agent` (each brings its own model, skills, personality and tool limits):",
-        );
+        description.push_str("\n\nSaved agents (`agent` param):");
         for (name, desc) in agents {
-            description.push_str(&format!("\n- {name}{}", if desc.is_empty() { String::new() } else { format!(": {desc}") }));
+            let short: String = desc.trim().chars().take(80).collect();
+            description.push_str(&format!("\n- {name}{}", if short.is_empty() { String::new() } else { format!(": {short}") }));
         }
         let names: Vec<&str> = agents.iter().map(|(n, _)| n.as_str()).collect();
         props["agent"] = json!({ "type": "string", "enum": names, "description": "Optional saved agent to run the subtask as" });
@@ -188,24 +187,33 @@ impl GatewayEngine {
             }
         }
         // Wildcard `"*"` lists remaining enabled skills as a compact index for on-demand loading.
+        // Scale per-skill description length down when many skills are enabled so large skill libraries
+        // don't burn thousands of tokens on every tool-loop round.
         let mut catalog_lines = Vec::new();
         if include_all {
-            for skill in self.store.list_skills() {
-                if skill.enabled && seen.insert(skill.name.clone()) {
-                    let desc = skill.description.trim();
-                    if desc.is_empty() {
-                        catalog_lines.push(format!("- {}", skill.name));
-                    } else {
-                        let short: String = desc.chars().take(180).collect();
-                        catalog_lines.push(format!("- {}: {}", skill.name, short));
-                    }
+            let candidates: Vec<_> = self.store.list_skills().into_iter().filter(|s| s.enabled && seen.insert(s.name.clone())).collect();
+            let desc_limit = if candidates.len() > 25 {
+                50
+            } else if candidates.len() > 10 {
+                90
+            } else {
+                140
+            };
+            for skill in candidates {
+                let desc = skill.description.trim();
+                if desc.is_empty() {
+                    catalog_lines.push(format!("- {}", skill.name));
+                } else {
+                    let short: String = desc.chars().take(desc_limit).collect();
+                    let ellipsis = if desc.chars().count() > desc_limit { "…" } else { "" };
+                    catalog_lines.push(format!("- {}: {}{}", skill.name, short, ellipsis));
                 }
             }
         }
         let has_catalog = !catalog_lines.is_empty();
         if has_catalog {
             blocks.push(format!(
-                "[Available Gateway Skills]\nThe following Gateway Skills are enabled and ready to load on-demand via `mcp__eay_skills__read_skill`:\n{}\n\nSKILL & FOLLOW-UP DECISION RULES:\n1. Before planning, editing code, or answering, check if any skill above matches the user's request (or if the user mentioned `@skill-name` / `/skill-name`). If one or more skills apply, you MUST call `mcp__eay_skills__read_skill` with the skill `name` first and follow its instructions.\n2. If the user asks what skills are available or enabled, list the skills from `[Available Gateway Skills]` above.\n3. Smart Follow-Up Decision (`eay_ask_user`): If the request is clear and actionable, execute directly without unnecessary questions. If key requirements are ambiguous, or an active skill/workflow (such as `grill-me`, `grilling`, discovery, or spec planning) requires interviewing the user, ALWAYS call the `eay_ask_user` tool (putting your recommended option first) instead of writing plain-text `Q1/Q2` lists.",
+                "[Available Gateway Skills]\nLoad matching skills on-demand via `mcp__eay_skills__read_skill` before acting:\n{}\n\nRules: (1) If a skill matches the request or `@skill`/`/skill` is mentioned, call `mcp__eay_skills__read_skill` first. (2) If asked what skills are enabled, list them from above. (3) For ambiguous requirements or interview skills, call `eay_ask_user` instead of plain-text Q1/Q2 lists.",
                 catalog_lines.join("\n")
             ));
         }

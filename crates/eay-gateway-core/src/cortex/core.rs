@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const SETTINGS_FILE: &str = "settings.json";
-pub const DEFAULT_CORE_BUDGET_TOKENS: usize = 3_000;
+pub const DEFAULT_CORE_BUDGET_TOKENS: usize = 1_200;
 /// Below this many indexed files the agent reads files directly for less than the Core and tool
 /// schema would cost, so Cortex stays out of the prompt.
 pub const DEFAULT_MIN_FILES: usize = 40;
@@ -135,7 +135,7 @@ pub fn render_core(root: &Path, budget_tokens: usize) -> String {
 }
 
 fn knowledge_line(k: &KnowledgeEntry) -> String {
-    let first: String = k.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ").chars().take(220).collect();
+    let first: String = k.body.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ").chars().take(140).collect();
     format!("- [{}]{}{} {}: {}\n", k.kind, if k.pinned { " (pinned)" } else { "" }, if k.stale { " (stale)" } else { "" }, k.title, first)
 }
 
@@ -148,7 +148,7 @@ fn map_overview(map: &CortexMap) -> Vec<String> {
         let e = dirs.entry(dir).or_default();
         e.0 += 1;
         for s in f.symbols.iter().filter(|s| s.parent.is_none() && s.kind != "impl") {
-            if e.1.len() < 8 {
+            if e.1.len() < 6 {
                 e.1.push(s.name.clone());
             }
         }

@@ -2,6 +2,19 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [0.15.1] - 2026-12-06
+
+### Fixed
+- **OpenCode Console OAuth login**: switched `opencode` (`oc`) from the broken PKCE redirect flow to the official OpenCode CLI Device Authorization flow (`POST https://opencode.ai/console/auth/device/code` & `/auth/device/token` with `client_id: "opencode-cli"`), resolving relative verification URIs and fixing the organization inference header (`x-opencode-org-id`).
+- **Gemini CLI OAuth env fallback**: `gemini-cli` OAuth start, callback, and token refresh now also fall back to `GEMINI_OAUTH_CLIENT_ID` and `GEMINI_OAUTH_CLIENT_SECRET` environment variables when not stored in gateway settings.
+
+### Changed
+- **Per-turn token efficiency**:
+  - Lowered default Project Cortex Core budget from `3,000` to `1,200` tokens (with tighter `140`-char knowledge summaries and `6` symbols/dir) while keeping full on-demand lookup via the `cortex` tool.
+  - Scaled wildcard (`*`) Gateway Skills catalog descriptions adaptively (`50` chars when >25 skills are enabled, `90` chars when >10) and trimmed `eay_delegate` agent descriptions (`80` chars, max `12` agents).
+  - Intent-gated `eay_github` and `eay_tasks` tool schemas so they are only attached when the user prompt or prior conversation turns reference GitHub/task workflows.
+  - Lowered tool-output compaction threshold from `120,000` to `48,000` chars (~12k tokens), keeping the latest `4` non-system messages in full and compacting every `4` rounds during long tool loops.
+
 ## [0.15.0] - 2026-12-06
 
 ### Added

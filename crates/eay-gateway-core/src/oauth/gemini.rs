@@ -11,15 +11,30 @@ use uuid::Uuid;
 
 const GOOGLE_REDIRECT_URI: &str = "http://localhost:54545/callback";
 
+pub(crate) fn gemini_oauth_client_id(store: &GatewayStore) -> Option<String> {
+    store
+        .get_setting("gemini_oauth_client_id")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("GEMINI_OAUTH_CLIENT_ID").ok().filter(|s| !s.trim().is_empty()))
+}
+
+pub(crate) fn gemini_oauth_client_secret(store: &GatewayStore) -> String {
+    store
+        .get_setting("gemini_oauth_client_secret")
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| std::env::var("GEMINI_OAUTH_CLIENT_SECRET").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_default()
+}
+
 pub async fn start_gemini_cli_flow(
     _client: &Client,
     mgr: &OAuthManager,
     store: &GatewayStore,
     account_id: Option<String>,
 ) -> Result<Value, OAuthError> {
-    let client_id = store.get_setting("gemini_oauth_client_id").filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+    let client_id = gemini_oauth_client_id(store).ok_or_else(|| {
         OAuthError::NotConfigured(
-            "Gemini CLI login needs a Google OAuth client ID and secret. Add them in the gateway settings (Accounts) first.".into(),
+            "Gemini CLI login needs a Google OAuth client ID and secret. Add them below or in Gateway Connection settings first.".into(),
         )
     })?;
 
@@ -68,8 +83,8 @@ pub async fn complete_gemini_cli_flow(
 ) -> Result<(), OAuthError> {
     let session = mgr.get_session(session_id);
     let verifier = session.as_ref().and_then(|s| s.code_verifier.as_deref()).unwrap_or("");
-    let client_id = store.get_setting("gemini_oauth_client_id").unwrap_or_default();
-    let client_secret = store.get_setting("gemini_oauth_client_secret").unwrap_or_default();
+    let client_id = gemini_oauth_client_id(store).unwrap_or_default();
+    let client_secret = gemini_oauth_client_secret(store);
 
     let code = parse_callback_code_or_token(callback_input);
 
