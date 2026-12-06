@@ -2,6 +2,12 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.15.0 — 2026-12-06
+
+- **Workspace Assistant Agents & Teams tools (`eay_control`):** added `list_teams`, `save_agent`, `save_team`, `delete_agent`, and `delete_team` with live `KNOWLEDGE` loading so the assistant can ask clarifying questions, recommend rosters, and create/update agents and teams directly.
+- **OpenCode OAuth & CLI import:** added `opencode` (`oc`) OAuth 2.0 PKCE S256 sign-in (`opencode.ai/console`) with auto-refresh and one-click CLI import from `~/.local/share/opencode/opencode.db` (v2) or `auth.json` (v1).
+- **Per-Project GitHub detail & branches API:** extended `/gateway/projects/:id/github` with multi-repo selection, open/closed/all filtering, and branch listing; added PR detail (with changed files & diff patches), Issue detail, and inline commenting endpoints.
+
 ## v0.14.2 — 2026-12-05
 
 - **Workspace Assistant backend (`eay_control`):** built-in `eay_control` tool server for the reserved `eay-assistant` agent with `read_only`, `standard`, and `god` access modes, approval policies (`GET/PUT /gateway/assistant`), `ui_action` SSE events, theme `fx` support in `save_custom_theme`, and `set_project_folder` / `folder_missing` support.

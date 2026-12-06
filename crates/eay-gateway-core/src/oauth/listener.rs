@@ -119,6 +119,7 @@ pub fn spawn_callback_listener(
                                         "cline" => complete_cline_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
                                         "trae" => trae::complete_trae_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref(), now_ms()).await,
                                         "zed" => zed::complete_zed_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
+                                        "opencode" => complete_opencode_pkce_flow(&client, &mgr, &store, &effective_session, &auth_code, target_account_id.as_deref()).await,
                                         _ => complete_generic_token_flow(&store, &provider, &auth_code, target_account_id.as_deref()).await,
                                     } };
 

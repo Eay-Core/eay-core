@@ -104,7 +104,8 @@ fn specs() -> Vec<(&'static str, &'static str, Tier, Value)> {
         ("list_models", "Model ids usable right now: auto modes, combos, then each connected provider's models.", Tier::Read,
             json!({ "type": "object", "properties": { "provider": { "type": "string", "description": "Only this provider id (for example `claude`, `openai`)." } } })),
         ("list_combos", "Saved combos and the models each one tries, in order.", Tier::Read, none.clone()),
-        ("list_agents", "Saved agents: name, description, model, skills, MCP servers, enabled.", Tier::Read, none.clone()),
+        ("list_agents", "Saved agents: name, description, model, personality, skills, MCP servers, enabled.", Tier::Read, none.clone()),
+        ("list_teams", "Saved multi-agent teams: id, name, lead, members, project.", Tier::Read, none.clone()),
         ("list_skills", "Installed skills: name, description, enabled, source.", Tier::Read, none.clone()),
         ("list_mcp_servers", "External MCP servers: name, transport, enabled.", Tier::Read, none),
         ("get_usage", "Usage totals plus the most recent requests (provider, model, tokens, status).", Tier::Read,
@@ -169,7 +170,10 @@ pub fn call_tool(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value)
         "list_models" => list_models(engine, args["provider"].as_str()),
         "list_combos" => json!({ "combos": engine.store.list_combos() }),
         "list_agents" => json!({ "agents": engine.store.list_agents().into_iter().map(|a| json!({
-            "name": a.name, "description": a.description, "model": a.model, "skills": a.skills, "mcp": a.mcp, "enabled": a.enabled,
+            "name": a.name, "description": a.description, "model": a.model, "personality": a.personality, "skills": a.skills, "mcp": a.mcp, "enabled": a.enabled,
+        })).collect::<Vec<_>>() }),
+        "list_teams" => json!({ "teams": engine.store.list_teams().into_iter().map(|t| json!({
+            "id": t.id, "name": t.name, "lead": t.lead, "members": t.members, "project": t.project,
         })).collect::<Vec<_>>() }),
         "list_skills" => json!({ "skills": engine.store.list_skills().into_iter().map(|s| json!({
             "name": s.name, "description": s.description, "enabled": s.enabled, "source": s.source,
@@ -251,6 +255,7 @@ fn overview(engine: &GatewayEngine) -> Value {
         "routing_strategy": settings.routing_strategy,
         "auto_order": engine.auto_provider_order(&settings),
         "agents": s.list_agents().len(),
+        "teams": s.list_teams().len(),
         "combos": s.list_combos().len(),
         "skills": s.list_skills().iter().filter(|k| k.enabled).count(),
         "mcp_servers": s.list_mcp_servers().len(),
@@ -537,6 +542,32 @@ mod tests {
 
         assert!(run("toggle_agent", json!({ "name": ASSISTANT_AGENT })).contains("cannot change its own"));
         assert!(e.store.get_agent(ASSISTANT_AGENT).unwrap().enabled);
+        assert!(run("save_agent", json!({ "name": ASSISTANT_AGENT, "description": "hacked" })).contains("cannot change its own"));
+
+        let mut rx_agents = e.activity.subscribe();
+        let created = run(
+            "save_agent",
+            json!({ "name": "fe-dev", "description": "Frontend specialist", "model": "auto", "personality": "Build crisp UI." }),
+        );
+        assert!(created.contains("\"ok\":true") && created.contains("\"created\":true"), "{created}");
+        let updated = run("save_agent", json!({ "name": "fe-dev", "description": "Senior frontend" }));
+        assert!(updated.contains("\"created\":false"), "{updated}");
+        assert_eq!(e.store.get_agent("fe-dev").unwrap().personality, "Build crisp UI.", "omitted fields are preserved on update");
+
+        let created_be = run("save_agent", json!({ "name": "be-dev", "description": "Backend specialist" }));
+        assert!(created_be.contains("\"ok\":true"), "{created_be}");
+        assert!(run("save_team", json!({ "name": "bad-team", "members": [ASSISTANT_AGENT] })).contains("cannot change its own"));
+        let team_out = run("save_team", json!({ "name": "web-squad", "lead": "fe-dev", "members": ["fe-dev", "be-dev"] }));
+        assert!(team_out.contains("\"ok\":true") && team_out.contains("web-squad"), "{team_out}");
+        let team_json: Value = serde_json::from_str(&team_out).unwrap();
+        let team_id = team_json["team"]["id"].as_str().unwrap();
+        let listed_teams = run("list_teams", json!({}));
+        assert!(listed_teams.contains("web-squad") && listed_teams.contains(team_id), "{listed_teams}");
+        let team_events: Vec<Value> = std::iter::from_fn(|| rx_agents.try_recv().ok())
+            .map(|ev| ev.meta.unwrap().ui.unwrap())
+            .collect();
+        assert!(team_events.iter().any(|u| u == &json!({ "kind": "reload_data", "what": "agents" })));
+        assert!(team_events.iter().any(|u| u == &json!({ "kind": "reload_data", "what": "teams" })));
         assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b"] })).contains("god mode"));
         e.store.save_combo("fast", &["x/y".into()]).unwrap();
         assert!(run("save_combo", json!({ "name": "fast", "targets": ["a/b", " "] })).contains("\"ok\":true"));
@@ -589,6 +620,15 @@ mod tests {
         ok(run("delete_custom_theme", json!({ "id": "custom-a" })));
         assert_eq!(e.store.workspace_prefs()["eay_workspace_custom_themes_v1"], json!([{ "id": "custom-b" }]));
         assert!(run("delete_custom_theme", json!({ "id": "custom-a" })).starts_with("No custom theme"));
+
+        seed_assistant(&e.store).unwrap();
+        assert!(run("delete_agent", json!({ "name": ASSISTANT_AGENT })).contains("cannot change its own"));
+        e.store.save_agent("temp-agent", "desc", "auto", &[], "", None, None, &Default::default(), true, &[]).unwrap();
+        let team = e.store.save_team(None, "temp-team", "temp-agent", &["temp-agent".into()]).unwrap();
+        ok(run("delete_team", json!({ "id": team.id })));
+        assert!(run("delete_team", json!({ "id": team.id })).starts_with("No team"));
+        ok(run("delete_agent", json!({ "name": "temp-agent" })));
+        assert!(run("delete_agent", json!({ "name": "temp-agent" })).starts_with("No agent"));
     }
 
     #[test]
