@@ -87,18 +87,18 @@ pub fn trim_context_messages(body: &mut Value, max_chars: usize) {
     msgs.extend(kept_rev);
 }
 
-/// Compacts oversized outputs from *older* turns before starting a new turn's tool loop,
-/// preventing 80k–170k token context explosions without breaking mid-turn prompt caching.
+/// Compacts oversized outputs from *older* turns before starting a new turn's tool loop
+/// (and periodically during long tool loops) to prevent token context explosions.
 ///
-/// - No-op unless total message characters exceed `120_000` (~30k tokens).
-/// - Always preserves all `system`/`developer` messages and the last 6 non-system messages in full.
-/// - For older messages, trims large `tool` outputs (> 1,200 chars) and huge `user`/`assistant`
-///   blocks (> 8,000 chars) while keeping head + tail context.
+/// - No-op unless total message characters exceed `48_000` (~12k tokens).
+/// - Always preserves all `system`/`developer` messages and the last 4 non-system messages in full.
+/// - For older messages, trims large `tool` outputs (> 800 chars) and huge `user`/`assistant`
+///   blocks (> 4,000 chars) while keeping head + tail context.
 pub fn compact_old_tool_outputs(body: &mut Value) {
-    const TRIGGER_CHARS: usize = 120_000;
-    const KEEP_RECENT_NON_SYS: usize = 6;
-    const TOOL_LIMIT: usize = 1_200;
-    const TEXT_LIMIT: usize = 8_000;
+    const TRIGGER_CHARS: usize = 48_000;
+    const KEEP_RECENT_NON_SYS: usize = 4;
+    const TOOL_LIMIT: usize = 800;
+    const TEXT_LIMIT: usize = 4_000;
 
     let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else { return };
     let total: usize = msgs.iter().map(|m| m["content"].to_string().len()).sum();
@@ -118,9 +118,9 @@ pub fn compact_old_tool_outputs(body: &mut Value) {
         let Some(content) = msgs[idx].get("content").and_then(|c| c.as_str()) else { continue };
         let char_count = content.chars().count();
         let (limit, head_n, tail_n, note) = if role == "tool" {
-            (TOOL_LIMIT, 400, 200, "from earlier turn; re-read/re-run tool if needed")
+            (TOOL_LIMIT, 300, 180, "from earlier turn; re-read/re-run tool if needed")
         } else {
-            (TEXT_LIMIT, 2_500, 800, "from earlier turn")
+            (TEXT_LIMIT, 1_500, 600, "from earlier turn")
         };
         if char_count <= limit {
             continue;

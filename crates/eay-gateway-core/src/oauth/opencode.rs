@@ -1,102 +1,136 @@
-//! OpenCode Console OAuth 2.0 (PKCE S256) flow and inference request builders.
-//! Discovery: `https://opencode.ai/console/.well-known/oauth-authorization-server`
-//! Client metadata (CIMD): `https://opencode.ai/oauth/opencode/client.json`
+//! OpenCode Console OAuth 2.0 Device Authorization flow (RFC 8628) and inference request builders.
+//! Matches OpenCode CLI (`opencode-cli`) against `https://opencode.ai/console/auth/device/*`.
 
-use super::device::post_form_json;
 use super::error::OAuthError;
-use super::html::parse_callback_code_or_token;
-use super::{
-    extract_jwt_claims, generate_pkce_challenge, generate_pkce_verifier, now_ms, spawn_callback_listener, urlencoding_encode, OAuthManager,
-    OAuthSession,
-};
+use super::{extract_jwt_claims, now_ms, OAuthManager, OAuthSession};
 use crate::store::GatewayStore;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-pub const OPENCODE_CLIENT_ID: &str = "https://opencode.ai/oauth/opencode/client.json";
-pub const OPENCODE_AUTHORIZE_URL: &str = "https://opencode.ai/console/oauth/authorize";
-pub const OPENCODE_TOKEN_URL: &str = "https://opencode.ai/console/auth/oauth/token";
+pub const OPENCODE_CLIENT_ID: &str = "opencode-cli";
+pub const OPENCODE_CONSOLE_ORIGIN: &str = "https://opencode.ai";
+pub const OPENCODE_CONSOLE_BASE: &str = "https://opencode.ai/console";
+pub const OPENCODE_DEVICE_CODE_URL: &str = "https://opencode.ai/console/auth/device/code";
+pub const OPENCODE_DEVICE_TOKEN_URL: &str = "https://opencode.ai/console/auth/device/token";
 pub const OPENCODE_API_BASE: &str = "https://opencode.ai/zen/v1";
-const OPENCODE_PORT: u16 = 54549;
-const OPENCODE_REDIRECT_URI: &str = "http://127.0.0.1:54549/callback";
 const OPENCODE_UA: &str = "opencode/2.4.4";
 
-pub async fn start_opencode_pkce_flow(client: &Client, mgr: &OAuthManager, store: &GatewayStore, account_id: Option<String>) -> Value {
-    let session_id = Uuid::new_v4().to_string();
-    let verifier = generate_pkce_verifier();
-    let challenge = generate_pkce_challenge(&verifier);
+fn resolve_verification_uri(raw: Option<&str>, user_code: &str) -> String {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) if u.starts_with("https://") || u.starts_with("http://") => u.to_string(),
+        Some(u) if u.starts_with('/') => format!("{OPENCODE_CONSOLE_ORIGIN}{u}"),
+        Some(u) => format!("{OPENCODE_CONSOLE_BASE}/{u}"),
+        None => format!("{OPENCODE_CONSOLE_BASE}/device?user_code={user_code}&client_id={OPENCODE_CLIENT_ID}"),
+    }
+}
 
-    let auth_url = format!(
-        "{}?client_id={}&response_type=code&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
-        OPENCODE_AUTHORIZE_URL,
-        urlencoding_encode(OPENCODE_CLIENT_ID),
-        urlencoding_encode(OPENCODE_REDIRECT_URI),
-        challenge,
-        session_id
-    );
+pub async fn start_opencode_device_flow(client: &Client, mgr: &OAuthManager, account_id: Option<String>) -> Result<Value, OAuthError> {
+    let res = client
+        .post(OPENCODE_DEVICE_CODE_URL)
+        .header("Accept", "application/json")
+        .header("User-Agent", OPENCODE_UA)
+        .json(&json!({
+            "client_id": OPENCODE_CLIENT_ID,
+            "supports_org_scope": true,
+        }))
+        .send()
+        .await
+        .map_err(OAuthError::transport("OpenCode"))?;
+
+    let status = res.status();
+    let d: Value = res.json().await.unwrap_or(json!({}));
+    if !status.is_success() {
+        let detail = d["error_description"].as_str().or(d["message"].as_str()).or(d["error"].as_str()).map(String::from);
+        return Err(OAuthError::UpstreamStatus { who: "OpenCode device authorization".to_string(), status: status.as_u16(), detail });
+    }
+
+    let device_code = d["device_code"].as_str().unwrap_or("").to_string();
+    if device_code.is_empty() {
+        return Err(OAuthError::provider("OpenCode", "device authorization response is missing device_code".to_string()));
+    }
+    let user_code = d["user_code"].as_str().unwrap_or("").to_string();
+    let verification_uri = resolve_verification_uri(d["verification_uri_complete"].as_str().or(d["verification_uri"].as_str()), &user_code);
+    let interval = d["interval"].as_u64().unwrap_or(5);
+    let expires_in = d["expires_in"].as_u64().unwrap_or(600);
+    let session_id = Uuid::new_v4().to_string();
 
     mgr.insert_session(OAuthSession {
         id: session_id.clone(),
         provider: "opencode".to_string(),
-        account_id: account_id.clone(),
-        kind: "redirect".to_string(),
-        code_verifier: Some(verifier),
-        device_code: None,
+        account_id,
+        kind: "device".to_string(),
+        code_verifier: None,
+        device_code: Some(device_code),
         device_id: None,
-        interval: 3,
-        expires_at: Instant::now() + Duration::from_secs(900),
+        interval,
+        expires_at: Instant::now() + Duration::from_secs(expires_in),
     });
 
-    spawn_callback_listener(
-        OPENCODE_PORT,
-        session_id.clone(),
-        "opencode".to_string(),
-        client.clone(),
-        mgr.clone(),
-        store.clone(),
-        account_id,
-    );
-
-    json!({
-        "kind": "redirect",
+    Ok(json!({
+        "kind": "device",
         "session_id": session_id,
-        "auth_url": auth_url,
-        "redirect_uri": OPENCODE_REDIRECT_URI,
-        "auto_callback": true
-    })
+        "user_code": user_code,
+        "verification_uri": verification_uri,
+        "interval": interval,
+        "expires_in": expires_in,
+    }))
 }
 
-pub async fn complete_opencode_pkce_flow(
+pub async fn poll_opencode_device_flow(
     client: &Client,
     mgr: &OAuthManager,
     store: &GatewayStore,
     session_id: &str,
-    callback_input: &str,
-    target_account_id: Option<&str>,
-) -> Result<(), OAuthError> {
-    let session = mgr.get_session(session_id);
-    let verifier = session.as_ref().and_then(|s| s.code_verifier.as_deref()).unwrap_or("");
-    let code = parse_callback_code_or_token(callback_input);
+) -> Result<Value, OAuthError> {
+    let session = mgr.get_session(session_id).ok_or(OAuthError::SessionNotFound)?;
+    if !mgr.poll_allowed(session_id) {
+        return Ok(json!({ "status": "pending" }));
+    }
+    let device_code = session.device_code.clone().unwrap_or_default();
 
-    let body = post_form_json(
-        client,
-        OPENCODE_TOKEN_URL,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", &code),
-            ("client_id", OPENCODE_CLIENT_ID),
-            ("redirect_uri", OPENCODE_REDIRECT_URI),
-            ("code_verifier", verifier),
-        ],
-        &[],
-    )
-    .await?;
+    let res = client
+        .post(OPENCODE_DEVICE_TOKEN_URL)
+        .header("Accept", "application/json")
+        .header("User-Agent", OPENCODE_UA)
+        .json(&json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": device_code,
+            "client_id": OPENCODE_CLIENT_ID,
+        }))
+        .send()
+        .await
+        .map_err(OAuthError::transport("OpenCode"))?;
 
-    if let Some(err) = body.get("error").and_then(|v| v.as_str()) {
-        let desc = body.get("error_description").and_then(|v| v.as_str()).unwrap_or(err);
-        return Err(OAuthError::provider("OpenCode OAuth error", desc));
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or(json!({}));
+
+    match body.get("error").and_then(|v| v.as_str()) {
+        Some("authorization_pending") => return Ok(json!({ "status": "pending" })),
+        Some("slow_down") => {
+            let interval = body["interval"].as_u64().unwrap_or(session.interval + 5);
+            mgr.slow_down(session_id, interval);
+            return Ok(json!({ "status": "pending", "interval": interval }));
+        }
+        Some("expired_token") => {
+            mgr.remove_session(session_id);
+            return Ok(json!({ "status": "expired", "error": "Login timed out. Please try again." }));
+        }
+        Some(err) => {
+            mgr.remove_session(session_id);
+            let desc = body.get("error_description").and_then(|v| v.as_str()).unwrap_or(err);
+            return Err(OAuthError::provider("OpenCode OAuth error", desc));
+        }
+        None => {}
+    }
+
+    if !status.is_success() {
+        return Err(OAuthError::UpstreamStatus {
+            who: "OpenCode device token".to_string(),
+            status: status.as_u16(),
+            detail: body["message"].as_str().map(String::from),
+        });
     }
 
     let access_token = body.get("access_token").and_then(|v| v.as_str()).ok_or_else(|| OAuthError::missing("access_token", "OpenCode"))?;
@@ -107,7 +141,11 @@ pub async fn complete_opencode_pkce_flow(
     let claims = extract_jwt_claims(access_token);
     let email = claims.as_ref().and_then(|c| c["email"].as_str()).map(String::from);
     let account_id = claims.as_ref().and_then(|c| c["sub"].as_str().or(c["account_id"].as_str())).map(String::from);
-    let org_id = claims.as_ref().and_then(|c| c["org_id"].as_str().or(c["orgID"].as_str())).map(String::from);
+    let org_id = body
+        .get("org_id")
+        .and_then(|v| v.as_str())
+        .or_else(|| claims.as_ref().and_then(|c| c["org_id"].as_str().or(c["orgID"].as_str())))
+        .map(String::from);
 
     let cred = json!({
         "access_token": access_token,
@@ -115,24 +153,39 @@ pub async fn complete_opencode_pkce_flow(
         "email": email,
         "account_id": account_id,
         "org_id": org_id,
-        "server": "https://opencode.ai/console",
+        "server": OPENCODE_CONSOLE_BASE,
         "expires_at": expires_at,
     });
 
-    store.update_or_save_account("opencode", &cred, None, email.as_deref(), target_account_id).map_err(OAuthError::Store)?;
-
+    store.update_or_save_account("opencode", &cred, None, email.as_deref(), session.account_id.as_deref()).map_err(OAuthError::Store)?;
     mgr.remove_session(session_id);
-    Ok(())
+    Ok(json!({ "status": "done" }))
 }
 
 pub async fn refresh_opencode_token(client: &Client, refresh_token: &str) -> Result<Value, OAuthError> {
-    post_form_json(
-        client,
-        OPENCODE_TOKEN_URL,
-        &[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", OPENCODE_CLIENT_ID)],
-        &[],
-    )
-    .await
+    let res = client
+        .post(OPENCODE_DEVICE_TOKEN_URL)
+        .header("Accept", "application/json")
+        .header("User-Agent", OPENCODE_UA)
+        .json(&json!({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": OPENCODE_CLIENT_ID,
+        }))
+        .send()
+        .await
+        .map_err(OAuthError::transport("OpenCode refresh"))?;
+
+    let status = res.status();
+    let body: Value = res.json().await.unwrap_or(json!({}));
+    if !status.is_success() && body.get("error").is_none() {
+        return Err(OAuthError::UpstreamStatus {
+            who: "OpenCode refresh".to_string(),
+            status: status.as_u16(),
+            detail: body["message"].as_str().map(String::from),
+        });
+    }
+    Ok(body)
 }
 
 pub fn chat_request(client: &Client, cred: &Value, openai_body: &Value) -> (reqwest::RequestBuilder, &'static str) {
@@ -144,7 +197,7 @@ pub fn chat_request(client: &Client, cred: &Value, openai_body: &Value) -> (reqw
         .header("User-Agent", OPENCODE_UA)
         .json(openai_body);
     if let Some(org) = cred["org_id"].as_str().filter(|s| !s.is_empty()) {
-        r = r.header("x-opencode-org", org);
+        r = r.header("x-opencode-org-id", org);
     }
     (r, "openai")
 }
@@ -153,7 +206,7 @@ pub fn models_request(client: &Client, cred: &Value) -> reqwest::RequestBuilder 
     let tok = cred["access_token"].as_str().unwrap_or("");
     let mut r = client.get(format!("{OPENCODE_API_BASE}/models")).bearer_auth(tok).header("User-Agent", OPENCODE_UA);
     if let Some(org) = cred["org_id"].as_str().filter(|s| !s.is_empty()) {
-        r = r.header("x-opencode-org", org);
+        r = r.header("x-opencode-org-id", org);
     }
     r
 }
@@ -161,7 +214,6 @@ pub fn models_request(client: &Client, cred: &Value) -> reqwest::RequestBuilder 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::GatewayStore;
 
     #[test]
     fn chat_and_models_requests_target_opencode_zen_with_org_header() {
@@ -171,25 +223,26 @@ mod tests {
         assert_eq!(fmt, "openai");
         let chat_req = chat_builder.build().unwrap();
         assert_eq!(chat_req.url().as_str(), "https://opencode.ai/zen/v1/chat/completions");
-        assert_eq!(chat_req.headers().get("x-opencode-org").unwrap(), "org_123");
+        assert_eq!(chat_req.headers().get("x-opencode-org-id").unwrap(), "org_123");
 
         let models_req = models_request(&client, &cred).build().unwrap();
         assert_eq!(models_req.url().as_str(), "https://opencode.ai/zen/v1/models");
-        assert_eq!(models_req.headers().get("x-opencode-org").unwrap(), "org_123");
+        assert_eq!(models_req.headers().get("x-opencode-org-id").unwrap(), "org_123");
     }
 
-    #[tokio::test]
-    async fn pkce_flow_uses_official_console_authorize_and_cimd_client_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = GatewayStore::new(dir.path()).unwrap();
-        let mgr = OAuthManager::new();
-        let client = Client::new();
-        let out = start_opencode_pkce_flow(&client, &mgr, &store, None).await;
-        let url = out["auth_url"].as_str().unwrap();
-        assert!(url.starts_with(OPENCODE_AUTHORIZE_URL), "{url}");
-        assert!(url.contains("code_challenge_method=S256"), "{url}");
-        assert!(url.contains("client_id=https%3A%2F%2Fopencode.ai%2Foauth%2Fopencode%2Fclient.json"), "{url}");
-        assert_eq!(out["kind"], "redirect");
-        assert_eq!(out["auto_callback"], true);
+    #[test]
+    fn resolve_verification_uri_handles_relative_console_paths() {
+        assert_eq!(
+            resolve_verification_uri(Some("/console/device?user_code=ABCD-1234&client_id=opencode-cli"), "ABCD-1234"),
+            "https://opencode.ai/console/device?user_code=ABCD-1234&client_id=opencode-cli"
+        );
+        assert_eq!(
+            resolve_verification_uri(Some("https://opencode.ai/console/device?user_code=ABCD-1234"), "ABCD-1234"),
+            "https://opencode.ai/console/device?user_code=ABCD-1234"
+        );
+        assert_eq!(
+            resolve_verification_uri(None, "ABCD-1234"),
+            "https://opencode.ai/console/device?user_code=ABCD-1234&client_id=opencode-cli"
+        );
     }
 }

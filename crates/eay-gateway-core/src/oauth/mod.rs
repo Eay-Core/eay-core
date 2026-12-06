@@ -50,7 +50,7 @@ pub use importers::{import_codex_from_cli, import_kiro_from_ide, import_opencode
 pub use kiro::{kiro_headers, kiro_model_id, kiro_profile_arn};
 pub use listener::spawn_callback_listener;
 pub use manager::{OAuthManager, OAuthSession, PollGuard};
-pub use opencode::{complete_opencode_pkce_flow, start_opencode_pkce_flow};
+pub use opencode::{poll_opencode_device_flow, start_opencode_device_flow};
 pub use subscription::{commandcode_headers, subscription_models_request, subscription_request};
 pub use tokens::{complete_generic_token_flow, extract_jwt_claims, generate_pkce_challenge, generate_pkce_verifier};
 

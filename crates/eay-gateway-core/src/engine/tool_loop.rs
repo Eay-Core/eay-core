@@ -33,6 +33,80 @@ pub(super) enum ToolLoopEnd {
     Paused(&'static str),
 }
 
+/// Extracts lowercased text from the latest user message for lightweight tool-gating heuristics.
+fn latest_user_text(body: &Value) -> String {
+    body.get("messages")
+        .and_then(|m| m.as_array())
+        .into_iter()
+        .flatten()
+        .rev()
+        .find(|m| m["role"].as_str() == Some("user"))
+        .map(|m| match &m["content"] {
+            Value::String(s) => s.to_lowercase(),
+            Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" ").to_lowercase(),
+            _ => String::new(),
+        })
+        .unwrap_or_default()
+}
+
+/// True if any prior assistant turn in this conversation already called a tool from `server_prefix`.
+fn messages_used_tool_prefix(body: &Value, server_prefix: &str) -> bool {
+    body.get("messages").and_then(|m| m.as_array()).into_iter().flatten().any(|m| {
+        m.get("tool_calls")
+            .and_then(|tc| tc.as_array())
+            .into_iter()
+            .flatten()
+            .any(|call| call["function"]["name"].as_str().is_some_and(|n| n.starts_with(server_prefix)))
+    })
+}
+
+fn wants_github_tools(user_text: &str, body: &Value) -> bool {
+    if messages_used_tool_prefix(body, "mcp__eay_github__") {
+        return true;
+    }
+    const KEYWORDS: &[&str] = &[
+        "github",
+        "pull request",
+        "pr #",
+        " pr ",
+        "prs",
+        "issue",
+        "issues",
+        "workflow",
+        "actions",
+        "ci run",
+        "repo",
+        "repos",
+        "merge",
+        "gh ",
+    ];
+    KEYWORDS.iter().any(|kw| user_text.contains(kw))
+}
+
+fn wants_task_tools(user_text: &str, body: &Value, source: Option<&str>) -> bool {
+    if source.is_some_and(|s| s.contains("task")) || messages_used_tool_prefix(body, "mcp__eay_tasks__") {
+        return true;
+    }
+    const KEYWORDS: &[&str] = &[
+        "task",
+        "tasks",
+        "ticket",
+        "tickets",
+        "to-tickets",
+        "kanban",
+        "board",
+        "blocker",
+        "backlog",
+        "sprint",
+        "milestone",
+        "epic",
+        "roadmap",
+        "issue",
+        "issues",
+    ];
+    KEYWORDS.iter().any(|kw| user_text.contains(kw))
+}
+
 /// Adds the tools every policy permits to `merged`, and remembers how to route calls to them.
 fn offer_permitted(
     (tools, index): (Vec<Value>, crate::mcp::McpToolIndex),
@@ -80,12 +154,16 @@ impl GatewayEngine {
             delegation_limit(opts.depth, &owned_policies[0], &owned_policies[1], opts.inherited_policy.as_ref(), running_agent.is_some());
         // A worker can talk to its lead and siblings even when it is not allowed to delegate further.
         let in_team = opts.depth > 0 || delegate_budget > 0;
-        let github_connected = crate::github::is_connected(&self.store) && (project_root.is_some() || opts.session_id.is_some());
+        let last_user_text = latest_user_text(body);
+        let github_connected = crate::github::is_connected(&self.store)
+            && (project_root.is_some() || opts.session_id.is_some())
+            && wants_github_tools(&last_user_text, body);
         let has_project_tasks = prep
             .usage_tags
             .project
             .as_deref()
-            .is_some_and(|pid| project_root.is_some() || !self.store.list_tasks(pid).unwrap_or_default().is_empty());
+            .is_some_and(|pid| project_root.is_some() || !self.store.list_tasks(pid).unwrap_or_default().is_empty())
+            && wants_task_tools(&last_user_text, body, opts.source.as_deref());
         // What a subagent started here may do: the strictest of everything above, one level deeper.
         let child_policy = combine_policies(&policies);
         let is_assistant = running_agent.as_deref() == Some(crate::control::ASSISTANT_AGENT);
@@ -109,7 +187,7 @@ impl GatewayEngine {
                 let current = running_agent.clone().unwrap_or_default();
                 let all: Vec<(String, String)> =
                     self.store.list_agents().into_iter().filter(|a| a.enabled).map(|a| (a.name, a.description)).collect();
-                let agents: Vec<(String, String)> = roster_agents(&all, &current, team_members.as_deref()).into_iter().take(30).collect();
+                let agents: Vec<(String, String)> = roster_agents(&all, &current, team_members.as_deref()).into_iter().take(12).collect();
                 merged_tools.push(delegate_tool_schema(&agents));
             }
             for srv in &mcp_records {
@@ -179,7 +257,7 @@ impl GatewayEngine {
         let mut cortex_calls: i64 = 0;
 
         for round in 0..HARD_SAFETY_ROUNDS {
-            if round > 0 && round % 12 == 0 {
+            if round > 0 && round % 4 == 0 {
                 guardrails::compact_old_tool_outputs(body);
             }
             let ChatReply::Json(reply) = self

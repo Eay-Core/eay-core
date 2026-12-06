@@ -211,8 +211,8 @@ pub async fn fresh_credential(client: &Client, store: &GatewayStore, acc: &Accou
                     .await?
                 }
                 "gemini-cli" => {
-                    let id = store.get_setting("gemini_oauth_client_id").unwrap_or_default();
-                    let sec = store.get_setting("gemini_oauth_client_secret").unwrap_or_default();
+                    let id = super::gemini::gemini_oauth_client_id(store).unwrap_or_default();
+                    let sec = super::gemini::gemini_oauth_client_secret(store);
                     post_form_json(
                         client,
                         "https://oauth2.googleapis.com/token",

@@ -1705,7 +1705,7 @@ pub static OAUTH_PROVIDERS: &[OAuthProviderMeta] = &[
         alias: "oc",
         name: "OpenCode (OAuth / CLI)",
         plan: "OpenCode Zen / Go",
-        flow: "redirect",
+        flow: "device",
         family: "openai",
         default_model: "big-pickle",
         default_model_free: "deepseek-v4-flash-free",
