@@ -43,7 +43,7 @@ class EayGateway < Formula
         eay-gateway service install
 
       Then point your tools at http://127.0.0.1:20129 (OpenAI base URL: /v1).
-      Web console: https://github.com/nannndev/eay-console
+      Desktop & web client: https://github.com/nannndev/eay-workspace
     EOS
   end
 

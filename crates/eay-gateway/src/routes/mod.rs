@@ -24,20 +24,51 @@ use axum::{
 use eay_gateway_core::engine::GatewayEngine;
 use serde_json::json;
 
-/// `/`: the gateway has no UI of its own; point people at the console and the API.
+/// `/`: the gateway has no UI of its own; point people at EAY Workspace and the API.
 async fn handle_root() -> Json<serde_json::Value> {
     Json(json!({
         "service": "eay-gateway",
         "version": env!("CARGO_PKG_VERSION"),
-        "console": "https://github.com/nannndev/eay-console",
+        "workspace": "https://github.com/nannndev/eay-workspace",
         "openai_base_url": "/v1",
         "health": "/gateway/health",
     }))
 }
 
-/// Browser origins allowed to call this gateway (`--console-origin`, comma-separated), e.g. the
-/// hosted eay-console. Anything else gets no CORS headers, so other web pages still cannot read
-/// responses or send JSON to admin routes.
+#[derive(serde::Deserialize)]
+struct GeneratedAssetQuery {
+    #[serde(default)]
+    download: Option<String>,
+}
+
+/// Serves an asset created by the built-in `eay_media` tool server (`GET /gateway/generated/:filename`).
+async fn handle_generated_asset(
+    axum::extract::State(engine): axum::extract::State<GatewayEngine>,
+    axum::extract::Path(filename): axum::extract::Path<String>,
+    axum::extract::Query(query): axum::extract::Query<GeneratedAssetQuery>,
+) -> Response {
+    let Some((path, mime)) = eay_gateway_core::media_tools::resolve_generated_file(&engine.store, &filename) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "Generated asset not found" } }))).into_response();
+    };
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "Could not read generated asset" } }))).into_response();
+        }
+    };
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "public, max-age=3600");
+    if query.download.as_deref().is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        builder = builder.header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\""));
+    }
+    builder.body(axum::body::Body::from(bytes)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// Browser origins allowed to call this gateway (`--console-origin`, comma-separated), e.g.
+/// EAY Workspace or a custom web client. Anything else gets no CORS headers, so other web pages
+/// still cannot read responses or send JSON to admin routes.
 fn allowed_origins() -> Vec<String> {
     std::env::var("EAY_GATEWAY_CONSOLE_ORIGINS")
         .unwrap_or_default()
@@ -238,6 +269,7 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/v1/models", get(inference::handle_list_models_v1))
         .route("/gateway/v1/models", get(inference::handle_list_models_v1))
         .route("/gateway/health", get(inference::handle_health))
+        .route("/gateway/generated/:filename", get(handle_generated_asset))
         .layer(middleware::from_fn_with_state(engine.clone(), concurrency_middleware))
         // axum's 2 MB default rejects long agent contexts, inline images/PDFs and audio uploads.
         .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY_BYTES));

@@ -11,6 +11,7 @@ pub mod kiro;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod media;
+pub mod media_tools;
 pub mod models;
 pub mod oauth;
 pub mod pricing;

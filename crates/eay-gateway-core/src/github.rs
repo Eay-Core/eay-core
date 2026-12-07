@@ -429,14 +429,36 @@ pub async fn clone_repo(
     Ok(canonical.to_string_lossy().to_string())
 }
 
-/// Parses `owner/repo` from HTTPS or SSH GitHub remote URLs.
+/// Parses `owner/repo` from HTTPS, SSH, or credentialed GitHub remote URLs.
 pub fn parse_github_remote(remote_url: &str) -> Option<(String, String)> {
     let trimmed = remote_url.trim().trim_end_matches('/');
-    let path = trimmed
-        .strip_prefix("https://github.com/")
-        .or_else(|| trimmed.strip_prefix("http://github.com/"))
-        .or_else(|| trimmed.strip_prefix("git@github.com:"))
-        .or_else(|| trimmed.strip_prefix("ssh://git@github.com/"))?;
+    let lower = trimmed.to_ascii_lowercase();
+    let path = if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).or_else(|| lower.strip_prefix("git://")) {
+        let offset = trimmed.len() - rest.len();
+        let orig_rest = &trimmed[offset..];
+        // Strip optional `user@` or `user:token@` before host
+        let host_and_path = orig_rest.split_once('@').map(|(_, after)| after).unwrap_or(orig_rest);
+        let (host, p) = host_and_path.split_once('/')?;
+        let host_lc = host.to_ascii_lowercase();
+        if host_lc != "github.com" && host_lc != "www.github.com" {
+            return None;
+        }
+        p
+    } else if let Some(rest) = lower.strip_prefix("ssh://") {
+        let offset = trimmed.len() - rest.len();
+        let orig_rest = &trimmed[offset..];
+        let host_and_path = orig_rest.split_once('@').map(|(_, after)| after).unwrap_or(orig_rest);
+        let (host_port, p) = host_and_path.split_once('/')?;
+        let host = host_port.split(':').next().unwrap_or("").to_ascii_lowercase();
+        if host != "github.com" && host != "www.github.com" {
+            return None;
+        }
+        p
+    } else if let Some(idx) = lower.find("github.com:") {
+        &trimmed[idx + "github.com:".len()..]
+    } else {
+        return None;
+    };
     let path = path.strip_suffix(".git").unwrap_or(path);
     let mut parts = path.split('/');
     let owner = parts.next()?.trim();
@@ -447,8 +469,68 @@ pub fn parse_github_remote(remote_url: &str) -> Option<(String, String)> {
     Some((owner.to_string(), repo.to_string()))
 }
 
+/// Pure-Rust `.git/config` reader (handles standard `.git/` dirs and worktree/submodule `.git` files)
+/// so GitHub detection still succeeds even when `git` is missing from a desktop GUI `PATH` or when
+/// the remote is not named `origin`.
+fn detect_github_from_git_config(root: &Path) -> Option<(String, String)> {
+    let dot_git = root.join(".git");
+    let config_path = if dot_git.is_dir() {
+        dot_git.join("config")
+    } else if dot_git.is_file() {
+        let raw = std::fs::read_to_string(&dot_git).ok()?;
+        let gitdir = raw.lines().find_map(|l| l.trim().strip_prefix("gitdir:"))?.trim();
+        let resolved = Path::new(gitdir);
+        let dir = if resolved.is_absolute() { resolved.to_path_buf() } else { root.join(resolved) };
+        // Worktrees point to `.git/worktrees/<name>`; the shared config lives in `commondir` (two levels up).
+        let direct = dir.join("config");
+        if direct.is_file() {
+            direct
+        } else {
+            let common = std::fs::read_to_string(dir.join("commondir")).ok().map(|c| dir.join(c.trim()).join("config"));
+            common.filter(|p| p.is_file())?
+        }
+    } else {
+        return None;
+    };
+
+    let content = std::fs::read_to_string(config_path).ok()?;
+    let mut current_remote: Option<String> = None;
+    let mut fallback: Option<(String, String)> = None;
+    for line in content.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            current_remote = t
+                .strip_prefix("[remote \"")
+                .and_then(|r| r.strip_suffix("\"]"))
+                .map(|s| s.to_string());
+            continue;
+        }
+        if let Some(ref rem) = current_remote {
+            if let Some((k, v)) = t.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("url") {
+                    if let Some(parsed) = parse_github_remote(v.trim()) {
+                        if rem == "origin" {
+                            return Some(parsed);
+                        }
+                        if fallback.is_none() {
+                            fallback = Some(parsed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    fallback
+}
+
 fn detect_project_github_repo(root: &str) -> Option<(String, String)> {
-    let output = Command::new("git").arg("-C").arg(Path::new(root)).args(["remote", "get-url", "origin"]).output().ok()?;
+    let root_path = Path::new(root);
+    // Prefer fast pure-Rust `.git/config` read (works regardless of GUI PATH, worktrees, or remote name).
+    if let Some(found) = detect_github_from_git_config(root_path) {
+        return Some(found);
+    }
+    // Fallback to `git remote get-url origin` (handles repos whose `.git` lives in a parent directory).
+    let output = Command::new("git").arg("-C").arg(root_path).args(["remote", "get-url", "origin"]).output().ok()?;
     if !output.status.success() {
         return None;
     }

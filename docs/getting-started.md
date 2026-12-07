@@ -105,7 +105,7 @@ What is different in a container:
 - **Browser logins need one extra step.** The login page sends you back to `http://localhost:<port>`
   on your computer, not into the container. When the page fails to load, copy that URL from the
   address bar and finish with `POST /gateway/accounts/<provider>/complete`
-  (`{"session_id":"…","callback":"<the URL>"}`), or paste it into eay-console. Device logins
+  (`{"session_id":"…","callback":"<the URL>"}`), or paste it into EAY Workspace. Device logins
   (enter a code on a website) work as usual.
 - **Local MCP servers don't run.** The image has no Node or Python, so `npx`/`uvx` servers fail.
   Use remote (`http`) MCP servers, or run the gateway natively.

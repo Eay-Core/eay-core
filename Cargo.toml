@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/eay-codemap", "crates/eay-gateway-core", "crates/eay-gateway"]
 
 [workspace.package]
-version = "0.15.1"
+version = "0.16.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/Eay-Core/eay-core"

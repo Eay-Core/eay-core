@@ -107,6 +107,50 @@ fn wants_task_tools(user_text: &str, body: &Value, source: Option<&str>) -> bool
     KEYWORDS.iter().any(|kw| user_text.contains(kw))
 }
 
+fn wants_media_tools(user_text: &str, body: &Value) -> bool {
+    if messages_used_tool_prefix(body, "mcp__eay_media__") {
+        return true;
+    }
+    const KEYWORDS: &[&str] = &[
+        "generate image",
+        "create image",
+        "draw ",
+        "illustration",
+        "ilustrasi",
+        "buatkan gambar",
+        "bikin gambar",
+        "generate gambar",
+        "gambar ",
+        "poster",
+        "banner",
+        "logo",
+        "thumbnail",
+        "artwork",
+        "pdf",
+        "docx",
+        "word doc",
+        "dokumen",
+        "document",
+        "export csv",
+        "buat csv",
+        "bikin csv",
+        "csv file",
+        "laporan",
+        "invoice",
+        "proposal",
+        "report",
+        "audio",
+        "voiceover",
+        "voice over",
+        "text to speech",
+        "tts",
+        "mp3",
+        "suara",
+        "bacakan",
+    ];
+    KEYWORDS.iter().any(|kw| user_text.contains(kw))
+}
+
 /// Adds the tools every policy permits to `merged`, and remembers how to route calls to them.
 fn offer_permitted(
     (tools, index): (Vec<Value>, crate::mcp::McpToolIndex),
@@ -164,6 +208,7 @@ impl GatewayEngine {
             .as_deref()
             .is_some_and(|pid| project_root.is_some() || !self.store.list_tasks(pid).unwrap_or_default().is_empty())
             && wants_task_tools(&last_user_text, body, opts.source.as_deref());
+        let media_requested = wants_media_tools(&last_user_text, body);
         // What a subagent started here may do: the strictest of everything above, one level deeper.
         let child_policy = combine_policies(&policies);
         let is_assistant = running_agent.as_deref() == Some(crate::control::ASSISTANT_AGENT);
@@ -176,6 +221,7 @@ impl GatewayEngine {
             || has_skill_catalog
             || github_connected
             || has_project_tasks
+            || media_requested
             || is_assistant
         {
             merged_tools = body.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default();
@@ -207,6 +253,9 @@ impl GatewayEngine {
             }
             if has_project_tasks {
                 offer_permitted(crate::store::task_tools(), &policies, &mut merged_tools, &mut mcp_index);
+            }
+            if media_requested {
+                offer_permitted(crate::media_tools::tools(), &policies, &mut merged_tools, &mut mcp_index);
             }
             if is_assistant {
                 offer_permitted(crate::control::tools(), &policies, &mut merged_tools, &mut mcp_index);
@@ -513,6 +562,9 @@ impl GatewayEngine {
                             _ if srv_name == crate::github::GITHUB_SERVER => {
                                 crate::github::call_tool(&self.store, project_root.as_deref(), tool_name, &args).await
                             }
+                            _ if srv_name == crate::media_tools::MEDIA_SERVER => {
+                                crate::media_tools::call_tool(self, key, project_root.as_deref(), tool_name, &args).await
+                            }
                             _ if srv_name == crate::store::TASKS_SERVER => match usage_tags.project.as_deref() {
                                 Some(pid) => {
                                     crate::store::call_task_tool(&self.store, &self.activity, pid, tool_name, &args, agent_label.as_deref())
@@ -597,5 +649,25 @@ impl GatewayEngine {
             obj.remove("tool_choice");
             obj.insert("stream".into(), json!(caller_stream));
         }
+    }
+}
+
+#[cfg(test)]
+mod media_gating_tests {
+    use super::*;
+
+    #[test]
+    fn media_tools_stay_off_for_normal_coding_turns() {
+        let body = json!({ "messages": [{ "role": "user", "content": "fix the rust borrow checker error in main.rs" }] });
+        assert!(!wants_media_tools("fix the rust borrow checker error in main.rs", &body));
+    }
+
+    #[test]
+    fn media_tools_turn_on_for_image_pdf_docx_and_audio_requests() {
+        let empty = json!({ "messages": [] });
+        assert!(wants_media_tools("buatkan gambar kucing cyberpunk", &empty));
+        assert!(wants_media_tools("export this summary as a pdf", &empty));
+        assert!(wants_media_tools("generate a docx proposal", &empty));
+        assert!(wants_media_tools("turn this into mp3 audio", &empty));
     }
 }
