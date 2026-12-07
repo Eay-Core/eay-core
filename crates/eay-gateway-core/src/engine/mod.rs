@@ -650,9 +650,17 @@ impl GatewayEngine {
             filter_multimodal_targets(&mut targets, media_req);
         }
         let mut last_error = format!("no connected provider can serve '{req_model}'");
+        // Skip remaining models on an account/provider bucket once it hits a bucket-wide failure
+        // (cooldown/429/quota, 401/402/403 auth/billing, or transport error) during this request
+        // so failover reaches healthy downstream providers quickly instead of timing out.
+        let mut skipped_buckets: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         for (target, acc) in self.plan_attempts(&targets, &settings) {
             if !self.store.is_provider_enabled(&target.provider) {
+                continue;
+            }
+            let cool = cool_key(&target, acc.as_ref());
+            if skipped_buckets.contains(&cool) {
                 continue;
             }
             let target_pub = target.public();
@@ -665,7 +673,6 @@ impl GatewayEngine {
                 Some(&target_pub),
                 None,
             );
-            let cool = cool_key(&target, acc.as_ref());
             let t0 = std::time::Instant::now();
             let mut resp = None;
             if let Some(acc) = acc.as_ref().filter(|_| target.kind == "oauth") {
@@ -719,6 +726,7 @@ impl GatewayEngine {
             }
 
             let Some((upstream, kind)) = resp else {
+                skipped_buckets.insert(cool.clone());
                 if let Some(a) = &acc {
                     let _ = self.store.record_account_error(&a.id, Some(&last_error));
                 }
@@ -737,6 +745,7 @@ impl GatewayEngine {
                 continue;
             };
             if !upstream.status().is_success() {
+                let status_code = upstream.status().as_u16();
                 last_error = self
                     .handle_upstream_error(
                         upstream,
@@ -751,6 +760,9 @@ impl GatewayEngine {
                         tags,
                     )
                     .await;
+                if self.store.cooling_until(&cool).is_some() || matches!(status_code, 401 | 402 | 403 | 429) {
+                    skipped_buckets.insert(cool.clone());
+                }
                 eprintln!("[GATEWAY CHAT] {last_error}");
                 self.activity.emit_phase(
                     run_id,

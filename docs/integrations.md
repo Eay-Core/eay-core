@@ -190,8 +190,8 @@ A page in the browser can call the gateway directly if its origin is allowed:
 - Anything else needs `--console-origin https://your.app` when you start the gateway.
 - Other sites get `403`, so a page you happen to visit cannot use your gateway.
 
-[eay-console](https://github.com/nannndev/eay-console) is a complete example: one HTML file that
-manages providers, keys, MCP servers and agents through the admin API.
+[EAY Workspace](https://github.com/nannndev/eay-workspace) is the official desktop & web client
+that manages providers, keys, MCP servers, projects, and agents through the admin API.
 
 ## Projects
 
@@ -236,7 +236,7 @@ curl -X POST http://127.0.0.1:20129/gateway/agents -H 'content-type: application
   -d '{"name":"tester","model":"auto","description":"Writes unit tests"}'
 ```
 
-eay-console's Activity tab shows the run as a tree: the lead on top, then who it handed work to,
+EAY Workspace's Activity / Agent Tree view shows the run as a tree: the lead on top, then who it handed work to,
 with live status and each result. Cancelling the lead stops its workers. A specialist delegates
 further only if you set `max_subagents` on that agent too. Those extra workers are not members of
 a roster. Workers in that run can post and read a shared thread (`eay_say`); a different request
@@ -272,7 +272,7 @@ curl -X POST http://127.0.0.1:20129/gateway/agents -H 'content-type: application
 }'
 ```
 
-Pending approvals show up at `GET /gateway/approvals` and in eay-console's Activity tab.
+Pending approvals show up at `GET /gateway/approvals` and in EAY Workspace's Activity view.
 
 The admin API runs background agents for you:
 
