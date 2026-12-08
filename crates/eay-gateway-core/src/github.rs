@@ -456,10 +456,9 @@ pub fn parse_github_remote(remote_url: &str) -> Option<(String, String)> {
             return None;
         }
         p
-    } else if let Some(idx) = lower.find("github.com:") {
-        &trimmed[idx + "github.com:".len()..]
     } else {
-        return None;
+        let idx = lower.find("github.com:")?;
+        &trimmed[idx + "github.com:".len()..]
     };
     let path = path.strip_suffix(".git").unwrap_or(path);
     let mut parts = path.split('/');
