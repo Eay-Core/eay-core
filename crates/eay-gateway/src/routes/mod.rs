@@ -56,10 +56,8 @@ async fn handle_generated_asset(
             return (StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "Could not read generated asset" } }))).into_response();
         }
     };
-    let mut builder = Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::CACHE_CONTROL, "public, max-age=3600");
+    let mut builder =
+        Response::builder().status(StatusCode::OK).header(header::CONTENT_TYPE, mime).header(header::CACHE_CONTROL, "public, max-age=3600");
     if query.download.as_deref().is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
         builder = builder.header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\""));
     }

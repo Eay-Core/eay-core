@@ -16,7 +16,7 @@ pub use self::core::{
     DEFAULT_CORE_BUDGET_TOKENS, SETTINGS_FILE,
 };
 pub use eay_codemap::{extract_symbols, language_for, Lang, Symbol};
-pub use graph::{build_graph, imported_by, CortexGraph, GraphNode, GraphEdge, MAX_FILE_GRAPH_NODES};
+pub use graph::{build_graph, imported_by, CortexGraph, GraphEdge, GraphNode, MAX_FILE_GRAPH_NODES};
 pub use knowledge::{
     approve_all_proposals, approve_proposal, build_bootstrap_digest, delete_knowledge, file_bootstrap_proposals, get_knowledge,
     list_knowledge, list_proposals, migrate_legacy_memory, propose, reject_all_proposals, reject_proposal, save_knowledge,

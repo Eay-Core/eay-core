@@ -380,15 +380,7 @@ pub fn build_bootstrap_digest(root: &Path) -> Result<(String, Vec<KnowledgeInput
 
     let hotspots = super::top_hotspots(&map, 6);
 
-    const CANDIDATE_DOCS: &[&str] = &[
-        "Cargo.toml",
-        "package.json",
-        "pyproject.toml",
-        "go.mod",
-        "CLAUDE.md",
-        "AGENTS.md",
-        "README.md",
-    ];
+    const CANDIDATE_DOCS: &[&str] = &["Cargo.toml", "package.json", "pyproject.toml", "go.mod", "CLAUDE.md", "AGENTS.md", "README.md"];
     let mut doc_snippets = Vec::new();
     let mut found_manifests = Vec::new();
     for rel in CANDIDATE_DOCS {
@@ -406,12 +398,7 @@ pub fn build_bootstrap_digest(root: &Path) -> Result<(String, Vec<KnowledgeInput
     if !top_langs.is_empty() {
         let langs_str = top_langs.iter().take(5).map(|(l, n)| format!("{l} ({n} files)")).collect::<Vec<_>>().join(", ");
         let dirs_str = top_dirs.iter().take(5).map(|(d, n)| format!("{d}/ ({n})")).collect::<Vec<_>>().join(", ");
-        let sources: Vec<String> = found_manifests
-            .iter()
-            .filter(|m| map.files.contains_key(m.as_str()))
-            .take(3)
-            .cloned()
-            .collect();
+        let sources: Vec<String> = found_manifests.iter().filter(|m| map.files.contains_key(m.as_str())).take(3).cloned().collect();
         fallback.push(KnowledgeInput {
             kind: Some("fact".into()),
             title: "Repository stack and directory layout".into(),
@@ -485,15 +472,11 @@ pub fn build_bootstrap_digest(root: &Path) -> Result<(String, Vec<KnowledgeInput
 /// Parses an LLM JSON response into validated `Proposal` entries filed in `.eay/cortex/proposals/`.
 pub fn file_bootstrap_proposals(root: &Path, raw_llm: &str, fallback: &[KnowledgeInput]) -> Result<(Vec<Proposal>, &'static str), String> {
     let map = load_map(root);
-    let parsed_inputs = extract_json_array(raw_llm)
-        .and_then(|val| serde_json::from_value::<Vec<KnowledgeInput>>(val).ok())
-        .unwrap_or_default();
+    let parsed_inputs =
+        extract_json_array(raw_llm).and_then(|val| serde_json::from_value::<Vec<KnowledgeInput>>(val).ok()).unwrap_or_default();
 
-    let (chosen, mode): (Vec<KnowledgeInput>, &'static str) = if parsed_inputs.is_empty() {
-        (fallback.to_vec(), "heuristic")
-    } else {
-        (parsed_inputs, "llm")
-    };
+    let (chosen, mode): (Vec<KnowledgeInput>, &'static str) =
+        if parsed_inputs.is_empty() { (fallback.to_vec(), "heuristic") } else { (parsed_inputs, "llm") };
 
     let mut filed = Vec::new();
     for mut item in chosen.into_iter().take(6) {

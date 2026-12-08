@@ -260,10 +260,7 @@ pub async fn handle_approve_all_proposals(
 }
 
 /// `POST /gateway/projects/:id/cortex/proposals/reject-all`
-pub async fn handle_reject_all_proposals(
-    State(engine): State<GatewayEngine>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, GatewayError> {
+pub async fn handle_reject_all_proposals(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
     let root = root_of(&engine, &id)?;
     let count = blocking(move || cortex::reject_all_proposals(&root)).await?;
     emit(&engine, &id, "cortex_knowledge_rejected", format!("Rejected {count} proposals"), None);
@@ -272,10 +269,7 @@ pub async fn handle_reject_all_proposals(
 
 /// `POST /gateway/projects/:id/cortex/bootstrap` — 1-click Auto-Scan Architecture that proposes 3-5
 /// project-specific knowledge entries into the review inbox (using LLM synthesis with heuristic fallback).
-pub async fn handle_bootstrap_cortex(
-    State(engine): State<GatewayEngine>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, GatewayError> {
+pub async fn handle_bootstrap_cortex(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
     let root = root_of(&engine, &id)?;
     let settings = cortex::load_settings(&root);
     let r = root.clone();
@@ -295,13 +289,7 @@ pub async fn handle_bootstrap_cortex(
 
     let r2 = root.clone();
     let (proposals, mode) = blocking(move || cortex::file_bootstrap_proposals(&r2, &raw_llm, &fallback)).await?;
-    emit(
-        &engine,
-        &id,
-        "cortex_rebuilt",
-        format!("Auto-scanned architecture: {} proposals filed ({mode})", proposals.len()),
-        None,
-    );
+    emit(&engine, &id, "cortex_rebuilt", format!("Auto-scanned architecture: {} proposals filed ({mode})", proposals.len()), None);
     Ok(Json(json!({
         "proposed": proposals.len(),
         "mode": mode,

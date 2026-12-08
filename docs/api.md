@@ -52,6 +52,10 @@ Forwards OpenAI-compatible embedding requests (`model`, `input`, …) to connect
 
 Forwards OpenAI-compatible image generation requests (`model`, `prompt`, `size`, `n`, …) to connected OpenAI-family providers with virtual-key auth, failover, and cooldowns. Also served at `/gateway/v1/images/generations`.
 
+### `GET /gateway/generated/:filename`
+
+Serves assets created by the built-in intent-gated `eay_media` tool server (`generate_image`, `generate_audio`, `generate_document` for `pdf`, `docx`, `html`, `csv`, `md`). Pass `?download=1` to force `Content-Disposition: attachment`.
+
 ### `POST /v1/audio/speech`
 
 Forwards OpenAI-compatible Text-to-Speech requests (`model`, `input`, `voice`, `response_format`, …) and returns the upstream audio stream/bytes. Also served at `/gateway/v1/audio/speech`.
@@ -306,7 +310,7 @@ Without a token, those management routes and the `x-eay-mcp` header only work wh
 | `GET /gateway/approvals` | Tool calls waiting for a person: `id`, `run_id`, `agent`, `tool`, `arguments`, `expires_at` |
 | `POST /gateway/approvals/:id` | `{"approve": true}` or `false`. `404` if already answered or expired |
 | `DELETE /gateway/subagents/:id` | Cancel it if still running and remove it from history |
-| `GET /gateway/mcp` | List registered external MCP servers (`stdio` / `http`) |
+| `GET /gateway/mcp` | List registered external MCP servers (`mcp_servers`) and active built-in MCP servers (`builtin_servers` with tools & status) |
 | `POST /gateway/mcp` | Save an MCP server (`{"name":"notion","transport":"http","url":"https://mcp.notion.com/mcp","headers":{"Authorization":"Bearer …"}}` or `stdio` with `command`, `args`, `env`) |
 | `PATCH /gateway/mcp/:name/toggle` | Enable / disable an MCP server |
 | `DELETE /gateway/mcp/:name` | Delete an MCP server |
