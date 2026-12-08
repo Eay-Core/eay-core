@@ -199,8 +199,7 @@ pub fn top_hotspots(map: &CortexMap, limit: usize) -> Vec<(String, usize)> {
             }
         }
     }
-    let mut rows: Vec<(String, usize)> =
-        counts.into_iter().filter(|(_, n)| *n >= 2).map(|(p, n)| (p.to_string(), n)).collect();
+    let mut rows: Vec<(String, usize)> = counts.into_iter().filter(|(_, n)| *n >= 2).map(|(p, n)| (p.to_string(), n)).collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows.truncate(limit);
     rows
@@ -232,10 +231,8 @@ fn tokenize_ident(text: &str) -> Vec<String> {
 }
 
 fn match_ratio(hay_lower: &str, hay_tokens: &[String], query_tokens: &[String]) -> (usize, bool) {
-    let matched = query_tokens
-        .iter()
-        .filter(|qt| hay_lower.contains(qt.as_str()) || hay_tokens.iter().any(|ht| ht.contains(qt.as_str())))
-        .count();
+    let matched =
+        query_tokens.iter().filter(|qt| hay_lower.contains(qt.as_str()) || hay_tokens.iter().any(|ht| ht.contains(qt.as_str()))).count();
     let has_meaningful = query_tokens
         .iter()
         .any(|qt| qt.len() >= 3 && (hay_lower.contains(qt.as_str()) || hay_tokens.iter().any(|ht| ht.contains(qt.as_str()))));
@@ -350,7 +347,11 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<SearchHit> {
         if matched == terms.len() || (terms.len() >= 2 && matched >= min_partial && meaningful) {
             let title_hit = k.title.to_lowercase().contains(&terms[0]);
             let score = if matched == terms.len() {
-                if title_hit { 95 } else { 75 }
+                if title_hit {
+                    95
+                } else {
+                    75
+                }
             } else if title_hit {
                 42
             } else {
@@ -559,7 +560,11 @@ mod tests {
 
         assert_eq!(get(dir.path(), "Session").unwrap()["definitions"][0]["path"], "src/auth/token.rs");
         assert_eq!(get(dir.path(), "token.rs").unwrap()["path"], "src/auth/token.rs", "unambiguous suffix resolves");
-        assert_eq!(get(dir.path(), "refreshToken").unwrap()["definitions"][0]["path"], "src/auth/token.rs", "camelCase resolves snake_case");
+        assert_eq!(
+            get(dir.path(), "refreshToken").unwrap()["definitions"][0]["path"],
+            "src/auth/token.rs",
+            "camelCase resolves snake_case"
+        );
         assert_eq!(search(dir.path(), "refreshToken", 5)[0].path, "src/auth/token.rs", "camelCase search matches snake_case symbol");
         assert_eq!(get(dir.path(), "knowledge/token-refresh").unwrap()["entry"]["kind"], "pitfall");
         assert!(get(dir.path(), "missing.rs").is_none());

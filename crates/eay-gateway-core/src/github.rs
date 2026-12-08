@@ -433,7 +433,9 @@ pub async fn clone_repo(
 pub fn parse_github_remote(remote_url: &str) -> Option<(String, String)> {
     let trimmed = remote_url.trim().trim_end_matches('/');
     let lower = trimmed.to_ascii_lowercase();
-    let path = if let Some(rest) = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).or_else(|| lower.strip_prefix("git://")) {
+    let path = if let Some(rest) =
+        lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).or_else(|| lower.strip_prefix("git://"))
+    {
         let offset = trimmed.len() - rest.len();
         let orig_rest = &trimmed[offset..];
         // Strip optional `user@` or `user:token@` before host
@@ -499,10 +501,7 @@ fn detect_github_from_git_config(root: &Path) -> Option<(String, String)> {
     for line in content.lines() {
         let t = line.trim();
         if t.starts_with('[') && t.ends_with(']') {
-            current_remote = t
-                .strip_prefix("[remote \"")
-                .and_then(|r| r.strip_suffix("\"]"))
-                .map(|s| s.to_string());
+            current_remote = t.strip_prefix("[remote \"").and_then(|r| r.strip_suffix("\"]")).map(|s| s.to_string());
             continue;
         }
         if let Some(ref rem) = current_remote {

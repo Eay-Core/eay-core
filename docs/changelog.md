@@ -2,6 +2,18 @@
 
 All notable changes to **eay-core** (formerly `eay-gateway`) are listed below.
 
+## v0.17.0 — 2026-12-08
+
+- **Project Cortex smart retrieval & hotspots:** added camelCase/snake_case identifier tokenization, fan-in ranking boost, partial multi-term fallback in `cortex::search`, unambiguous suffix path resolution (`token.rs` → `src/auth/token.rs`) and `ambiguous_file` candidates in `cortex::get`, plus a deterministic `## Key Modules` hotspot section in the Core prompt.
+- **Project Cortex Auto-Scan & Knowledge lifecycle:** added `POST /gateway/projects/:id/cortex/bootstrap` (1-click Auto-Scan Architecture with LLM synthesis + deterministic fallback), `POST /gateway/projects/:id/cortex/knowledge/:entry/verify` (clears `stale` by refreshing source hashes), `POST /gateway/projects/:id/cortex/proposals/approve-all` and `reject-all`, `GET /gateway/projects/:id/cortex/get?q=`, and `active_in_prompt` + `hotspots` fields in status.
+- **Built-in MCP discovery:** `GET /gateway/mcp` now returns `builtin_servers` (`eay_media`, `eay_workspace`, `eay_cortex`, `eay_web`, `eay_github`, `eay_tasks`, `eay_control`) with live tool lists and auth status.
+
+## v0.16.0 — 2026-12-07
+
+- **Built-in `eay_media` tool server (`#81`):** intent-gated media & document generation (`generate_image`, `generate_audio`, `generate_document` for pure-Rust PDF 1.4, OOXML DOCX, print-ready HTML, CSV, and Markdown with zero new Cargo dependencies) + `GET /gateway/generated/:filename` asset endpoint with path-traversal validation and `?download=1`.
+- **Failover bucket skip:** `execute_chat_turn` immediately skips remaining models on the same account/provider bucket after cooldown, `429`, `401`/`402`/`403`, or transport failures.
+- **Pure-Rust GitHub remote detection:** reads `.git/config` directly (supports standard repos, worktrees, submodules, non-`origin` remotes, and SSH/HTTPS/git URL variants).
+
 ## v0.15.1 — 2026-12-06
 
 - **OpenCode OAuth Device Flow fix:** switched `opencode` (`oc`) to the official OpenCode CLI Device Authorization flow (`/console/auth/device/code` & `/token` with `client_id: "opencode-cli"`) and updated the inference org header to `x-opencode-org-id`.

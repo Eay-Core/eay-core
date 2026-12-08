@@ -153,7 +153,11 @@ fn sanitize_stem(raw: &str, fallback: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('-').to_string();
-    if trimmed.is_empty() { fallback.to_string() } else { trimmed }
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed
+    }
 }
 
 fn unique_filename(stem: &str, ext: &str) -> String {
@@ -188,10 +192,7 @@ fn save_generated_bytes(
 
 fn format_tool_result(card: &Value, saved_path: &Path, mirrored_path: Option<&Path>) -> String {
     let card_json = serde_json::to_string_pretty(card).unwrap_or_else(|_| "{}".into());
-    let mut out = format!(
-        "Generated successfully.\nSaved to: {}\n",
-        saved_path.display()
-    );
+    let mut out = format!("Generated successfully.\nSaved to: {}\n", saved_path.display());
     if let Some(m) = mirrored_path {
         out.push_str(&format!("Project copy: {}\n", m.display()));
     }
@@ -201,12 +202,7 @@ fn format_tool_result(card: &Value, saved_path: &Path, mirrored_path: Option<&Pa
     out
 }
 
-async fn run_generate_image(
-    engine: &GatewayEngine,
-    key: Option<&VirtualKeyRecord>,
-    project_root: Option<&str>,
-    args: &Value,
-) -> String {
+async fn run_generate_image(engine: &GatewayEngine, key: Option<&VirtualKeyRecord>, project_root: Option<&str>, args: &Value) -> String {
     let prompt = args["prompt"].as_str().unwrap_or("").trim();
     if prompt.is_empty() {
         return "Error: 'prompt' is required for generate_image.".into();
@@ -220,10 +216,7 @@ async fn run_generate_image(
         "size": size,
     });
 
-    let reply = match engine
-        .passthrough_openai_post(key.cloned(), "images/generations", model, PassthroughPayload::Json(payload))
-        .await
-    {
+    let reply = match engine.passthrough_openai_post(key.cloned(), "images/generations", model, PassthroughPayload::Json(payload)).await {
         Ok(r) => r,
         Err(e) => {
             return format!(
@@ -278,10 +271,7 @@ async fn run_generate_image(
         }
     };
 
-    let stem = args["filename"]
-        .as_str()
-        .map(|s| sanitize_stem(s, "image"))
-        .unwrap_or_else(|| sanitize_stem(prompt, "image"));
+    let stem = args["filename"].as_str().map(|s| sanitize_stem(s, "image")).unwrap_or_else(|| sanitize_stem(prompt, "image"));
     let filename = unique_filename(&stem, ext);
     let (saved, mirrored) = match save_generated_bytes(&engine.store, project_root, &filename, &bytes) {
         Ok(p) => p,
@@ -313,12 +303,7 @@ fn detect_image_ext(bytes: &[u8]) -> &'static str {
     }
 }
 
-async fn run_generate_audio(
-    engine: &GatewayEngine,
-    key: Option<&VirtualKeyRecord>,
-    project_root: Option<&str>,
-    args: &Value,
-) -> String {
+async fn run_generate_audio(engine: &GatewayEngine, key: Option<&VirtualKeyRecord>, project_root: Option<&str>, args: &Value) -> String {
     let text = args["text"].as_str().unwrap_or("").trim();
     if text.is_empty() {
         return "Error: 'text' is required for generate_audio.".into();
@@ -337,10 +322,7 @@ async fn run_generate_audio(
         "response_format": format,
     });
 
-    let reply = match engine
-        .passthrough_openai_post(key.cloned(), "audio/speech", model, PassthroughPayload::Json(payload))
-        .await
-    {
+    let reply = match engine.passthrough_openai_post(key.cloned(), "audio/speech", model, PassthroughPayload::Json(payload)).await {
         Ok(r) => r,
         Err(e) => {
             return format!(
@@ -359,10 +341,7 @@ async fn run_generate_audio(
         return "Error: audio provider returned an empty response.".into();
     }
 
-    let stem = args["filename"]
-        .as_str()
-        .map(|s| sanitize_stem(s, "audio"))
-        .unwrap_or_else(|| sanitize_stem(text, "audio"));
+    let stem = args["filename"].as_str().map(|s| sanitize_stem(s, "audio")).unwrap_or_else(|| sanitize_stem(text, "audio"));
     let filename = unique_filename(&stem, format);
     let (saved, mirrored) = match save_generated_bytes(&engine.store, project_root, &filename, &bytes) {
         Ok(p) => p,
@@ -396,20 +375,13 @@ fn run_generate_document(store: &GatewayStore, project_root: Option<&str>, args:
         "html" | "htm" => ("html", build_html_document(title, content).into_bytes()),
         "csv" => ("csv", content.as_bytes().to_vec()),
         "md" | "markdown" => {
-            let md = if content.trim_start().starts_with('#') {
-                content.to_string()
-            } else {
-                format!("# {title}\n\n{content}\n")
-            };
+            let md = if content.trim_start().starts_with('#') { content.to_string() } else { format!("# {title}\n\n{content}\n") };
             ("md", md.into_bytes())
         }
         other => return format!("Error: unsupported document format '{other}'. Use pdf, docx, html, csv, or md."),
     };
 
-    let stem = args["filename"]
-        .as_str()
-        .map(|s| sanitize_stem(s, "document"))
-        .unwrap_or_else(|| sanitize_stem(title, "document"));
+    let stem = args["filename"].as_str().map(|s| sanitize_stem(s, "document")).unwrap_or_else(|| sanitize_stem(title, "document"));
     let filename = unique_filename(&stem, ext);
     let (saved, mirrored) = match save_generated_bytes(store, project_root, &filename, &bytes) {
         Ok(p) => p,
@@ -662,13 +634,7 @@ pub fn build_pdf_document(title: &str, markdown: &str) -> Vec<u8> {
     for off in offsets.iter().skip(1) {
         pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
     }
-    pdf.extend_from_slice(
-        format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
-            objects.len() + 1
-        )
-        .as_bytes(),
-    );
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n", objects.len() + 1).as_bytes());
     pdf
 }
 
