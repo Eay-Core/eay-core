@@ -121,6 +121,16 @@ pub fn render_core(root: &Path, budget_tokens: usize) -> String {
     }
 
     if !map.files.is_empty() {
+        let hotspots = top_hotspots(&map, 5);
+        if !hotspots.is_empty() {
+            let line = format!(
+                "\n## Key Modules\n- {}\n",
+                hotspots.iter().map(|(p, n)| format!("{p} ({n} importers)")).collect::<Vec<_>>().join(", ")
+            );
+            if out.len() + line.len() <= budget_chars * 8 / 10 {
+                out.push_str(&line);
+            }
+        }
         out.push_str(&format!("\n## Map ({} files, {} symbols)\n", map.files.len(), map.symbol_count()));
         for line in map_overview(&map) {
             if out.len() + line.len() + 1 > budget_chars {
@@ -179,52 +189,146 @@ pub struct SearchHit {
     score: u32,
 }
 
-/// Lexical search over symbols, file paths, knowledge and summaries. Every query term must match
-/// somewhere; exact symbol names rank highest.
+/// Top files ranked by how many other indexed files import them (`in_degree >= 2`).
+pub fn top_hotspots(map: &CortexMap, limit: usize) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in map.files.values() {
+        for imp in &f.imports {
+            if map.files.contains_key(imp) {
+                *counts.entry(imp.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut rows: Vec<(String, usize)> =
+        counts.into_iter().filter(|(_, n)| *n >= 2).map(|(p, n)| (p.to_string(), n)).collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    rows.truncate(limit);
+    rows
+}
+
+/// Splits identifiers, camelCase, snake_case, and paths into lowercase search tokens.
+fn tokenize_ident(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            cur.push(ch.to_ascii_lowercase());
+            prev_lower = ch.is_ascii_lowercase();
+        } else {
+            if !cur.is_empty() {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn match_ratio(hay_lower: &str, hay_tokens: &[String], query_tokens: &[String]) -> (usize, bool) {
+    let matched = query_tokens
+        .iter()
+        .filter(|qt| hay_lower.contains(qt.as_str()) || hay_tokens.iter().any(|ht| ht.contains(qt.as_str())))
+        .count();
+    let has_meaningful = query_tokens
+        .iter()
+        .any(|qt| qt.len() >= 3 && (hay_lower.contains(qt.as_str()) || hay_tokens.iter().any(|ht| ht.contains(qt.as_str()))));
+    (matched, has_meaningful)
+}
+
+/// Lexical + identifier-aware search over symbols, file paths, knowledge and summaries.
+/// Supports camelCase <-> snake_case matching, fan-in boosting, and multi-term partial fallback.
 pub fn search(root: &Path, query: &str, limit: usize) -> Vec<SearchHit> {
-    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).filter(|t| !t.is_empty()).collect();
+    let raw_trimmed = query.trim();
+    let terms = tokenize_ident(raw_trimmed);
     if terms.is_empty() {
         return Vec::new();
     }
-    let all_in = |hay: &str| {
-        let h = hay.to_lowercase();
-        terms.iter().all(|t| h.contains(t.as_str()))
-    };
+    let min_partial = if terms.len() >= 2 { terms.len().div_ceil(2) } else { 1 };
+    let joined_query: String = terms.join("");
+
     let mut hits = Vec::new();
     let map = load_map(root).unwrap_or_default();
 
+    let mut fan_in: BTreeMap<&str, u32> = BTreeMap::new();
+    for f in map.files.values() {
+        for imp in &f.imports {
+            if map.files.contains_key(imp) {
+                *fan_in.entry(imp.as_str()).or_insert(0) += 1;
+            }
+        }
+    }
+
     for (path, f) in &map.files {
+        let bonus = fan_in.get(path.as_str()).copied().unwrap_or(0).min(8);
+        let path_lower = path.to_lowercase();
+        let path_tokens = tokenize_ident(path);
+
         for s in &f.symbols {
+            let sym_tokens = tokenize_ident(&s.name);
+            let sym_joined = sym_tokens.join("");
             let full = match &s.parent {
                 Some(p) => format!("{p}::{} {path}", s.name),
                 None => format!("{} {path}", s.name),
             };
-            if all_in(&full) {
-                let exact = terms.len() == 1 && s.name.eq_ignore_ascii_case(&terms[0]);
+            let full_lower = full.to_lowercase();
+            let mut combined_tokens = sym_tokens;
+            if let Some(p) = &s.parent {
+                combined_tokens.extend(tokenize_ident(p));
+            }
+            combined_tokens.extend(path_tokens.iter().cloned());
+
+            let (matched, meaningful) = match_ratio(&full_lower, &combined_tokens, &terms);
+            if matched == terms.len() || (terms.len() >= 2 && matched >= min_partial && meaningful) {
+                let exact = s.name.eq_ignore_ascii_case(raw_trimmed) || (!joined_query.is_empty() && sym_joined == joined_query);
+                let prefix = !exact && (!joined_query.is_empty() && sym_joined.starts_with(&joined_query));
+                let base_score = if exact {
+                    110
+                } else if matched == terms.len() && prefix {
+                    90
+                } else if matched == terms.len() {
+                    65
+                } else {
+                    25 + ((matched * 12) / terms.len()) as u32
+                };
+                let qualified = s.parent.as_ref().map_or_else(|| s.name.clone(), |p| format!("{p}::{}", s.name));
                 hits.push(SearchHit {
                     kind: "symbol",
                     path: path.clone(),
-                    symbol: Some(s.parent.as_ref().map_or_else(|| s.name.clone(), |p| format!("{p}::{}", s.name))),
+                    symbol: Some(qualified.clone()),
                     line: Some(s.line),
-                    excerpt: format!("{} {}", s.kind, s.name),
+                    excerpt: format!("{} {qualified}", s.kind),
                     stale: false,
-                    score: if exact { 100 } else { 60 },
+                    score: base_score + bonus,
                 });
             }
         }
-        if all_in(path) {
+
+        let (path_matched, path_meaningful) = match_ratio(&path_lower, &path_tokens, &terms);
+        if path_matched == terms.len() || (terms.len() >= 2 && path_matched >= min_partial && path_meaningful) {
+            let base = if path_matched == terms.len() { 45 } else { 22 };
             hits.push(SearchHit {
                 kind: "file",
                 path: path.clone(),
                 symbol: None,
                 line: None,
-                excerpt: format!("{} bytes", f.size),
+                excerpt: format!("{} bytes · {} symbols", f.size, f.symbols.len()),
                 stale: false,
-                score: 40,
+                score: base + bonus,
             });
         }
+
         if let Some(sum) = read_summary(root, path, Some(&f.hash)) {
-            if all_in(&sum.text) {
+            let sum_lower = sum.text.to_lowercase();
+            let (sum_matched, sum_meaningful) = match_ratio(&sum_lower, &[], &terms);
+            if sum_matched == terms.len() || (terms.len() >= 2 && sum_matched >= min_partial && sum_meaningful) {
+                let base = if sum_matched == terms.len() { 55 } else { 28 };
                 hits.push(SearchHit {
                     kind: "summary",
                     path: path.clone(),
@@ -232,14 +336,26 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<SearchHit> {
                     line: None,
                     excerpt: excerpt(&sum.text, &terms[0]),
                     stale: sum.stale,
-                    score: 50,
+                    score: base + bonus,
                 });
             }
         }
     }
+
     for k in list_knowledge(root) {
         let hay = format!("{} {} {}", k.title, k.body, k.sources.join(" "));
-        if all_in(&hay) {
+        let hay_lower = hay.to_lowercase();
+        let hay_tokens = tokenize_ident(&hay);
+        let (matched, meaningful) = match_ratio(&hay_lower, &hay_tokens, &terms);
+        if matched == terms.len() || (terms.len() >= 2 && matched >= min_partial && meaningful) {
+            let title_hit = k.title.to_lowercase().contains(&terms[0]);
+            let score = if matched == terms.len() {
+                if title_hit { 95 } else { 75 }
+            } else if title_hit {
+                42
+            } else {
+                32
+            };
             hits.push(SearchHit {
                 kind: "knowledge",
                 path: format!("knowledge/{}", k.id),
@@ -247,7 +363,7 @@ pub fn search(root: &Path, query: &str, limit: usize) -> Vec<SearchHit> {
                 line: None,
                 excerpt: format!("{}: {}", k.title, excerpt(&k.body, &terms[0])),
                 stale: k.stale,
-                score: if k.title.to_lowercase().contains(&terms[0]) { 90 } else { 70 },
+                score,
             });
         }
     }
@@ -264,36 +380,87 @@ fn excerpt(text: &str, term: &str) -> String {
     flat[start..].chars().take(200).collect()
 }
 
-/// Full detail for a knowledge id (`knowledge/<id>`), a file path, or a symbol name.
+fn file_detail_json(root: &Path, map: &CortexMap, path: &str, f: &super::FileEntry) -> Value {
+    let summary = read_summary(root, path, Some(&f.hash));
+    let importers = super::imported_by(map, path);
+    json!({
+        "kind": "file",
+        "path": path,
+        "size": f.size,
+        "lang": f.lang,
+        "symbols": f.symbols,
+        "imports": f.imports,
+        "imported_by": importers,
+        "summary": summary.as_ref().map(|s| &s.text),
+        "stale": summary.as_ref().is_some_and(|s| s.stale),
+    })
+}
+
+/// Full detail for a knowledge id (`knowledge/<id>`), a file path (exact or unambiguous suffix), or a symbol name.
 pub fn get(root: &Path, target: &str) -> Option<Value> {
     let target = target.trim().trim_start_matches("./");
+    if target.is_empty() {
+        return None;
+    }
     if let Some(id) = target.strip_prefix("knowledge/") {
         let k = super::get_knowledge(root, id).ok().flatten()?;
         return Some(json!({ "kind": "knowledge", "entry": k, "stale": k.stale }));
     }
     let map = load_map(root)?;
     if let Some(f) = map.files.get(target) {
-        let summary = read_summary(root, target, Some(&f.hash));
-        let importers = super::imported_by(&map, target);
-        return Some(json!({
-            "kind": "file",
-            "path": target,
-            "size": f.size,
-            "lang": f.lang,
-            "symbols": f.symbols,
-            "imports": f.imports,
-            "imported_by": importers,
-            "summary": summary.as_ref().map(|s| &s.text),
-            "stale": summary.as_ref().is_some_and(|s| s.stale),
-        }));
+        return Some(file_detail_json(root, &map, target, f));
     }
+
+    // Unambiguous suffix or case-insensitive file path resolution (e.g. `token.rs` -> `src/auth/token.rs`)
+    if target.contains('.') || target.contains('/') {
+        let lower = target.to_lowercase();
+        let slash_suffix = format!("/{lower}");
+        let suffix_matches: Vec<&String> = map
+            .files
+            .keys()
+            .filter(|p| {
+                let pl = p.to_lowercase();
+                pl == lower || pl.ends_with(&slash_suffix)
+            })
+            .collect();
+        if suffix_matches.len() == 1 {
+            let resolved = suffix_matches[0];
+            if let Some(f) = map.files.get(resolved) {
+                return Some(file_detail_json(root, &map, resolved, f));
+            }
+        } else if suffix_matches.len() > 1 {
+            let candidates: Vec<&str> = suffix_matches.into_iter().take(12).map(String::as_str).collect();
+            return Some(json!({
+                "kind": "ambiguous_file",
+                "query": target,
+                "candidates": candidates,
+                "stale": false,
+            }));
+        }
+    }
+
     let wanted = target.rsplit("::").next().unwrap_or(target);
-    let matches: Vec<Value> = map
+    let mut matches: Vec<Value> = map
         .files
         .iter()
         .flat_map(|(p, f)| f.symbols.iter().filter(|s| s.name == wanted).map(move |s| json!({ "path": p, "symbol": s })))
         .take(20)
         .collect();
+    if matches.is_empty() {
+        let wanted_tokens = tokenize_ident(wanted).join("");
+        matches = map
+            .files
+            .iter()
+            .flat_map(|(p, f)| {
+                let wt = wanted_tokens.clone();
+                f.symbols
+                    .iter()
+                    .filter(move |s| s.name.eq_ignore_ascii_case(wanted) || (!wt.is_empty() && tokenize_ident(&s.name).join("") == wt))
+                    .map(move |s| json!({ "path": p, "symbol": s }))
+            })
+            .take(20)
+            .collect();
+    }
     (!matches.is_empty()).then(|| json!({ "kind": "symbol", "name": wanted, "definitions": matches, "stale": false }))
 }
 
@@ -391,6 +558,9 @@ mod tests {
         assert_eq!(token_detail["imported_by"], json!(["src/main.rs"]));
 
         assert_eq!(get(dir.path(), "Session").unwrap()["definitions"][0]["path"], "src/auth/token.rs");
+        assert_eq!(get(dir.path(), "token.rs").unwrap()["path"], "src/auth/token.rs", "unambiguous suffix resolves");
+        assert_eq!(get(dir.path(), "refreshToken").unwrap()["definitions"][0]["path"], "src/auth/token.rs", "camelCase resolves snake_case");
+        assert_eq!(search(dir.path(), "refreshToken", 5)[0].path, "src/auth/token.rs", "camelCase search matches snake_case symbol");
         assert_eq!(get(dir.path(), "knowledge/token-refresh").unwrap()["entry"]["kind"], "pitfall");
         assert!(get(dir.path(), "missing.rs").is_none());
     }

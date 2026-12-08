@@ -12,14 +12,15 @@ mod summaries;
 mod tools;
 
 pub use self::core::{
-    estimate_tokens, get, load_settings, render_core, search, update_settings, CortexSettings, SearchHit, DEFAULT_CORE_BUDGET_TOKENS,
-    SETTINGS_FILE,
+    estimate_tokens, get, load_settings, render_core, search, top_hotspots, update_settings, CortexSettings, SearchHit,
+    DEFAULT_CORE_BUDGET_TOKENS, SETTINGS_FILE,
 };
 pub use eay_codemap::{extract_symbols, language_for, Lang, Symbol};
-pub use graph::{build_graph, imported_by, CortexGraph, GraphEdge, GraphNode, MAX_FILE_GRAPH_NODES};
+pub use graph::{build_graph, imported_by, CortexGraph, GraphNode, GraphEdge, MAX_FILE_GRAPH_NODES};
 pub use knowledge::{
-    approve_proposal, delete_knowledge, get_knowledge, list_knowledge, list_proposals, migrate_legacy_memory, propose, reject_proposal,
-    save_knowledge, KnowledgeEntry, KnowledgeInput, Proposal, KNOWLEDGE_SUBDIR, PROPOSALS_SUBDIR,
+    approve_all_proposals, approve_proposal, build_bootstrap_digest, delete_knowledge, file_bootstrap_proposals, get_knowledge,
+    list_knowledge, list_proposals, migrate_legacy_memory, propose, reject_all_proposals, reject_proposal, save_knowledge,
+    verify_knowledge, KnowledgeEntry, KnowledgeInput, Proposal, KNOWLEDGE_SUBDIR, PROPOSALS_SUBDIR,
 };
 pub use map::{load_map, rebuild_map, refresh_map, CortexMap, FileEntry, RefreshStats, MAP_FILE};
 pub use summaries::{

@@ -35,10 +35,17 @@ fn status_json(root: &std::path::Path) -> Value {
     let map = cortex::load_map(root);
     let knowledge = cortex::list_knowledge(root);
     let core = cortex::render_core(root, settings.core_budget_tokens);
+    let active_in_prompt = settings.enabled && map.as_ref().is_some_and(|m| m.files.len() >= settings.min_files);
+    let hotspots: Vec<Value> = map
+        .as_ref()
+        .map(|m| cortex::top_hotspots(m, 5).into_iter().map(|(p, n)| json!({ "path": p, "importers": n })).collect())
+        .unwrap_or_default();
     json!({
         "enabled": settings.enabled,
+        "active_in_prompt": active_in_prompt,
         "settings": settings,
         "map": map.as_ref().map(|m| json!({ "files": m.files.len(), "symbols": m.symbol_count(), "built_at": m.built_at })),
+        "hotspots": hotspots,
         "knowledge": knowledge.len(),
         "stale_knowledge": knowledge.iter().filter(|k| k.stale).count(),
         "proposals": cortex::list_proposals(root).len(),
@@ -108,6 +115,22 @@ pub async fn handle_cortex_search(
     let root = root_of(&engine, &id)?;
     let hits = blocking(move || Ok(cortex::search(&root, &q.q, q.limit.unwrap_or(20)))).await?;
     Ok(Json(json!({ "hits": hits })))
+}
+
+#[derive(Deserialize)]
+pub struct GetQuery {
+    q: String,
+}
+
+/// `GET /gateway/projects/:id/cortex/get?q=` — resolves exact/suffix file detail, symbol definitions, or knowledge.
+pub async fn handle_cortex_get(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+    Query(q): Query<GetQuery>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = root_of(&engine, &id)?;
+    let detail = blocking(move || Ok(cortex::get(&root, &q.q))).await?;
+    Ok(Json(json!({ "detail": detail })))
 }
 
 #[derive(Deserialize, Default)]
@@ -212,6 +235,78 @@ pub async fn handle_reject_proposal(
     blocking(move || cortex::reject_proposal(&root, &target)).await?;
     emit(&engine, &id, "cortex_knowledge_rejected", format!("Proposal rejected: {pid}"), Some(&pid));
     Ok(Json(json!({ "rejected": pid })))
+}
+
+/// `POST /gateway/projects/:id/cortex/knowledge/:entry/verify` — refreshes source hashes to clear `stale`.
+pub async fn handle_verify_knowledge(
+    State(engine): State<GatewayEngine>,
+    Path((id, entry)): Path<(String, String)>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = root_of(&engine, &id)?;
+    let verified = blocking(move || cortex::verify_knowledge(&root, &entry)).await?;
+    emit(&engine, &id, "cortex_knowledge_updated", format!("Knowledge verified: {}", verified.title), Some(&verified.id));
+    Ok(Json(json!(verified)))
+}
+
+/// `POST /gateway/projects/:id/cortex/proposals/approve-all`
+pub async fn handle_approve_all_proposals(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = root_of(&engine, &id)?;
+    let approved = blocking(move || cortex::approve_all_proposals(&root)).await?;
+    emit(&engine, &id, "cortex_knowledge_approved", format!("Approved {} proposals", approved.len()), None);
+    Ok(Json(json!({ "approved": approved.len(), "entries": approved })))
+}
+
+/// `POST /gateway/projects/:id/cortex/proposals/reject-all`
+pub async fn handle_reject_all_proposals(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = root_of(&engine, &id)?;
+    let count = blocking(move || cortex::reject_all_proposals(&root)).await?;
+    emit(&engine, &id, "cortex_knowledge_rejected", format!("Rejected {count} proposals"), None);
+    Ok(Json(json!({ "rejected": count })))
+}
+
+/// `POST /gateway/projects/:id/cortex/bootstrap` — 1-click Auto-Scan Architecture that proposes 3-5
+/// project-specific knowledge entries into the review inbox (using LLM synthesis with heuristic fallback).
+pub async fn handle_bootstrap_cortex(
+    State(engine): State<GatewayEngine>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, GatewayError> {
+    let root = root_of(&engine, &id)?;
+    let settings = cortex::load_settings(&root);
+    let r = root.clone();
+    let (prompt, fallback) = blocking(move || cortex::build_bootstrap_digest(&r)).await?;
+
+    let body = json!({
+        "model": settings.summaries_model,
+        "stream": false,
+        "max_tokens": 900,
+        "messages": [{ "role": "user", "content": prompt }],
+    });
+    let opts = ChatOptions { source: Some("cortex".into()), cortex_off: true, ..Default::default() };
+    let raw_llm = match engine.chat_completions_with_options(None, body, opts).await {
+        Ok(ChatReply::Json(v)) => v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string(),
+        _ => String::new(),
+    };
+
+    let r2 = root.clone();
+    let (proposals, mode) = blocking(move || cortex::file_bootstrap_proposals(&r2, &raw_llm, &fallback)).await?;
+    emit(
+        &engine,
+        &id,
+        "cortex_rebuilt",
+        format!("Auto-scanned architecture: {} proposals filed ({mode})", proposals.len()),
+        None,
+    );
+    Ok(Json(json!({
+        "proposed": proposals.len(),
+        "mode": mode,
+        "proposals": proposals,
+    })))
 }
 
 /// `GET /gateway/projects/:id/cortex/summaries/estimate`

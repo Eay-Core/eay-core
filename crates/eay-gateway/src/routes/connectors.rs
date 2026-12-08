@@ -30,8 +30,99 @@ fn default_stdio() -> String {
     "stdio".into()
 }
 
+fn summarize_builtin_tools(
+    server: &str,
+    label: &str,
+    description: &str,
+    status: &str,
+    intent_gated: bool,
+    (schemas, _index): (Vec<Value>, eay_gateway_core::mcp::McpToolIndex),
+) -> Value {
+    let prefix = format!("mcp__{server}__");
+    let tools: Vec<Value> = schemas
+        .iter()
+        .filter_map(|t| {
+            let func = t.get("function")?;
+            let raw_name = func.get("name")?.as_str()?;
+            let name = raw_name.strip_prefix(&prefix).unwrap_or(raw_name);
+            let desc = func.get("description").and_then(Value::as_str).unwrap_or("").trim();
+            Some(json!({ "name": name, "description": desc }))
+        })
+        .collect();
+    json!({
+        "name": server,
+        "label": label,
+        "description": description,
+        "status": status,
+        "intent_gated": intent_gated,
+        "tools": tools,
+    })
+}
+
 pub async fn handle_list_mcp(State(engine): State<GatewayEngine>) -> Json<Value> {
-    Json(json!({ "mcp_servers": engine.store.list_mcp_servers() }))
+    let github_status = if eay_gateway_core::github::is_connected(&engine.store) { "active" } else { "requires_auth" };
+    let builtin_servers = vec![
+        summarize_builtin_tools(
+            eay_gateway_core::media_tools::MEDIA_SERVER,
+            "Media & Documents",
+            "Generate images, TTS audio, and downloadable PDF/DOCX/HTML/CSV/MD files.",
+            "active",
+            true,
+            eay_gateway_core::media_tools::tools(),
+        ),
+        summarize_builtin_tools(
+            eay_gateway_core::workspace::SERVER,
+            "Workspace Files & Terminal",
+            "Read, edit, search files, and run commands inside the active project folder.",
+            "active",
+            false,
+            eay_gateway_core::workspace::tools(),
+        ),
+        summarize_builtin_tools(
+            eay_gateway_core::cortex::CORTEX_SERVER,
+            "Project Cortex",
+            "Symbol-aware codebase search, outline, call graph, and project knowledge.",
+            "active",
+            false,
+            eay_gateway_core::cortex::tools(),
+        ),
+        summarize_builtin_tools(
+            eay_gateway_core::search::WEB_SERVER,
+            "Web Search & Fetch",
+            "Search the web and read live documentation pages.",
+            "active",
+            false,
+            eay_gateway_core::search::tools(),
+        ),
+        summarize_builtin_tools(
+            eay_gateway_core::github::GITHUB_SERVER,
+            "GitHub",
+            "Inspect pull requests, issues, workflows, and create PRs.",
+            github_status,
+            true,
+            eay_gateway_core::github::tools(),
+        ),
+        summarize_builtin_tools(
+            eay_gateway_core::store::TASKS_SERVER,
+            "Project Tasks",
+            "Create, update, and track project Kanban tasks and blockers.",
+            "active",
+            true,
+            eay_gateway_core::store::task_tools(),
+        ),
+        summarize_builtin_tools(
+            eay_gateway_core::control::SERVER,
+            "Gateway Control",
+            "Inspect gateway health, providers, and routing status via Assistant.",
+            "active",
+            false,
+            eay_gateway_core::control::tools(),
+        ),
+    ];
+    Json(json!({
+        "mcp_servers": engine.store.list_mcp_servers(),
+        "builtin_servers": builtin_servers,
+    }))
 }
 
 pub async fn handle_save_mcp(State(engine): State<GatewayEngine>, Json(p): Json<SaveMcpPayload>) -> Result<Json<Value>, GatewayError> {

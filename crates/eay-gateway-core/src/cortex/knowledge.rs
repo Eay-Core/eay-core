@@ -320,6 +320,216 @@ pub fn reject_proposal(root: &Path, pid: &str) -> Result<(), String> {
     std::fs::remove_file(path).map_err(|e| e.to_string())
 }
 
+/// Re-captures current file hashes for an existing Knowledge entry after a human verifies its content
+/// is still accurate, clearing its `stale` flag without rewriting `approved_at`.
+pub fn verify_knowledge(root: &Path, id: &str) -> Result<KnowledgeEntry, String> {
+    let id = checked_id(id)?;
+    let _ = super::refresh_map(root);
+    let map = load_map(root);
+    let mut entry = get_knowledge(root, id)?.ok_or_else(|| format!("Knowledge '{id}' not found"))?;
+    entry.source_hashes = source_hashes(map.as_ref(), &entry.sources);
+    entry.stale = false;
+    write_atomic(&dir(root, KNOWLEDGE_SUBDIR).join(format!("{id}.md")), render(&entry).as_bytes())?;
+    Ok(entry)
+}
+
+/// Approves all pending proposals in the review inbox (oldest first so updates apply in order).
+pub fn approve_all_proposals(root: &Path) -> Result<Vec<KnowledgeEntry>, String> {
+    let mut pending = list_proposals(root);
+    pending.sort_by(|a, b| a.proposed_at.total_cmp(&b.proposed_at));
+    let mut approved = Vec::with_capacity(pending.len());
+    for p in pending {
+        approved.push(approve_proposal(root, &p.id, None)?);
+    }
+    Ok(approved)
+}
+
+/// Rejects all pending proposals in the review inbox.
+pub fn reject_all_proposals(root: &Path) -> Result<usize, String> {
+    let pending = list_proposals(root);
+    let mut count = 0usize;
+    for p in pending {
+        if reject_proposal(root, &p.id).is_ok() {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
+// ---- Auto-Scan Architecture Bootstrap ----------------------------------------------------------
+
+/// Builds an LLM prompt digest of the project plus deterministic fallback proposals so 1-click
+/// Auto-Scan Architecture always produces high-signal reviewable proposals.
+pub fn build_bootstrap_digest(root: &Path) -> Result<(String, Vec<KnowledgeInput>), String> {
+    let (map, _) = super::refresh_map(root)?;
+    let mut lang_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut dir_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for (path, f) in &map.files {
+        if let Some(l) = &f.lang {
+            *lang_counts.entry(l.clone()).or_insert(0) += 1;
+        }
+        let d = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| ".".into());
+        *dir_counts.entry(d).or_insert(0) += 1;
+    }
+
+    let mut top_langs: Vec<(String, usize)> = lang_counts.into_iter().collect();
+    top_langs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut top_dirs: Vec<(String, usize)> = dir_counts.into_iter().collect();
+    top_dirs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let hotspots = super::top_hotspots(&map, 6);
+
+    const CANDIDATE_DOCS: &[&str] = &[
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "CLAUDE.md",
+        "AGENTS.md",
+        "README.md",
+    ];
+    let mut doc_snippets = Vec::new();
+    let mut found_manifests = Vec::new();
+    for rel in CANDIDATE_DOCS {
+        let p = root.join(rel);
+        if p.is_file() {
+            if let Ok(txt) = std::fs::read_to_string(&p) {
+                found_manifests.push((*rel).to_string());
+                let snippet: String = txt.chars().take(900).collect();
+                doc_snippets.push(format!("### {rel}\n{snippet}"));
+            }
+        }
+    }
+
+    let mut fallback = Vec::new();
+    if !top_langs.is_empty() {
+        let langs_str = top_langs.iter().take(5).map(|(l, n)| format!("{l} ({n} files)")).collect::<Vec<_>>().join(", ");
+        let dirs_str = top_dirs.iter().take(5).map(|(d, n)| format!("{d}/ ({n})")).collect::<Vec<_>>().join(", ");
+        let sources: Vec<String> = found_manifests
+            .iter()
+            .filter(|m| map.files.contains_key(m.as_str()))
+            .take(3)
+            .cloned()
+            .collect();
+        fallback.push(KnowledgeInput {
+            kind: Some("fact".into()),
+            title: "Repository stack and directory layout".into(),
+            body: format!(
+                "Indexed {} files ({} symbols). Primary languages: {}. Largest modules: {}.",
+                map.files.len(),
+                map.symbol_count(),
+                langs_str,
+                dirs_str
+            ),
+            sources,
+            pinned: true,
+        });
+    }
+    if !hotspots.is_empty() {
+        let list = hotspots.iter().take(5).map(|(p, n)| format!("{p} ({n} importers)")).collect::<Vec<_>>().join(", ");
+        let sources: Vec<String> = hotspots.iter().take(4).map(|(p, _)| p.clone()).collect();
+        fallback.push(KnowledgeInput {
+            kind: Some("decision".into()),
+            title: "Core high-fan-in modules".into(),
+            body: format!(
+                "Central shared modules imported across the codebase: {list}. Check callers via the cortex tool before changing their public signatures."
+            ),
+            sources,
+            pinned: false,
+        });
+    }
+    for rule_file in ["CLAUDE.md", "AGENTS.md"] {
+        if let Ok(txt) = std::fs::read_to_string(root.join(rule_file)) {
+            let summary: String = txt
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .take(4)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .take(320)
+                .collect();
+            if !summary.is_empty() {
+                let sources = if map.files.contains_key(rule_file) { vec![rule_file.to_string()] } else { vec![] };
+                fallback.push(KnowledgeInput {
+                    kind: Some("convention".into()),
+                    title: format!("Project rules from {rule_file}"),
+                    body: summary,
+                    sources,
+                    pinned: true,
+                });
+                break;
+            }
+        }
+    }
+
+    let prompt = format!(
+        "Analyze this repository summary and output ONLY a JSON array of 3 to 5 durable Project Cortex knowledge items \
+         for future coding agents. Each object MUST have: \"kind\" (one of \"convention\", \"decision\", \"pitfall\", \"fact\"), \
+         \"title\" (concise, <= 80 chars), \"body\" (1-3 concrete sentences with exact paths/commands), and \"sources\" \
+         (array of 0-3 relative file paths from the repo).\n\n\
+         Files: {} ({} symbols)\nLanguages: {}\nTop directories: {}\nCore imported modules: {}\n\n{}",
+        map.files.len(),
+        map.symbol_count(),
+        top_langs.iter().take(6).map(|(l, n)| format!("{l}:{n}")).collect::<Vec<_>>().join(", "),
+        top_dirs.iter().take(8).map(|(d, n)| format!("{d}/ ({n})")).collect::<Vec<_>>().join(", "),
+        hotspots.iter().map(|(p, n)| format!("{p} ({n} importers)")).collect::<Vec<_>>().join(", "),
+        doc_snippets.join("\n\n")
+    );
+
+    Ok((prompt, fallback))
+}
+
+/// Parses an LLM JSON response into validated `Proposal` entries filed in `.eay/cortex/proposals/`.
+pub fn file_bootstrap_proposals(root: &Path, raw_llm: &str, fallback: &[KnowledgeInput]) -> Result<(Vec<Proposal>, &'static str), String> {
+    let map = load_map(root);
+    let parsed_inputs = extract_json_array(raw_llm)
+        .and_then(|val| serde_json::from_value::<Vec<KnowledgeInput>>(val).ok())
+        .unwrap_or_default();
+
+    let (chosen, mode): (Vec<KnowledgeInput>, &'static str) = if parsed_inputs.is_empty() {
+        (fallback.to_vec(), "heuristic")
+    } else {
+        (parsed_inputs, "llm")
+    };
+
+    let mut filed = Vec::new();
+    for mut item in chosen.into_iter().take(6) {
+        if let Some(m) = &map {
+            item.sources.retain(|s| m.files.contains_key(s.trim().trim_start_matches("./")));
+        }
+        if let Ok(p) = propose(root, &item, Some("auto-scan")) {
+            filed.push(p);
+        }
+    }
+    if filed.is_empty() && mode == "llm" {
+        for item in fallback.iter().take(4) {
+            if let Ok(p) = propose(root, item, Some("auto-scan")) {
+                filed.push(p);
+            }
+        }
+        return Ok((filed, "heuristic"));
+    }
+    Ok((filed, mode))
+}
+
+fn extract_json_array(raw: &str) -> Option<serde_json::Value> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        if v.is_array() {
+            return Some(v);
+        }
+    }
+    let start = trimmed.find('[')?;
+    let end = trimmed.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    serde_json::from_str::<serde_json::Value>(&trimmed[start..=end]).ok().filter(|v| v.is_array())
+}
+
 // ---- Migration --------------------------------------------------------------------------------
 
 /// One-time import of `.eay/memory.md` sections (`##` / `###` headings) and the UI's
@@ -511,5 +721,47 @@ mod tests {
         // metadata is imported first, so its "SQLite First" wins over the memory.md duplicate.
         assert_eq!(find("SQLite first").body, "dup of memory.md");
         assert!(dir.path().join(".eay/memory.md").is_file(), "memory.md is kept");
+    }
+
+    #[test]
+    fn verify_clears_stale_and_batch_proposals_work() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("lib.rs"), "pub fn v1() {}\n").unwrap();
+        crate::cortex::refresh_map(dir.path()).unwrap();
+
+        let saved = save_knowledge(
+            dir.path(),
+            None,
+            &KnowledgeInput {
+                kind: Some("fact".into()),
+                title: "Lib entry".into(),
+                body: "Main library.".into(),
+                sources: vec!["lib.rs".into()],
+                pinned: false,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(!saved.stale);
+
+        fs::write(dir.path().join("lib.rs"), "pub fn v2() {}\n").unwrap();
+        crate::cortex::refresh_map(dir.path()).unwrap();
+        assert!(get_knowledge(dir.path(), &saved.id).unwrap().unwrap().stale);
+
+        let verified = verify_knowledge(dir.path(), &saved.id).unwrap();
+        assert!(!verified.stale);
+        assert!(!get_knowledge(dir.path(), &saved.id).unwrap().unwrap().stale);
+
+        propose(dir.path(), &input("Rule A", "Use A."), None).unwrap();
+        propose(dir.path(), &input("Rule B", "Use B."), None).unwrap();
+        let batch = approve_all_proposals(dir.path()).unwrap();
+        assert_eq!(batch.len(), 2);
+        assert!(list_proposals(dir.path()).is_empty());
+
+        let (_, fallback) = build_bootstrap_digest(dir.path()).unwrap();
+        let (filed, mode) = file_bootstrap_proposals(dir.path(), "not json", &fallback).unwrap();
+        assert_eq!(mode, "heuristic");
+        assert!(!filed.is_empty());
+        assert_eq!(reject_all_proposals(dir.path()).unwrap(), filed.len());
     }
 }
