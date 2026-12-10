@@ -3,6 +3,8 @@
 use super::delegation::{delegate_report, message_text};
 use super::routing::{cooldown_for, filter_multimodal_targets};
 use super::*;
+use crate::providers::Target;
+use crate::store::UsageEntry;
 use crate::translate::MediaRequirements;
 
 fn engine() -> (GatewayEngine, tempfile::TempDir) {
