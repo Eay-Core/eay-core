@@ -44,7 +44,7 @@ Apps that bundle the gateway should pin a release and check `GET /health` → `v
 
 ## Adding an API-key provider
 
-OpenAI-compatible providers need one entry in `PROVIDERS` (`crates/eay-gateway-core/src/providers.rs`):
+OpenAI-compatible providers need one entry in `PROVIDERS` (`crates/eay-gateway-core/src/providers/catalog.rs`):
 
 ```rust
 Provider {
