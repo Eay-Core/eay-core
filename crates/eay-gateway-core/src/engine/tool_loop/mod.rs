@@ -4,6 +4,9 @@
 use super::prepare::PreparedChat;
 use super::*;
 
+mod gating;
+use gating::*;
+
 /// Immutable context of one chat request, shared by the tool phases.
 pub(super) struct ChatCall<'a> {
     pub(super) key: Option<&'a VirtualKeyRecord>,
@@ -31,140 +34,6 @@ pub(super) enum ToolLoopEnd {
     Answered(ChatReply),
     /// A loop guard fired; the caller must ask for a wrap-up turn without tools.
     Paused(&'static str),
-}
-
-/// Extracts lowercased text from the latest user message for lightweight tool-gating heuristics.
-fn latest_user_text(body: &Value) -> String {
-    body.get("messages")
-        .and_then(|m| m.as_array())
-        .into_iter()
-        .flatten()
-        .rev()
-        .find(|m| m["role"].as_str() == Some("user"))
-        .map(|m| match &m["content"] {
-            Value::String(s) => s.to_lowercase(),
-            Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join(" ").to_lowercase(),
-            _ => String::new(),
-        })
-        .unwrap_or_default()
-}
-
-/// True if any prior assistant turn in this conversation already called a tool from `server_prefix`.
-fn messages_used_tool_prefix(body: &Value, server_prefix: &str) -> bool {
-    body.get("messages").and_then(|m| m.as_array()).into_iter().flatten().any(|m| {
-        m.get("tool_calls")
-            .and_then(|tc| tc.as_array())
-            .into_iter()
-            .flatten()
-            .any(|call| call["function"]["name"].as_str().is_some_and(|n| n.starts_with(server_prefix)))
-    })
-}
-
-fn wants_github_tools(user_text: &str, body: &Value) -> bool {
-    if messages_used_tool_prefix(body, "mcp__eay_github__") {
-        return true;
-    }
-    const KEYWORDS: &[&str] = &[
-        "github",
-        "pull request",
-        "pr #",
-        " pr ",
-        "prs",
-        "issue",
-        "issues",
-        "workflow",
-        "actions",
-        "ci run",
-        "repo",
-        "repos",
-        "merge",
-        "gh ",
-    ];
-    KEYWORDS.iter().any(|kw| user_text.contains(kw))
-}
-
-fn wants_task_tools(user_text: &str, body: &Value, source: Option<&str>) -> bool {
-    if source.is_some_and(|s| s.contains("task")) || messages_used_tool_prefix(body, "mcp__eay_tasks__") {
-        return true;
-    }
-    const KEYWORDS: &[&str] = &[
-        "task",
-        "tasks",
-        "ticket",
-        "tickets",
-        "to-tickets",
-        "kanban",
-        "board",
-        "blocker",
-        "backlog",
-        "sprint",
-        "milestone",
-        "epic",
-        "roadmap",
-        "issue",
-        "issues",
-    ];
-    KEYWORDS.iter().any(|kw| user_text.contains(kw))
-}
-
-fn wants_media_tools(user_text: &str, body: &Value) -> bool {
-    if messages_used_tool_prefix(body, "mcp__eay_media__") {
-        return true;
-    }
-    const KEYWORDS: &[&str] = &[
-        "generate image",
-        "create image",
-        "draw ",
-        "illustration",
-        "ilustrasi",
-        "buatkan gambar",
-        "bikin gambar",
-        "generate gambar",
-        "gambar ",
-        "poster",
-        "banner",
-        "logo",
-        "thumbnail",
-        "artwork",
-        "pdf",
-        "docx",
-        "word doc",
-        "dokumen",
-        "document",
-        "export csv",
-        "buat csv",
-        "bikin csv",
-        "csv file",
-        "laporan",
-        "invoice",
-        "proposal",
-        "report",
-        "audio",
-        "voiceover",
-        "voice over",
-        "text to speech",
-        "tts",
-        "mp3",
-        "suara",
-        "bacakan",
-    ];
-    KEYWORDS.iter().any(|kw| user_text.contains(kw))
-}
-
-/// Adds the tools every policy permits to `merged`, and remembers how to route calls to them.
-fn offer_permitted(
-    (tools, index): (Vec<Value>, crate::mcp::McpToolIndex),
-    policies: &[&crate::mcp::ToolPolicy],
-    merged: &mut Vec<Value>,
-    mcp_index: &mut crate::mcp::McpToolIndex,
-) {
-    for t in tools {
-        let shown = t["function"]["name"].as_str().unwrap_or("");
-        if index.get(shown).is_some_and(|r| crate::mcp::all_permit(policies, r)) {
-            merged.push(t);
-        }
-    }
-    mcp_index.extend(index);
 }
 
 impl GatewayEngine {
@@ -653,21 +522,4 @@ impl GatewayEngine {
 }
 
 #[cfg(test)]
-mod media_gating_tests {
-    use super::*;
-
-    #[test]
-    fn media_tools_stay_off_for_normal_coding_turns() {
-        let body = json!({ "messages": [{ "role": "user", "content": "fix the rust borrow checker error in main.rs" }] });
-        assert!(!wants_media_tools("fix the rust borrow checker error in main.rs", &body));
-    }
-
-    #[test]
-    fn media_tools_turn_on_for_image_pdf_docx_and_audio_requests() {
-        let empty = json!({ "messages": [] });
-        assert!(wants_media_tools("buatkan gambar kucing cyberpunk", &empty));
-        assert!(wants_media_tools("export this summary as a pdf", &empty));
-        assert!(wants_media_tools("generate a docx proposal", &empty));
-        assert!(wants_media_tools("turn this into mp3 audio", &empty));
-    }
-}
+mod tests;
