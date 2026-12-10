@@ -2,6 +2,11 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Module split for maintainability**: every production Rust file over 600 LOC was split by responsibility into submodules (e.g. `providers/{catalog,oauth}.rs`, `github/{auth,repos,project,tools}.rs`, `store/tasks/{crud,runs,tools}.rs`, `engine/{upstream,chat}.rs`, `routes/tasks/{run,review,integrations}.rs`), and inline `#[cfg(test)]` modules in those files moved to `tests.rs`. Public API is unchanged; every module re-exports its items. The `PROVIDERS` static data (`providers/catalog.rs`) is the one intentional exception to the size limit.
+
 ## [0.15.1] - 2026-12-06
 
 ### Fixed
