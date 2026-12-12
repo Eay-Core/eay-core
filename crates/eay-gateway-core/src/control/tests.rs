@@ -216,7 +216,7 @@ fn change_tools_validate_and_never_touch_the_assistant() {
     assert!(run("set_project_folder", json!({ "id": "prj_x", "root": dir.path().to_str().unwrap() })).contains("No project"));
     assert!(run("set_project_folder", json!({ "id": p.id, "root": dir.path().to_str().unwrap() })).contains("\"ok\":true"));
     let moved = e.store.get_project(&p.id).unwrap();
-    assert_eq!(moved.root.as_deref(), Some(dir.path().canonicalize().unwrap().to_str().unwrap()));
+    assert_eq!(moved.root.as_deref(), Some(crate::workspace::canonical_root(dir.path()).unwrap().to_str().unwrap()));
     assert_eq!(moved.instructions, "keep me");
 }
 
