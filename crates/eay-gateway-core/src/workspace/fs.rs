@@ -19,7 +19,7 @@ pub fn prepare_root(root: &str, create: bool) -> Result<String, String> {
     if !p.is_dir() {
         return Err(format!("Project root {} is not an existing folder", p.display()));
     }
-    let canon = p.canonicalize().map_err(|e| e.to_string())?;
+    let canon = super::canonical_root(p).map_err(|e| e.to_string())?;
     Ok(canon.to_string_lossy().into_owned())
 }
 
@@ -39,7 +39,7 @@ fn expand_home(p: &str) -> String {
 /// which cannot hand a page an absolute path. Hidden folders are left out. Admin-only route.
 pub fn list_dirs(path: Option<&str>) -> Result<Value, String> {
     let start = path.map(str::trim).filter(|p| !p.is_empty()).map(expand_home).or_else(home).ok_or("No home folder")?;
-    let dir = Path::new(&start).canonicalize().map_err(|e| format!("{start}: {e}"))?;
+    let dir = super::canonical_root(Path::new(&start)).map_err(|e| format!("{start}: {e}"))?;
     let mut dirs: Vec<String> = std::fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(Result::ok)
