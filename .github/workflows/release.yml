@@ -180,3 +180,46 @@ jobs:
           git add Formula/eay-gateway.rb
           git commit -m "eay-gateway ${version}" || exit 0
           git push
+
+  crates:
+    name: Publish to crates.io
+    needs: macos-universal
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for crates.io token
+        id: cargo
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: if [ -n "$CARGO_REGISTRY_TOKEN" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "CARGO_REGISTRY_TOKEN not set; skipping"; fi
+      - uses: actions/checkout@v7
+        if: steps.cargo.outputs.ok == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.cargo.outputs.ok == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.cargo.outputs.ok == 'true'
+      - name: Publish workspace crates
+        if: steps.cargo.outputs.ok == 'true'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          publish_crate() {
+            local crate="$1"
+            for attempt in 1 2 3 4 5; do
+              set +e
+              out=$(cargo publish -p "$crate" --locked 2>&1)
+              rc=$?
+              set -e
+              echo "$out"
+              if [ "$rc" -eq 0 ] || echo "$out" | grep -q "already exists"; then
+                return 0
+              fi
+              echo "Attempt $attempt for $crate failed; waiting for crates.io index..."
+              sleep 20
+            done
+            return 1
+          }
+          publish_crate eay-codemap
+          sleep 15
+          publish_crate eay-gateway-core
+          sleep 15
+          publish_crate eay-gateway

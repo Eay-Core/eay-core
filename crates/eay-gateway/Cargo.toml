@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["ai", "llm", "openai", "gateway", "cli"]
+categories = ["command-line-utilities", "web-programming::http-server"]
 
 [lib]
 name = "eay_gateway"

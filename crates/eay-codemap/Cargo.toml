@@ -5,6 +5,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords = ["tree-sitter", "ast", "symbols", "imports", "codemap"]
+categories = ["development-tools", "parsing"]
 
 [dependencies]
 serde.workspace = true
