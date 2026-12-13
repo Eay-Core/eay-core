@@ -127,11 +127,7 @@ impl GatewayStore {
         let conn = self.conn.lock();
         let _ = conn.execute("DELETE FROM key_rate_hits WHERE ts < ?1", params![since]);
         let count: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM key_rate_hits WHERE key_id = ?1 AND ts >= ?2",
-                params![key_id, since],
-                |r| r.get(0),
-            )
+            .query_row("SELECT COUNT(*) FROM key_rate_hits WHERE key_id = ?1 AND ts >= ?2", params![key_id, since], |r| r.get(0))
             .unwrap_or(0);
         if count >= limit {
             return false;

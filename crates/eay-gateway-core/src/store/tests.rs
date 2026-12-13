@@ -637,9 +637,7 @@ mod concurrency {
                 let store = s.clone();
                 std::thread::spawn(move || {
                     for j in 0..20 {
-                        store
-                            .save_project(None, &format!("p-{i}-{j}"), "", &serde_json::json!({}), None)
-                            .expect("write");
+                        store.save_project(None, &format!("p-{i}-{j}"), "", &serde_json::json!({}), None).expect("write");
                         let _ = store.list_projects();
                     }
                 })
