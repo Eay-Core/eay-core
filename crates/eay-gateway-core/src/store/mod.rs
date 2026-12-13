@@ -74,6 +74,11 @@ impl GatewayStore {
         let _ = fs::create_dir_all(dir);
         let db_path = dir.join("gateway.db");
         let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open gateway.db: {}", e))?;
+        // Concurrent chat + FS + session traffic shares one connection behind a mutex.
+        // WAL lets readers proceed while a writer is mid-transaction; busy_timeout avoids
+        // immediate SQLITE_BUSY under brief lock contention from another process/handle.
+        conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| format!("Failed to enable WAL: {e}"))?;
+        conn.busy_timeout(std::time::Duration::from_secs(5)).map_err(|e| format!("Failed to set busy_timeout: {e}"))?;
 
         let cipher = Cipher::new(dir)?;
         let store = Self { conn: Arc::new(Mutex::new(conn)), cooldowns: Default::default(), cipher, directory: dir.to_path_buf() };
@@ -274,6 +279,15 @@ impl GatewayStore {
         );
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS cortex_runs_project ON cortex_runs(project, ts)", []);
         let _ = conn.execute("ALTER TABLE mcp_servers ADD COLUMN account_label TEXT", []);
+        // Durable virtual-key rate windows (survive gateway restart).
+        let _ = conn.execute(
+            "CREATE TABLE IF NOT EXISTS key_rate_hits (
+               key_id TEXT NOT NULL,
+               ts REAL NOT NULL
+             )",
+            [],
+        );
+        let _ = conn.execute("CREATE INDEX IF NOT EXISTS key_rate_hits_key_ts ON key_rate_hits(key_id, ts)", []);
         backfill_zero_usage_costs(&conn);
         Ok(())
     }

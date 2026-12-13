@@ -116,6 +116,33 @@ impl GatewayStore {
         Ok((record, secret))
     }
 
+    /// Records one admission under `rate_limit_per_min` for the last 60s window.
+    /// Returns `false` when the key is already at the limit. Hits persist across restarts.
+    pub fn admit_rate_limit(&self, key_id: &str, limit: i64) -> bool {
+        if limit <= 0 {
+            return true;
+        }
+        let now = now();
+        let since = now - 60.0;
+        let conn = self.conn.lock();
+        let _ = conn.execute("DELETE FROM key_rate_hits WHERE ts < ?1", params![since]);
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM key_rate_hits WHERE key_id = ?1 AND ts >= ?2",
+                params![key_id, since],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if count >= limit {
+            return false;
+        }
+        if conn.execute("INSERT INTO key_rate_hits (key_id, ts) VALUES (?1, ?2)", params![key_id, now]).is_err() {
+            tracing::warn!("[gateway db] failed to record rate hit for key {key_id}");
+            return false;
+        }
+        true
+    }
+
     pub fn set_virtual_key_limits(&self, id: &str, max_tokens_budget: Option<i64>, max_cost_usd: Option<f64>) -> Result<(), String> {
         let conn = self.conn.lock();
         conn.execute(

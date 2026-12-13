@@ -4,6 +4,16 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-13
+
+### Added
+- **Gateway capabilities on health**: `GET /gateway/health` now includes a `capabilities` object so clients (eay-workspace) can detect shipped IDE surfaces (`project_files`, `project_pty`, `cortex`, `tasks`, …) without guessing from version alone.
+
+### Changed
+- **SQLite WAL**: `gateway.db` opens with `journal_mode=WAL` and a 5s `busy_timeout` so concurrent chat/FS/session traffic is less likely to stall on lock contention.
+- **Faster project search/index**: project text search and `@file` index walk via `ignore::WalkBuilder` (`.gitignore` + skip dirs), matching Project Cortex — large monorepos no longer DFS/`read_to_string` every path naively.
+- **Durable virtual-key rate windows**: `rate_limit_per_min` hits are stored in SQLite (`key_rate_hits`) so restarting the gateway no longer resets per-key budgets.
+
 ## [0.17.1] - 2026-12-12
 
 ### Fixed

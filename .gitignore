@@ -7,3 +7,6 @@ docs/.vitepress/cache
 
 # Local eay-gateway state for this checkout (sessions, Cortex index from dev runs)
 .eay/
+
+# eay-gateway session transcripts
+.eay/sessions/

@@ -154,7 +154,24 @@ pub fn rename_entry(root: &str, from_rel: &str, to_rel: &str) -> Result<Value, S
     Ok(json!({ "from": shown(&root, &from), "to": shown(&root, &to), "renamed": true }))
 }
 
-/// Structured project-wide text search (Global Find-in-Files) skipping heavy build folders.
+/// Ignore-aware walker for project search/index (same skip rules as Project Cortex).
+fn project_walker(start: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(start)
+        .hidden(false)
+        .git_ignore(true)
+        .git_global(false)
+        .git_exclude(true)
+        .require_git(false)
+        .follow_links(false)
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !(e.file_type().is_some_and(|t| t.is_dir()) && (super::is_skipped_dir(&name) || name == ".eay"))
+        })
+        .build()
+}
+
+/// Structured project-wide text search (Global Find-in-Files) skipping heavy build folders
+/// and honouring `.gitignore` via `ignore::WalkBuilder`.
 pub fn search_text(
     root: &str,
     query: &str,
@@ -173,40 +190,32 @@ pub fn search_text(
 
     let mut matches = Vec::new();
     let mut truncated = false;
-    let mut stack = vec![start];
-    while let Some(p) = stack.pop() {
+    for entry in project_walker(&start).filter_map(Result::ok) {
         if matches.len() >= limit {
             truncated = true;
             break;
         }
-        if p.is_dir() {
-            let Ok(rd) = std::fs::read_dir(&p) else { continue };
-            let mut children: Vec<_> = rd.filter_map(Result::ok).collect();
-            children.sort_by_key(|e| e.file_name());
-            for e in children.into_iter().rev() {
-                let name = e.file_name();
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_symlink() || (ft.is_dir() && SKIP_DIRS.iter().any(|s| name == *s)) {
-                    continue;
-                }
-                stack.push(e.path());
-            }
-        } else if p.metadata().is_ok_and(|m| m.len() <= 1024 * 1024) {
-            let Ok(text) = std::fs::read_to_string(&p) else { continue };
-            let rel = shown(&root, &p);
-            for (i, line) in text.lines().enumerate() {
-                let col = if case_insensitive { line.to_lowercase().find(&needle_lower) } else { line.find(q) };
-                if let Some(byte_col) = col {
-                    matches.push(json!({
-                        "path": rel,
-                        "line": i + 1,
-                        "column": byte_col + 1,
-                        "text": line.trim().chars().take(220).collect::<String>(),
-                    }));
-                    if matches.len() >= limit {
-                        truncated = true;
-                        break;
-                    }
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let p = entry.path();
+        if p.metadata().is_ok_and(|m| m.len() > 1024 * 1024) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(p) else { continue };
+        let rel = shown(&root, p);
+        for (i, line) in text.lines().enumerate() {
+            let col = if case_insensitive { line.to_lowercase().find(&needle_lower) } else { line.find(q) };
+            if let Some(byte_col) = col {
+                matches.push(json!({
+                    "path": rel,
+                    "line": i + 1,
+                    "column": byte_col + 1,
+                    "text": line.trim().chars().take(220).collect::<String>(),
+                }));
+                if matches.len() >= limit {
+                    truncated = true;
+                    break;
                 }
             }
         }
@@ -252,7 +261,8 @@ fn fuzzy_path_match(path_lower: &str, query_lower: &str) -> bool {
     false
 }
 
-/// Recursively lists non-ignored relative file paths inside `root` (BFS shallow-first, for `@file` mentions).
+/// Recursively lists non-ignored relative file paths inside `root` (for `@file` mentions),
+/// honouring `.gitignore` and the same skip dirs as Project Cortex.
 pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize>) -> Result<Value, String> {
     let root = Path::new(root).canonicalize().map_err(|e| format!("Project folder unavailable: {e}"))?;
     let limit = max_results.unwrap_or(2000).clamp(1, 5000);
@@ -260,35 +270,17 @@ pub fn list_all_files(root: &str, query: Option<&str>, max_results: Option<usize
 
     let mut files = Vec::new();
     let mut truncated = false;
-    let mut queue = std::collections::VecDeque::from([root.clone()]);
-    while let Some(p) = queue.pop_front() {
+    for entry in project_walker(&root).filter_map(Result::ok) {
         if files.len() >= limit {
             truncated = true;
             break;
         }
-        if p.is_dir() {
-            let Ok(rd) = std::fs::read_dir(&p) else { continue };
-            let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-            entries.sort_by(|a, b| {
-                let a_name = a.file_name().to_string_lossy().into_owned();
-                let b_name = b.file_name().to_string_lossy().into_owned();
-                let a_dot = a_name.starts_with('.');
-                let b_dot = b_name.starts_with('.');
-                a_dot.cmp(&b_dot).then_with(|| a_name.to_lowercase().cmp(&b_name.to_lowercase()))
-            });
-            for e in entries {
-                let name = e.file_name();
-                let Ok(ft) = e.file_type() else { continue };
-                if ft.is_symlink() || (ft.is_dir() && SKIP_DIRS.iter().any(|s| name == *s)) {
-                    continue;
-                }
-                queue.push_back(e.path());
-            }
-        } else {
-            let rel = shown(&root, &p);
-            if fuzzy_path_match(&rel.to_lowercase(), &q) {
-                files.push(rel);
-            }
+        if !entry.file_type().is_some_and(|t| t.is_file()) {
+            continue;
+        }
+        let rel = shown(&root, entry.path());
+        if fuzzy_path_match(&rel.to_lowercase(), &q) {
+            files.push(rel);
         }
     }
     // Sort shallowest non-dot source files first so bare `@` shows root, docs/, apps/, etc.

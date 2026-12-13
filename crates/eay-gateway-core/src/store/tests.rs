@@ -618,3 +618,36 @@ mod battles {
         assert!(s.delete_benchmark(&bn.id).unwrap());
     }
 }
+
+mod concurrency {
+    use super::*;
+
+    #[test]
+    fn opens_with_wal_journal_mode() {
+        let (s, _d) = store();
+        let mode: String = s.conn.lock().pragma_query_value(None, "journal_mode", |row| row.get(0)).unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+    }
+
+    #[test]
+    fn concurrent_reads_and_writes_do_not_error() {
+        let (s, _d) = store();
+        let writers: Vec<_> = (0..8)
+            .map(|i| {
+                let store = s.clone();
+                std::thread::spawn(move || {
+                    for j in 0..20 {
+                        store
+                            .save_project(None, &format!("p-{i}-{j}"), "", &serde_json::json!({}), None)
+                            .expect("write");
+                        let _ = store.list_projects();
+                    }
+                })
+            })
+            .collect();
+        for t in writers {
+            t.join().unwrap();
+        }
+        assert!(s.list_projects().len() >= 160);
+    }
+}

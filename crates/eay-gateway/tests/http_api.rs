@@ -182,6 +182,29 @@ mod health {
         let (app, _d) = app();
         assert_eq!(call(&app, "GET", "/gateway/health", None, None).await.1["status"], "ok");
     }
+
+    #[tokio::test]
+    async fn advertises_capabilities_shape() {
+        let (app, _d) = app();
+        let body = call(&app, "GET", "/gateway/health", None, None).await.1;
+        let caps = body["capabilities"].as_object().expect("capabilities object");
+        for key in [
+            "project_files",
+            "project_search",
+            "project_git",
+            "project_terminal",
+            "project_pty",
+            "cortex",
+            "tasks",
+            "workspace_sessions",
+            "events",
+            "mcp",
+            "agents",
+            "skills",
+        ] {
+            assert_eq!(caps[key], true, "capability {key}");
+        }
+    }
 }
 
 mod chat_completions {

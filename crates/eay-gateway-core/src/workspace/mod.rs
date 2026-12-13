@@ -227,6 +227,26 @@ mod tests {
     }
 
     #[test]
+    fn search_and_index_honour_gitignore_and_skip_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "secret.txt\n").unwrap();
+        std::fs::write(dir.path().join("keep.ts"), "export const keep = 1;\n").unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "export const keep = 1;\n").unwrap();
+        std::fs::create_dir(dir.path().join("node_modules")).unwrap();
+        std::fs::write(dir.path().join("node_modules/dep.ts"), "export const keep = 1;\n").unwrap();
+
+        let hits = search_text(root, "export const keep", None, false, Some(50)).unwrap();
+        let paths: Vec<&str> = hits["matches"].as_array().unwrap().iter().map(|m| m["path"].as_str().unwrap()).collect();
+        assert_eq!(paths, vec!["keep.ts"]);
+
+        let index = list_all_files(root, None, Some(100)).unwrap();
+        let files: Vec<&str> = index["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+        assert!(files.contains(&"keep.ts"));
+        assert!(!files.iter().any(|f| f.contains("secret") || f.contains("node_modules")));
+    }
+
+    #[test]
     fn prepare_root_checks_and_creates() {
         let dir = tempfile::tempdir().unwrap();
         assert!(prepare_root("relative/path", false).is_err());

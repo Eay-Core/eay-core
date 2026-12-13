@@ -136,9 +136,6 @@ pub struct GatewayEngine {
     mcp_tools: Arc<parking_lot::Mutex<HashMap<String, McpToolsEntry>>>,
     /// In-flight request count per virtual key, for `max_concurrent`.
     inflight: Arc<parking_lot::Mutex<HashMap<String, i64>>>,
-    /// Admission times per virtual key in the last minute, for `rate_limit_per_min`.
-    /// Counted once per client request, so failover attempts and MCP rounds do not use up the limit.
-    rate_window: Arc<parking_lot::Mutex<HashMap<String, std::collections::VecDeque<std::time::Instant>>>>,
 }
 
 /// Held for the life of one request (including its streamed body); frees the key's slot on drop.
@@ -179,25 +176,17 @@ impl GatewayEngine {
             sticky: Default::default(),
             mcp_tools: Default::default(),
             inflight: Default::default(),
-            rate_window: Default::default(),
         }
     }
 
     /// Admits one client request under the key's `rate_limit_per_min`.
-    /// shortcut: in-memory, so the window resets on restart; persist it if keys need hard guarantees across restarts.
+    /// Counted once per client request (failover / tool rounds do not consume); persisted in SQLite.
     pub fn admit_rate(&self, key: Option<&VirtualKeyRecord>) -> Result<(), ChatError> {
         let Some(k) = key else { return Ok(()) };
         let Some(limit) = k.rate_limit_per_min.filter(|l| *l > 0) else { return Ok(()) };
-        let now = std::time::Instant::now();
-        let mut w = self.rate_window.lock();
-        let q = w.entry(k.id.clone()).or_default();
-        while q.front().is_some_and(|t| now.duration_since(*t) >= std::time::Duration::from_secs(60)) {
-            q.pop_front();
-        }
-        if q.len() as i64 >= limit {
+        if !self.store.admit_rate_limit(&k.id, limit) {
             return Err(ChatError::RateLimited(format!("Rate limit of {limit} requests/min reached for key '{}'", k.name)));
         }
-        q.push_back(now);
         Ok(())
     }
 

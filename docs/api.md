@@ -169,7 +169,7 @@ are not counted toward it.
 | | |
 |---|---|
 | `GET /health` | `{"service":"eay-gateway","status":"ok","version":"0.1.0"}`; probe this before starting another gateway |
-| `GET /gateway/health` | `{"status":"ok"}` |
+| `GET /gateway/health` | `{"status":"ok","version":"…","admin_auth_required":false,"capabilities":{…}}`. `capabilities` lists shipped admin/IDE surfaces as booleans (`project_files`, `project_search`, `project_git`, `project_terminal`, `project_pty`, `cortex`, `tasks`, `workspace_sessions`, `events`, `mcp`, `agents`, `skills`). Older cores omit `capabilities` — treat that as unknown, not “all false”. |
 
 ## Providers (API keys)
 

@@ -366,11 +366,33 @@ pub async fn handle_responses(State(engine): State<GatewayEngine>, headers: Head
     }
 }
 
+/// IDE / admin surfaces this binary ships under `/gateway/*`.
+/// Clients (eay-workspace) should treat a missing `capabilities` field as “unknown / legacy core”
+/// and a present `false` as explicitly unavailable — never invent features from version alone.
+pub fn gateway_capabilities() -> Value {
+    // These track the routes wired in `routes/mod.rs` for this build (no cargo feature gates today).
+    json!({
+        "project_files": true,
+        "project_search": true,
+        "project_git": true,
+        "project_terminal": true,
+        "project_pty": true,
+        "cortex": true,
+        "tasks": true,
+        "workspace_sessions": true,
+        "events": true,
+        "mcp": true,
+        "agents": true,
+        "skills": true,
+    })
+}
+
 pub async fn handle_health() -> Json<Value> {
     Json(json!({
         "status": "ok",
         "version": env!("CARGO_PKG_VERSION"),
         "admin_auth_required": super::admin_auth_required(),
+        "capabilities": gateway_capabilities(),
     }))
 }
 

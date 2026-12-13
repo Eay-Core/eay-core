@@ -165,6 +165,21 @@ fn rate_limit_counts_admitted_requests_not_attempts() {
 }
 
 #[test]
+fn rate_limit_window_survives_store_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let (k, _) = {
+        let store = GatewayStore::new(dir.path()).unwrap();
+        let e = GatewayEngine::new(store);
+        let (k, _) = e.store.create_virtual_key("k", None, Some(2)).unwrap();
+        assert!(e.admit_rate(Some(&k)).is_ok());
+        assert!(e.admit_rate(Some(&k)).is_ok());
+        (k, ())
+    };
+    let e = GatewayEngine::new(GatewayStore::new(dir.path()).unwrap());
+    assert_eq!(e.admit_rate(Some(&k)).unwrap_err().status(), 429, "hits must survive reopen");
+}
+
+#[test]
 fn a_child_policy_is_at_least_as_strict_as_every_parent_policy() {
     use crate::mcp::{McpToolRef, ToolPolicy};
     let agent = ToolPolicy { allow: Some(vec!["fs/*".into(), "github/*".into()]), max_subagents: Some(5), ..Default::default() };
