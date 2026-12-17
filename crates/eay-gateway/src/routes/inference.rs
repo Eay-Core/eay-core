@@ -384,6 +384,7 @@ pub fn gateway_capabilities() -> Value {
         "mcp": true,
         "agents": true,
         "skills": true,
+        "battles": true,
     })
 }
 

@@ -2,7 +2,13 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
-## [Unreleased]
+## [0.18.1] - 2026-12-17
+
+### Added
+- **Battle persistence docs**: `/gateway/battles`, `/gateway/elo`, and `/gateway/benchmarks` are documented for `eay-battle`. The routes themselves were already stored in SQLite.
+
+### Fixed
+- **Auto failover on an empty answer**: a 200 whose stream is only reasoning (no assistant text and no tool call) is no longer treated as success. `auto` continues to the next model on that provider, then the next provider. The empty body is returned only when every target is empty or failover is off.
 
 ## [0.18.0] - 2026-12-13
 

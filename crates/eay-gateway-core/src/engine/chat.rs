@@ -1,13 +1,15 @@
 use super::delegation::TeamRoot;
 use super::routing::{cool_key, filter_multimodal_targets};
-use super::stream::{sse_error, sse_frames, UsageGuard};
+use super::stream::{hold_until_answer, sse_error, sse_frames, HeldReply, UsageGuard};
 use super::tool_loop::{ChatCall, ToolLoopEnd};
 use super::*;
 use crate::providers::find_provider_by_id;
 use crate::store::VirtualKeyRecord;
 use crate::translate::{aggregate_sse, SseToOpenAi};
+use bytes::Bytes;
 use futures::StreamExt;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 impl GatewayEngine {
@@ -163,7 +165,9 @@ impl GatewayEngine {
         // Skip remaining models on an account/provider bucket once it hits a bucket-wide failure
         // (cooldown/429/quota, 401/402/403 auth/billing, or transport error) during this request
         // so failover reaches healthy downstream providers quickly instead of timing out.
+        // An empty 200 (reasoning, no text) does not skip the bucket: the next model on that provider still runs.
         let mut skipped_buckets: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut last_empty: Option<(Vec<u8>, (i64, i64))> = None;
 
         for (target, acc) in self.plan_attempts(&targets, &settings) {
             if !self.store.is_provider_enabled(&target.provider) {
@@ -304,6 +308,7 @@ impl GatewayEngine {
                 None,
             );
             let tr = Arc::new(parking_lot::Mutex::new(SseToOpenAi::new(kind, target.public())));
+            let committed = Arc::new(AtomicBool::new(false));
             let guard = UsageGuard {
                 store: self.store.clone(),
                 tr: tr.clone(),
@@ -320,30 +325,94 @@ impl GatewayEngine {
                 tags: tags.clone(),
                 t0,
                 streaming: wants_stream,
+                committed: committed.clone(),
             };
             let frames = sse_frames(upstream, tr.clone(), guard);
-
-            if wants_stream {
-                return Ok(ChatReply::Stream(frames));
-            }
-            let mut sse = String::new();
-            let mut frames = frames;
-            while let Some(chunk) = frames.next().await {
-                match chunk {
-                    Ok(b) => sse.push_str(&String::from_utf8_lossy(&b)),
-                    Err(e) => return Err(ChatError::BadGateway(e.to_string())),
+            // A 200 with only reasoning is not an answer. Hold frames until text or a tool call
+            // shows up so failover can still try the next model. The client has not been sent anything yet.
+            let held = match hold_until_answer(frames).await {
+                Ok(h) => h,
+                Err(e) => {
+                    last_error = format!("{target_pub}: {e}");
+                    self.activity.emit_phase(
+                        run_id,
+                        parent_id,
+                        agent_label,
+                        "failover",
+                        format!("Failover from {target_pub}: {last_error}"),
+                        Some(&target_pub),
+                        None,
+                    );
+                    if no_failover {
+                        break;
+                    }
+                    continue;
+                }
+            };
+            match held {
+                HeldReply::Empty(bytes) => {
+                    let usage = tr.lock().usage;
+                    last_error = format!("{target_pub} finished with no answer");
+                    if no_failover {
+                        self.activity.emit_phase(
+                            run_id,
+                            parent_id,
+                            agent_label,
+                            "failed",
+                            format!("No answer from {target_pub}"),
+                            Some(&target_pub),
+                            None,
+                        );
+                        return Ok(replay_held(wants_stream, bytes, usage));
+                    }
+                    self.activity.emit_phase(
+                        run_id,
+                        parent_id,
+                        agent_label,
+                        "failover",
+                        format!("No answer from {target_pub}, trying next"),
+                        Some(&target_pub),
+                        None,
+                    );
+                    last_empty = Some((bytes, usage));
+                    continue;
+                }
+                HeldReply::Forward(frames) => {
+                    committed.store(true, Ordering::Relaxed);
+                    if wants_stream {
+                        return Ok(ChatReply::Stream(frames));
+                    }
+                    let mut sse = String::new();
+                    let mut frames = frames;
+                    while let Some(chunk) = frames.next().await {
+                        match chunk {
+                            Ok(b) => sse.push_str(&String::from_utf8_lossy(&b)),
+                            Err(e) => return Err(ChatError::BadGateway(e.to_string())),
+                        }
+                    }
+                    drop(frames);
+                    let usage = tr.lock().usage;
+                    if let Some(msg) = sse_error(&sse) {
+                        return Err(ChatError::BadGateway(msg));
+                    }
+                    return Ok(ChatReply::Json(aggregate_sse(&sse, usage)));
                 }
             }
-            drop(frames); // records usage before we read it below
-            let usage = tr.lock().usage;
-            if let Some(msg) = sse_error(&sse) {
-                return Err(ChatError::BadGateway(msg));
-            }
-            let reply_json = aggregate_sse(&sse, usage);
-            return Ok(ChatReply::Json(reply_json));
+        }
+
+        if let Some((bytes, usage)) = last_empty {
+            return Ok(replay_held(wants_stream, bytes, usage));
         }
 
         self.activity.emit_phase(run_id, parent_id, agent_label, "failed", format!("Failed: {last_error}"), None, None);
         Err(ChatError::BadGateway(format!("No connected AI provider could respond: {last_error}")))
     }
+}
+
+fn replay_held(wants_stream: bool, bytes: Vec<u8>, usage: (i64, i64)) -> ChatReply {
+    if !wants_stream {
+        let sse = String::from_utf8_lossy(&bytes).into_owned();
+        return ChatReply::Json(aggregate_sse(&sse, usage));
+    }
+    ChatReply::Stream(futures::stream::once(async move { Ok(Bytes::from(bytes)) }).boxed())
 }

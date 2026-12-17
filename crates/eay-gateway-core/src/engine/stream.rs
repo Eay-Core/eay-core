@@ -4,6 +4,7 @@ use crate::translate::SseToOpenAi;
 use bytes::Bytes;
 use futures::{stream::BoxStream, StreamExt};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// Server-sent `chat.completion.chunk` frames, ending with `data: [DONE]`.
@@ -35,6 +36,8 @@ pub(super) struct UsageGuard {
     pub(super) tags: super::UsageTags,
     pub(super) t0: std::time::Instant,
     pub(super) streaming: bool,
+    /// Set once this attempt is the reply we keep. Dropped while false means the body had no answer.
+    pub(super) committed: Arc<AtomicBool>,
 }
 
 impl Drop for UsageGuard {
@@ -44,6 +47,9 @@ impl Drop for UsageGuard {
             (t.usage.0, t.usage.1, t.cached)
         };
         let duration_ms = self.t0.elapsed().as_millis() as i64;
+        let committed = self.committed.load(Ordering::Relaxed);
+        // shortcut: a 200 with no answer and a mid-stream io before any answer share this row.
+        // Split them when usage should tell those apart.
         self.store.record_usage(&UsageEntry {
             key_id: self.key_id.as_deref(),
             key_name: Some(&self.key_name),
@@ -54,9 +60,9 @@ impl Drop for UsageGuard {
             output_tokens: out,
             cached_tokens: cached,
             duration_ms,
-            status: "success",
+            status: if committed { "success" } else { "empty" },
             status_code: 200,
-            error: None,
+            error: if committed { None } else { Some("no answer") },
             streaming: self.streaming,
             agent: self.tags.agent.as_deref(),
             team: self.tags.team.as_deref(),
@@ -66,6 +72,9 @@ impl Drop for UsageGuard {
         });
         if let Some(id) = &self.key_id {
             self.store.touch_virtual_key(id, inp, out);
+        }
+        if !committed {
+            return;
         }
         self.activity.emit_with_meta(
             &self.run_id,
@@ -209,4 +218,102 @@ pub(super) fn sse_frames(upstream: reqwest::Response, tr: Arc<parking_lot::Mutex
         Ok(Bytes::from(frames))
     });
     futures::stream::once(async move { Ok(Bytes::from(start)) }).chain(events).chain(tail).boxed()
+}
+
+/// What to do with a translated 200 stream before the client sees it.
+pub(super) enum HeldReply {
+    /// Assistant text, a tool call, or an in-band error. Prefix bytes are already included.
+    Forward(ChatStream),
+    /// Stream ended with no assistant text and no tool call.
+    Empty(Vec<u8>),
+}
+
+/// Reads frames until the attempt is clearly an answer, or until it ends.
+/// Reasoning alone does not count: a model can spend the whole output budget there.
+pub(super) async fn hold_until_answer(mut frames: ChatStream) -> Result<HeldReply, String> {
+    let mut held: Vec<u8> = Vec::new();
+    while let Some(chunk) = frames.next().await {
+        let bytes = chunk.map_err(|e| e.to_string())?;
+        held.extend_from_slice(&bytes);
+        let text = String::from_utf8_lossy(&held);
+        if sse_error(&text).is_some() || sse_has_answer(&text) {
+            let prefix = Bytes::from(held);
+            let rest = futures::stream::once(async move { Ok(prefix) }).chain(frames);
+            return Ok(HeldReply::Forward(rest.boxed()));
+        }
+    }
+    Ok(HeldReply::Empty(held))
+}
+
+fn sse_has_answer(sse: &str) -> bool {
+    let mut content = String::new();
+    let mut tools = false;
+    for line in sse.lines() {
+        let Some(data) = line.trim().strip_prefix("data:") else { continue };
+        let data = data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            continue;
+        }
+        let Ok(ev) = serde_json::from_str::<Value>(data) else { continue };
+        let delta = &ev["choices"][0]["delta"];
+        if let Some(t) = delta["content"].as_str() {
+            content.push_str(t);
+        }
+        if delta["tool_calls"].as_array().is_some_and(|a| !a.is_empty()) {
+            tools = true;
+        }
+    }
+    tools || content.chars().any(|c| !c.is_whitespace())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::stream;
+
+    fn frames(parts: &[&str]) -> ChatStream {
+        let owned: Vec<Result<Bytes, std::io::Error>> = parts.iter().map(|s| Ok(Bytes::from((*s).to_string()))).collect();
+        stream::iter(owned).boxed()
+    }
+
+    fn chunk(delta: Value, finish: Option<&str>) -> String {
+        format!("data: {}\n\n", json!({ "choices": [{ "delta": delta, "finish_reason": finish }] }))
+    }
+
+    #[tokio::test]
+    async fn reasoning_without_text_is_not_an_answer() {
+        let sse = frames(&[
+            &chunk(json!({ "role": "assistant", "content": "" }), None),
+            &chunk(json!({ "reasoning_content": "think hard" }), None),
+            &chunk(json!({}), Some("length")),
+            "data: [DONE]\n\n",
+        ]);
+        match hold_until_answer(sse).await.unwrap() {
+            HeldReply::Empty(b) => assert!(String::from_utf8_lossy(&b).contains("think hard")),
+            HeldReply::Forward(_) => panic!("reasoning-only stream should fail over"),
+        }
+    }
+
+    #[tokio::test]
+    async fn text_after_reasoning_is_forwarded() {
+        let sse = frames(&[
+            &chunk(json!({ "reasoning_content": "think" }), None),
+            &chunk(json!({ "content": "Hello" }), None),
+            &chunk(json!({}), Some("stop")),
+        ]);
+        let HeldReply::Forward(mut s) = hold_until_answer(sse).await.unwrap() else {
+            panic!("text should be kept");
+        };
+        let first = s.next().await.unwrap().unwrap();
+        let t = String::from_utf8_lossy(&first);
+        assert!(t.contains("think") && t.contains("Hello"), "{t}");
+        let rest = s.next().await.unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&rest).contains("stop"));
+    }
+
+    #[tokio::test]
+    async fn tool_call_without_text_is_an_answer() {
+        let sse = frames(&[&chunk(json!({ "tool_calls": [{ "index": 0, "function": { "name": "bash", "arguments": "" } }] }), None)]);
+        assert!(matches!(hold_until_answer(sse).await.unwrap(), HeldReply::Forward(_)));
+    }
 }
