@@ -432,6 +432,15 @@ Project-scoped task management backed by SQLite with DAG cycle detection, human 
 |---|---|
 | `GET /gateway/skills/local/scan` | Scan local agent skill directories (`~/.agents/skills`, `~/.claude/skills`, `~/.cursor/skills`, `~/.codex/skills`, `~/.gemini/antigravity/skills`, `~/.config/opencode/skills`, `~/.windsurf/skills`) with symlink + name deduplication |
 | `POST /gateway/skills/local/import` | Import selected local `SKILL.md` entries into `gateway.db` |
+| `GET /gateway/battles?limit=` | Saved `eay-battle` matches, newest first. `limit` defaults to 50, max 500. Each row is `{ id, mode, category, data, created_at }` |
+| `POST /gateway/battles` | `{"id":"btl_…","mode":"blind","category":"coding","data":{…}}`. `id` is optional; omit it to mint `btl_…`. `data` is the match JSON the arena stores |
+| `DELETE /gateway/battles/:id` | `{ "status": "deleted" }` or `"not_found"` |
+| `GET /gateway/elo` | `{ "ratings": [{ "fighter", "rating", "wins", "losses", "ties", "matches", "updated_at" }] }`, highest rating first. New fighters start at 1200 |
+| `POST /gateway/elo/match` | `{"fighter_a":"…","fighter_b":"…","outcome":"a"|"b"|"tie"|"both_bad"}`. Pairwise only; fighters must be distinct. `both_bad` records a loss for both and leaves ratings unchanged |
+| `DELETE /gateway/elo` | Clears every rating |
+| `GET /gateway/benchmarks?limit=` | Saved benchmark snapshots, newest first. `limit` defaults to 50, max 200 |
+| `POST /gateway/benchmarks` | `{"id":"…","suite_id":"…","name":"…","data":{…}}` |
+| `DELETE /gateway/benchmarks/:id` | `{ "status": "deleted" }` or `"not_found"` |
 | `GET /gateway/workspace/sessions` | List persistent `eay-workspace` UI chat sessions stored in SQLite |
 | `PUT /gateway/workspace/sessions/:id` | Upsert full workspace chat session state |
 | `DELETE /gateway/workspace/sessions/:id` | Delete a stored workspace chat session |

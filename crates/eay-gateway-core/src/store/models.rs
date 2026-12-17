@@ -13,7 +13,7 @@ pub struct UsageEntry<'a> {
     /// Part of `input_tokens` served from the provider's prompt cache.
     pub cached_tokens: i64,
     pub duration_ms: i64,
-    /// "success" or "error".
+    /// "success", "empty" (200 with no assistant text), or "error".
     pub status: &'a str,
     pub status_code: i64,
     pub error: Option<&'a str>,
