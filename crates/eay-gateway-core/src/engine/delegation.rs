@@ -209,6 +209,7 @@ impl GatewayEngine {
         web_search: bool,
         skills: &[String],
         cortex_off: bool,
+        redact_secrets: bool,
     ) -> String {
         let task = args["task"].as_str().unwrap_or("").trim();
         if task.is_empty() {
@@ -244,6 +245,7 @@ impl GatewayEngine {
             web_search,
             skills: skills.to_vec(),
             cortex_off,
+            redact_secrets,
             ..Default::default()
         };
         let root = self.activity.team_root(parent_run);

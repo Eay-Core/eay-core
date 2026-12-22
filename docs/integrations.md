@@ -140,7 +140,7 @@ Add these headers to any request; SDKs let you set default headers on the client
 | `x-eay-session-id: <id>` | The gateway remembers the conversation; send only new messages |
 | `x-eay-skills: rust,reviewer` | Adds saved [skills](api.md) to the system prompt |
 | `x-eay-mcp: *` (or server names) | Gives the model your MCP tools and runs them for it |
-| `x-eay-redact: true` | Strips API keys and tokens from messages before they leave |
+| `x-eay-redact: true` | Strips API keys and tokens from messages and tool results before they leave |
 | `x-eay-max-context-chars: 200000` | Drops the oldest messages beyond this size |
 | `x-eay-run-id: <id>` | Follow this request live on `GET /gateway/events` |
 

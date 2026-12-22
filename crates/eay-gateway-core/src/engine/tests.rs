@@ -624,6 +624,23 @@ mod guardrails_tests {
     }
 
     #[test]
+    fn redaction_leaves_ordinary_words_ending_in_sk_alone() {
+        let code = "task-runner-config disk-usage-monitor Risk-assessment-v2 multitask-scheduler ask-user-question";
+        let mut body = json!({ "messages": [{ "role": "tool", "content": code }] });
+        redact_secrets_in_body(&mut body);
+        assert_eq!(body["messages"][0]["content"], code);
+    }
+
+    #[test]
+    fn redacts_keys_glued_to_escapes_and_other_text() {
+        for before in ["\\n", "%3D", "\u{1b}[32m", "KEY=", "task-", "\\u003e"] {
+            let mut body = json!({ "messages": [{ "role": "tool", "content": format!("{before}sk-1234567890abcdef") }] });
+            redact_secrets_in_body(&mut body);
+            assert_eq!(body["messages"][0]["content"], format!("{before}sk-[REDACTED]"));
+        }
+    }
+
+    #[test]
     fn trims_old_messages_while_keeping_system_and_latest() {
         let mut body = json!({
             "messages": [

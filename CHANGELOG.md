@@ -2,6 +2,14 @@
 
 All notable changes to `eay-core` (formerly `eay-gateway`) are documented in this file.
 
+## [Unreleased]
+
+### Security
+- **`x-eay-redact` covers tool results**: output from tools the gateway runs (files, shell, MCP, web, subagents) is now masked before the next upstream turn, and subagents inherit the setting. Previously only the messages sent by the client were masked (#101).
+
+### Fixed
+- **Redaction no longer mangles ordinary words**: text such as `task-runner-config` or `disk-usage-monitor` is not mistaken for an `sk-` key.
+
 ## [0.18.1] - 2026-12-17
 
 ### Added
