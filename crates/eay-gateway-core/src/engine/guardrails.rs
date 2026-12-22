@@ -39,7 +39,8 @@ fn ends_a_word(before: &str, prefix: &str) -> bool {
     tail == "a" || WORD_STEMS.iter().any(|w| tail.ends_with(w))
 }
 
-fn redact_text(input: &str) -> String {
+/// Masks common API key and token formats in `input`.
+pub fn redact_text(input: &str) -> String {
     const PREFIXES: &[&str] = &["sk-proj-", "sk-ant-", "sk-", "ghp_", "gho_", "AIza", "AKIA", "xoxb-", "gw-sk-"];
     let mut out = String::with_capacity(input.len());
     let mut rest = input;

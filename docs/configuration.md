@@ -10,6 +10,7 @@
 | `--admin-token <T>` | `EAY_GATEWAY_ADMIN_TOKEN` | off | Full admin access token |
 | `--admin-read-token <T>` | `EAY_GATEWAY_ADMIN_READ_TOKEN` | off | Admin token that can only `GET` |
 | `--console-origin <O>` | `EAY_GATEWAY_CONSOLE_ORIGINS` | off | Browser origin(s), comma-separated, allowed to call the gateway (see below) |
+| | `EAY_GATEWAY_LOG` | `warn` | Log level on stderr: `off`, `error`, `warn`, `info`, `debug` or `trace` (see below) |
 | `--idle-exit <MIN>` | | off | Exit after MIN minutes with no HTTP requests |
 | `-V`, `--version` | | | Print the version |
 | `service install\|uninstall\|status` | | | Start at login (see [Getting started](getting-started.md#start-at-login)) |
@@ -33,6 +34,14 @@ before it can call `127.0.0.1`. If you expose the gateway beyond localhost, set 
 
 The older `NOTCHI_GATEWAY_HOST`, `NOTCHI_GATEWAY_PORT` and `NOTCHI_GATEWAY_DATA_DIR` names are
 still read when the `EAY_GATEWAY_*` ones are unset.
+
+## Logs
+
+Warnings and errors go to stderr: failed upstream attempts, MCP servers that do not answer, OAuth
+login errors, database problems. `EAY_GATEWAY_LOG=info` (or `debug`) shows more. The level applies to
+the gateway itself; HTTP libraries never log below `warn`, because their debug output can include
+request headers. Known API key formats and URL query strings are masked in every line. At `debug`, the
+output of local MCP servers is logged too, so check what they print before sharing such a log.
 
 ## Data folder
 

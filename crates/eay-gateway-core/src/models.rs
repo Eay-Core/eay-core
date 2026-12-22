@@ -232,7 +232,7 @@ pub async fn sync_stale_models(engine: &GatewayEngine) {
             continue;
         }
         if let Err(e) = sync_provider_models(engine, &id).await {
-            eprintln!("[GATEWAY MODELS] {id}: {e}");
+            tracing::warn!("[models] {id}: {e}");
         }
     }
 }

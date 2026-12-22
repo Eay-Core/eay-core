@@ -23,6 +23,7 @@ impl GatewayEngine {
                 media_req,
                 usage_tags,
                 opts.no_failover,
+                None,
             )
             .await?;
         team.settle_chat(&reply);

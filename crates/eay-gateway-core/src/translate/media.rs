@@ -122,7 +122,11 @@ pub fn normalize_text_documents(body: &mut Value) {
                     _ => text,
                 }
             };
+            let marker = part["cache_control"].take();
             *part = json!({ "type": "text", "text": decoded });
+            if marker.is_object() {
+                part["cache_control"] = marker;
+            }
         }
     }
 }

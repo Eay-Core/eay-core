@@ -97,11 +97,14 @@ const PRICES: &[(&str, f64, f64, f64)] = &[
     ("command-r", 0.15, 0.6, 0.03),
 ];
 
-/// Estimated USD for one request. `input` includes `cached`.
-pub fn cost(model: &str, input: i64, output: i64, cached: i64) -> f64 {
+/// Estimated USD for one request. `input` includes `cached` and `cache_write`, the tokens written to the
+/// prompt cache for (5 minutes, 1 hour). Anthropic bills those at 1.25x and 2x the input price; no other
+/// provider in the table reports cache writes.
+pub fn cost(model: &str, input: i64, output: i64, cached: i64, cache_write: (i64, i64)) -> f64 {
     let m = model.to_ascii_lowercase();
     let Some(&(_, inp, out, cache)) = PRICES.iter().find(|(id, ..)| m.contains(id)) else { return 0.0 };
-    let fresh = (input - cached).max(0) as f64;
+    let (short, hour) = cache_write;
+    let fresh = (input - cached - short - hour).max(0) as f64 + short as f64 * 1.25 + hour as f64 * 2.0;
     (fresh * inp + cached.max(0) as f64 * cache + output.max(0) as f64 * out) / 1e6
 }
 
@@ -111,29 +114,36 @@ mod tests {
 
     #[test]
     fn prices_known_models_per_million_tokens() {
-        assert!((cost("claude-sonnet-5-5", 1_000_000, 0, 0) - 2.0).abs() < 1e-9);
+        assert!((cost("claude-sonnet-5-5", 1_000_000, 0, 0, (0, 0)) - 2.0).abs() < 1e-9);
     }
 
     #[test]
     fn cached_input_uses_the_cache_price() {
-        assert!((cost("claude-sonnet-5-5", 1_000_000, 0, 1_000_000) - 0.2).abs() < 1e-9);
+        assert!((cost("claude-sonnet-5-5", 1_000_000, 0, 1_000_000, (0, 0)) - 0.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn cache_writes_cost_more_than_fresh_input() {
+        assert!((cost("claude-sonnet-5-5", 1_000_000, 0, 0, (1_000_000, 0)) - 2.5).abs() < 1e-9);
+        assert!((cost("claude-sonnet-5-5", 1_000_000, 0, 0, (0, 1_000_000)) - 4.0).abs() < 1e-9);
+        assert!((cost("claude-sonnet-5-5", 1_000_000, 0, 500_000, (400_000, 0)) - 1.3).abs() < 1e-9);
     }
 
     #[test]
     fn the_most_specific_id_wins() {
-        assert!((cost("gpt-5-mini", 0, 1_000_000, 0) - 2.0).abs() < 1e-9);
+        assert!((cost("gpt-5-mini", 0, 1_000_000, 0, (0, 0)) - 2.0).abs() < 1e-9);
     }
 
     #[test]
     fn unknown_models_cost_nothing() {
-        assert_eq!(cost("some-new-model", 1000, 1000, 0), 0.0);
+        assert_eq!(cost("some-new-model", 1000, 1000, 0, (0, 0)), 0.0);
     }
 
     #[test]
     fn prices_gemini_minimax_nemotron_and_glm_models() {
-        assert!(cost("antigravity/gemini-3.8-flash-medium", 1_000_000, 500_000, 0) > 1.0);
-        assert!(cost("minimax-code-global/MiniMax-M2.5", 1_000_000, 500_000, 0) > 0.5);
-        assert!(cost("nvidia/nvidia/nemotron-3-super", 1_000_000, 500_000, 0) > 0.3);
-        assert!(cost("zai/glm-5", 1_000_000, 500_000, 0) > 1.0);
+        assert!(cost("antigravity/gemini-3.8-flash-medium", 1_000_000, 500_000, 0, (0, 0)) > 1.0);
+        assert!(cost("minimax-code-global/MiniMax-M2.5", 1_000_000, 500_000, 0, (0, 0)) > 0.5);
+        assert!(cost("nvidia/nvidia/nemotron-3-super", 1_000_000, 500_000, 0, (0, 0)) > 0.3);
+        assert!(cost("zai/glm-5", 1_000_000, 500_000, 0, (0, 0)) > 1.0);
     }
 }

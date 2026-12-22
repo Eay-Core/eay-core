@@ -21,8 +21,9 @@ pub use sse::{aggregate_sse, SseToOpenAi};
 use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Drops fields only the gateway adds (Claude thinking replay) before a body is sent as-is to an
-/// OpenAI-compatible upstream; strict providers reject unknown fields. Client fields are kept.
+/// Drops fields only the gateway adds (Claude thinking replay) and Claude cache markers before a body is
+/// sent as-is to an OpenAI-compatible upstream; strict providers reject unknown fields. Other client
+/// fields are kept.
 pub fn strip_gateway_fields(body: &mut Value) {
     if let Some(o) = body.as_object_mut() {
         o.remove("thinking_budget_tokens");
@@ -31,6 +32,25 @@ pub fn strip_gateway_fields(body: &mut Value) {
         if let Some(o) = m.as_object_mut() {
             o.remove("thinking_blocks");
         }
+        strip_cache_markers(m);
+    }
+    body.get_mut("tools").and_then(|t| t.as_array_mut()).into_iter().flatten().for_each(remove_cache_control);
+}
+
+fn remove_cache_control(v: &mut Value) {
+    if let Some(o) = v.as_object_mut() {
+        o.remove("cache_control");
+    }
+}
+
+/// Removes Claude cache markers from one OpenAI-style message.
+pub fn strip_cache_markers(message: &mut Value) {
+    remove_cache_control(message);
+    if let Some(o) = message.as_object_mut() {
+        o.remove("system_blocks");
+    }
+    for list in ["content", "tool_calls"] {
+        message.get_mut(list).and_then(|l| l.as_array_mut()).into_iter().flatten().for_each(remove_cache_control);
     }
 }
 
@@ -96,7 +116,7 @@ pub(super) fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-pub(super) fn extract_text(content: &Value) -> String {
+pub(crate) fn extract_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(arr) => {

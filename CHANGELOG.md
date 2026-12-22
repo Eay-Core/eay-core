@@ -4,10 +4,24 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-22
+
 ### Security
 - **`x-eay-redact` covers tool results**: output from tools the gateway runs (files, shell, MCP, web, subagents) is now masked before the next upstream turn, and subagents inherit the setting. Previously only the messages sent by the client were masked (#101).
 
+### Added
+- **Streaming with gateway tools**: with `stream: true`, assistant text now arrives while the model writes it, also between tool rounds, instead of in one chunk at the end. Gateway-run tool calls and rejected research drafts are not shown (#100).
+- **Logs on stderr**: the binary now prints warnings and errors. Set the level with `EAY_GATEWAY_LOG`. API keys and URL queries are masked (#99).
+
+### Changed
+- **Sessions keep the whole conversation**: messages beyond the latest 40 are no longer deleted and stay readable in `GET /gateway/sessions/:id`. The prompt gets a recent window cut at a turn boundary, plus a note about the omitted part. Existing sessions are moved to the new `session_messages` table on first start; an older gateway opened on the same database afterwards does not see their messages (#102).
+- **`cache_control` is only sent to Claude**: OpenAI-compatible upstreams no longer receive it, including aggregators that serve Claude models.
+- **Core crate API**: `UsageEntry` has a new field `cache_write_tokens`, and `pricing::cost` takes the cache writes as its last argument.
+
 ### Fixed
+- **Claude prompt caching**: `cache_control` from `/v1/messages` reaches Claude upstreams, requests without markers get breakpoints, and cache writes are priced apart from fresh input (#97).
+- **Timed-out commands leave nothing running**: the project terminal and `run_command` stop the whole process group on timeout or when the request is dropped (#98).
+- **Session transcripts** in `.eay/sessions` are written once per turn, not twice (#103).
 - **Redaction no longer mangles ordinary words**: text such as `task-runner-config` or `disk-usage-monitor` is not mistaken for an `sk-` key.
 
 ## [0.18.1] - 2026-12-17

@@ -13,6 +13,9 @@ OpenAI Chat Completions request: `model`, `messages` (text, `image_url` / `input
 
 - `stream: true`: server-sent `chat.completion.chunk` events ending with `data: [DONE]`
 - `stream: false`: a single `chat.completion` with `usage`
+- With gateway-run tools and `stream: true`, assistant text is sent while the model writes it, including
+  what it says between tool rounds. Tool calls the gateway runs itself are not shown. An error after the
+  first text arrives as a `data: {"error": …}` event, because the status was already sent.
 
 Responses come back in OpenAI format whatever the upstream speaks. When every attempt fails the
 status is **502** with the last upstream error in the message.
@@ -39,6 +42,10 @@ requires for tool use with thinking. Session memory stores answers, not reasonin
 ### `POST /v1/messages`
 
 Anthropic-native Messages endpoint (used by Claude Code CLI and Anthropic SDKs). Translates requests (`system`, `messages` with text/images/PDFs/`tool_use`/`tool_result`, `tools`, `stream`) and returns Anthropic-format JSON or SSE (`message_start`, `content_block_delta`, `message_stop`). Bare Claude model ids automatically resolve to your connected `claude` OAuth or `anthropic` provider (or fall back to `auto`). `thinking` (Claude Code's "think hard") works with every provider; see [Thinking and reasoning effort](#thinking-and-reasoning-effort). Also served at `/gateway/v1/messages`.
+
+Prompt caching: `cache_control` markers (with `ttl`) are passed on to Claude upstreams. A request without
+any gets breakpoints on its tools, system prompt, previous turn and latest turn. Other upstreams never
+receive the field.
 
 ### `POST /v1/responses`
 
@@ -92,7 +99,7 @@ Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/
 | `x-eay-skills` | Comma-separated skill names (or `*` for all enabled gateway skills) to inject into the system prompt (alternative to `model+skill` suffix) |
 | `x-eay-tool-mode` | Override gateway tool execution mode for this request: `all`, `read_only`, or `none` (works on `auto`, single models, and agents) |
 | `x-eay-approval` | Override gateway tool approval policy for this request: `auto`, `manual_for_writes`, or `manual` |
-| `x-eay-session-id` | Works with streaming and non-streaming requests. Persist and replay conversation history for this session id in SQLite. Sessions are private to the caller: each virtual key (and the no-key local caller) has its own namespace, so the same id under two keys is two different sessions |
+| `x-eay-session-id` | Works with streaming and non-streaming requests. Persist and replay conversation history for this session id in SQLite. Sessions are private to the caller: each virtual key (and the no-key local caller) has its own namespace, so the same id under two keys is two different sessions. The whole conversation is stored. The prompt gets the latest 40-59 messages, cut at a turn boundary, after a note that lists the user's latest requests from the omitted part |
 | `x-eay-project` | Run this request in a project (`prj_…`): the project's instructions are added as a system prompt, and the request, its subagents and their usage belong to the project. With a session id, the session is bound to the project on first use; sending a different project for that session later is `409`. A key linked to a project always uses that project, and naming another one is `403` |
 | `x-eay-team` | Use this roster. Send the team id (`tm_…`), or its name when exactly one team has that name. The speaker must be one of its agents (`model: agent/<lead>`), and `eay_delegate` may name only the other members. Sent with a session id, the session stores the team id. Renaming the team does not drop the chat. A new session id starts an empty chat on the same roster. Two sessions may use one roster and do not share messages |
 | `x-eay-run-id` | Your own id for this request (≤64 chars, `[A-Za-z0-9_-]`), so you can follow it on `/gateway/events` |
@@ -149,7 +156,7 @@ customer id, a tenant) and is stored as you send it.
 | `GET /gateway/projects/:id/changes` | Git working tree changes (`status`, `added`, `removed`, `staged`) plus branch and ahead/behind counts |
 | `GET /gateway/projects/:id/diff?path=` | Unified Git diff for one file or the whole project |
 | `POST /gateway/projects/:id/git` | Git actions inside `root`: `stage`, `unstage`, `discard`, `commit`, `pull`, `push`, `branches`, `checkout`, `create_branch`, `log`, `show_commit`, `stash`, `stash_pop`, `stash_list`, `diff_summary` |
-| `POST /gateway/projects/:id/terminal` | `{"command":"npm test","cwd":"."}`: run a shell command confined to `root` with stateful `cd` tracking |
+| `POST /gateway/projects/:id/terminal` | `{"command":"npm test","cwd":"."}`: run a shell command confined to `root` with stateful `cd` tracking. On timeout or when the request is dropped, everything the command started is killed (on Windows, a child whose parent already exited can survive) |
 | `GET /gateway/projects/:id/pty?cols=&rows=&cwd=` | WebSocket: interactive login shell (real PTY) started in `root`. Send `{"type":"input","data"}` / `{"type":"resize","cols","rows"}`; receives binary output and a final `{"type":"exit","code"}`. Browsers pass the admin token as `?admin_token=` |
 | `GET /gateway/workspace/sessions` · `PUT`/`DELETE /gateway/workspace/sessions/:id` | eay-workspace chat sessions (full UI state as JSON; body `id` must match the URL) |
 | `GET /gateway/workspace/prefs` · `PUT /gateway/workspace/prefs/:key` | eay-workspace user preferences as `{ key: JSON }` (project order, prompt templates, agent characters, custom themes) |

@@ -90,13 +90,14 @@ One SQLite file, `gateway.db`:
 |---|---|
 | `providers` | API-key providers: encrypted main key, base URL, enabled, custom models, synced models + time, last check |
 | `accounts` | Subscription accounts and extra API keys: provider, label, email, encrypted credential JSON, order, enabled, last error |
-| `usage` | One row per upstream attempt (a failed failover is its own row): provider, model, tokens (input, output, cached), estimated cost, duration, status, virtual key, `agent` (saved name or worker role), `team` (roster id). `GET /gateway/usage` omits cached tokens and cost; analytics returns them and groups `agents` and `teams` |
+| `usage` | One row per upstream attempt (a failed failover is its own row): provider, model, tokens (input, output, cached, cache writes), estimated cost, duration, status, virtual key, `agent` (saved name or worker role), `team` (roster id). `GET /gateway/usage` omits cached tokens and cost; analytics returns them and groups `agents` and `teams` |
 | `keys` | Virtual keys: SHA-256 of the secret, limits, budgets (`max_tokens_budget`, `max_cost_usd`), `max_concurrent`, `default_skills`, `tool_policy`, totals |
 | `combos` | Combo name → JSON list of targets |
 | `skills` | Context/Skill presets: name, description, prompt, enabled |
 | `agents` | Agent profiles: description, model, skills, personality, temperature, max_tokens, `tool_policy`, `mcp` |
 | `teams` | Rosters: id (`tm_…`), name (a label, not unique), lead, members |
 | `sessions` | Conversation memory: `key:<key-id>:<session>` for virtual keys, `local:<session>` without a key. `team` stores a roster id |
+| `session_messages` | One row per message of a session, in order. Older databases move here from the JSON in `sessions.messages` on first start |
 | `projects` | Projects: name, instructions, root folder, app metadata (JSON). Keys, teams, sessions and usage carry a `project` column |
 | `tasks`, `task_dependencies`, `task_comments`, `task_runs` | Project-scoped tickets with monotonic keys (`EAY-1`), DAG blocker edges (BFS cycle-checked), human/agent comments, execution history, and optional GitHub Issue sync links |
 | `workspace_sessions` | Persistent `eay-workspace` UI chat sessions, canvas artifacts, and branch lineage |

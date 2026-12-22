@@ -1,3 +1,4 @@
+mod logging;
 mod service;
 
 use axum::{routing::get, Json};
@@ -80,7 +81,7 @@ fn parse_args() -> Result<Config, String> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  -V, --version          Print version\n  -h, --help             Print help\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)",
+                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  -V, --version          Print version\n  -h, --help             Print help\n\nENVIRONMENT:\n  EAY_GATEWAY_LOG        Log level on stderr: off, error, warn (default), info, debug, trace\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -180,6 +181,11 @@ async fn main() {
             std::process::exit(2);
         }
     };
+
+    if let Err(e) = logging::init(env_var("LOG").as_deref()) {
+        eprintln!("error: {e}");
+        std::process::exit(2);
+    }
 
     let addr: SocketAddr = match format!("{}:{}", cfg.host, cfg.port).parse() {
         Ok(a) => a,
