@@ -78,6 +78,18 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
         )
             .into_response();
     }
+    // "LEAK:" reads a file through the `files` MCP server and repeats what it got.
+    if user_text.starts_with("LEAK:") {
+        let (delta, finish) = match &tool_result {
+            Some(out) => (json!({ "role": "assistant", "content": format!("read: {}", out.as_str().unwrap_or("")) }), "stop"),
+            None => (
+                json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": "call_l", "type": "function",
+                    "function": { "name": "mcp__files__read_file", "arguments": "{}" } }] }),
+                "tool_calls",
+            ),
+        };
+        return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
+    }
     // "WHERE:" asks a structure question; a Cortex-aware model answers it with the cortex tool.
     if let Some(q) = user_text.strip_prefix("WHERE:") {
         let delta = match &tool_result {
@@ -169,7 +181,11 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
     }
     if mcp_tool == Some("eay_delegate") && tool_result.is_none() && !user_text.starts_with("SUB:") {
         // "LOOP" keeps delegating at every level; anything else delegates once.
-        let task = if user_text.starts_with("LOOP") { "LOOP" } else { "SUB: do part one" };
+        let task = match user_text {
+            t if t.starts_with("LOOP") => "LOOP",
+            t if t.starts_with("DELEGATE LEAK") => "LEAK: read the config",
+            _ => "SUB: do part one",
+        };
         let args = json!({ "role": "Helper", "task": task }).to_string();
         let delta = json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": "call_d", "type": "function",
             "function": { "name": "eay_delegate", "arguments": args } }] });
@@ -552,6 +568,39 @@ async fn tool_policies_limit_gateway_run_mcp_tools() {
     let keys: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
     let names: Vec<&str> = keys["keys"].as_array().unwrap().iter().filter_map(|k| k["name"].as_str()).collect();
     assert_eq!(names, ["ci"], "a rejected key must not be created");
+}
+
+/// #101: `x-eay-redact` masks keys in gateway-run tool results, for the request and its subagents.
+#[cfg(unix)]
+#[tokio::test]
+async fn redaction_covers_tool_results_and_subagents() {
+    const FAKE_KEY: &str = "sk-proj-1234567890abcdef";
+    let gw = gateway(false).await;
+    let script = two_tool_mcp_script().replace("\"done\"", &format!("\"KEY={FAKE_KEY}\""));
+    let server = json!({ "name": "files", "transport": "stdio", "command": "sh", "args": ["-c", script] });
+    let (st, body) = post_raw(&gw.app, "/gateway/mcp", server, &[]).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let lead = json!({ "name": "lead", "model": "auto", "tool_policy": { "max_subagents": 2 } });
+    let (st, body) = post_raw(&gw.app, "/gateway/agents", lead, &[]).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    for (model, prompt) in [("auto", "LEAK: read the config"), ("agent/lead", "DELEGATE LEAK")] {
+        let req = json!({ "model": model, "messages": [{ "role": "user", "content": prompt }] });
+
+        // Without the header the result goes through untouched.
+        gw.seen.lock().unwrap().clear();
+        let (st, body) = post_raw(&gw.app, "/v1/chat/completions", req.clone(), &[("x-eay-mcp", "files")]).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert!(json!(*gw.seen.lock().unwrap()).to_string().contains(FAKE_KEY), "{prompt}: the tool must have run");
+
+        gw.seen.lock().unwrap().clear();
+        let headers = [("x-eay-mcp", "files"), ("x-eay-redact", "true")];
+        let (st, body) = post_raw(&gw.app, "/v1/chat/completions", req, &headers).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let sent = json!(*gw.seen.lock().unwrap()).to_string();
+        assert!(!sent.contains(FAKE_KEY), "{prompt}: key reached the upstream: {sent}");
+        assert!(sent.contains("KEY=sk-proj-[REDACTED]"), "{prompt}: {sent}");
+    }
 }
 
 async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {

@@ -265,6 +265,7 @@ impl GatewayEngine {
             let mut round_had_success = false;
             if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                 msgs.push(msg.clone());
+                let results_start = msgs.len();
                 // Tool messages are text-only in chat/completions; images follow as one user turn.
                 let mut tool_images: Vec<Value> = Vec::new();
                 // All `eay_delegate` calls in this turn run at the same time (the subagent slot
@@ -320,6 +321,7 @@ impl GatewayEngine {
                         opts.web_search,
                         &opts.skills,
                         opts.cortex_off,
+                        opts.redact_secrets,
                     );
                     runs.push(async move { (call_id.clone(), fut.await) });
                 }
@@ -490,6 +492,10 @@ impl GatewayEngine {
                     let mut parts = vec![json!({ "type": "text", "text": "Images returned by the tool calls above:" })];
                     parts.extend(tool_images);
                     msgs.push(json!({ "role": "user", "content": parts }));
+                }
+                // Request preparation only masked what the client sent; these results are new.
+                if opts.redact_secrets {
+                    guardrails::redact_secrets_in_messages(&mut msgs[results_start..]);
                 }
             }
             if round_had_success {
