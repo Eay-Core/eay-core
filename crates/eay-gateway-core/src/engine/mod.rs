@@ -30,6 +30,7 @@ pub struct ChatOptions {
     pub skills: Vec<String>,
     pub session_id: Option<String>,
     pub max_context_chars: usize,
+    /// `x-eay-redact`: mask known key patterns in messages and tool results sent upstream. Inherited by subagents.
     pub redact_secrets: bool,
     pub mcp_servers: Vec<String>,
     /// The caller may start local MCP servers (a loopback request, or a parent run that could).

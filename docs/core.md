@@ -109,7 +109,7 @@ recorded. `session_storage_id(key, sid)` returns the session key (`key:<id>:<sid
 |---|---|
 | `skills`, `session_id` | Skill presets to inject; conversation memory id |
 | `max_context_chars` | Trim older non-system messages above this size (`0` = off) |
-| `redact_secrets` | Mask `sk-…`, `sk-ant-…`, `ghp_…`, `AIza…`, `AKIA…`, `xoxb-…`, `gw-sk-…` in user messages |
+| `redact_secrets` | Mask `sk-…`, `sk-ant-…`, `ghp_…`, `AIza…`, `AKIA…`, `xoxb-…`, `gw-sk-…` in messages and gateway-run tool results; inherited by subagents |
 | `mcp_servers`, `mcp_allowed` | Gateway-run MCP servers; whether local (stdio) MCP may start (loopback callers only) |
 | `team`, `team_members`, `project` | `x-eay-team` roster, `x-eay-project` (a key bound to a project overrides it) |
 | `run_id`, `agent_label`, `inherited_policy`, `depth` | Set for subagents; a child never gets more than its parent |

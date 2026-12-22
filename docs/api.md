@@ -97,7 +97,7 @@ Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/
 | `x-eay-team` | Use this roster. Send the team id (`tm_…`), or its name when exactly one team has that name. The speaker must be one of its agents (`model: agent/<lead>`), and `eay_delegate` may name only the other members. Sent with a session id, the session stores the team id. Renaming the team does not drop the chat. A new session id starts an empty chat on the same roster. Two sessions may use one roster and do not share messages |
 | `x-eay-run-id` | Your own id for this request (≤64 chars, `[A-Za-z0-9_-]`), so you can follow it on `/gateway/events` |
 | `x-eay-max-context-chars` | Trim older non-system messages when total characters exceed this limit |
-| `x-eay-redact` | Set to `true` or `1` to redact common API keys/tokens in user messages before forwarding upstream |
+| `x-eay-redact` | Set to `true` or `1` to redact common API keys/tokens in messages and in the results of gateway-run tools (subagents included) before forwarding upstream. System prompts are not masked |
 | `x-eay-mcp` | Comma-separated external MCP server names (or `*` for all enabled) to attach and execute MCP tools automatically |
 | `x-eay-web-search` | Set to `true` or `1` to attach built-in `eay_web` (`web_search` & `web_fetch`) tools and current-date context for live web & deep search |
 

@@ -1,8 +1,14 @@
 use serde_json::{json, Value};
 
-/// Masks common leaked API keys/tokens in user messages before forwarding upstream.
+/// Masks common leaked API keys/tokens in non-system messages before forwarding upstream.
 pub fn redact_secrets_in_body(body: &mut Value) {
-    let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else { return };
+    if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+        redact_secrets_in_messages(msgs);
+    }
+}
+
+/// Same masking for messages added after request preparation (tool results in the tool loop).
+pub fn redact_secrets_in_messages(msgs: &mut [Value]) {
     for m in msgs {
         if m["role"] == "system" || m["role"] == "developer" {
             continue;
@@ -21,6 +27,18 @@ pub fn redact_secrets_in_body(body: &mut Value) {
     }
 }
 
+/// True when `sk-` is just the end of an ordinary word (`task-runner`, `disk-usage`). Tool results are
+/// full of those, and masking them would corrupt the code the model reads. Only known words are
+/// exempt, so a key glued to other text (`\nsk-…`, `%3Dsk-…`, ANSI codes) is still masked.
+fn ends_a_word(before: &str, prefix: &str) -> bool {
+    const WORD_STEMS: &[&str] = &["ta", "di", "ri", "de", "ma", "fla", "kio"];
+    if !prefix.starts_with("sk-") {
+        return false;
+    }
+    let tail = before.rsplit(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_ascii_lowercase();
+    tail == "a" || WORD_STEMS.iter().any(|w| tail.ends_with(w))
+}
+
 fn redact_text(input: &str) -> String {
     const PREFIXES: &[&str] = &["sk-proj-", "sk-ant-", "sk-", "ghp_", "gho_", "AIza", "AKIA", "xoxb-", "gw-sk-"];
     let mut out = String::with_capacity(input.len());
@@ -34,7 +52,7 @@ fn redact_text(input: &str) -> String {
         out.push_str(&rest[..idx]);
         let after = &rest[idx..];
         let tok_len = after.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').unwrap_or(after.len());
-        if tok_len >= prefix.len() + 8 {
+        if tok_len >= prefix.len() + 8 && !ends_a_word(&out, prefix) {
             out.push_str(prefix);
             out.push_str("[REDACTED]");
             rest = &after[tok_len..];
