@@ -3,54 +3,111 @@ use super::media::{extract_file_part, extract_image_part, infer_mime, parse_data
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+/// Copies the client's `cache_control` markers onto the blocks built for Claude. Other providers that
+/// speak the Anthropic format never get the field.
+struct CacheMarkers {
+    claude: bool,
+    found: bool,
+}
+
+impl CacheMarkers {
+    fn carry(&mut self, from: &Value, block: &mut Value) {
+        if self.claude && from["cache_control"].is_object() {
+            block["cache_control"] = from["cache_control"].clone();
+            self.found = true;
+        }
+    }
+}
+
+/// Marks the last block Claude accepts a cache breakpoint on (not thinking, not empty text).
+fn mark_last_block(blocks: Option<&mut Value>) {
+    let markable = |b: &&mut Value| match b["type"].as_str() {
+        Some("text") => b["text"].as_str().is_some_and(|t| !t.is_empty()),
+        Some("thinking" | "redacted_thinking") => false,
+        _ => true,
+    };
+    if let Some(b) = blocks.and_then(|b| b.as_array_mut()).and_then(|a| a.iter_mut().rev().find(markable)) {
+        b["cache_control"] = json!({ "type": "ephemeral" });
+    }
+}
+
+/// Breakpoints for a request that brought none: tools, system, the end of the previous request and the
+/// end of this one. That is Anthropic's limit of four per request.
+fn add_cache_breakpoints(out: &mut Value) {
+    mark_last_block(out.get_mut("tools"));
+    mark_last_block(out.get_mut("system"));
+    let Some(turns) = out["messages"].as_array_mut().filter(|t| !t.is_empty()) else { return };
+    let last = turns.len() - 1;
+    if let Some(previous) = turns.iter().rposition(|t| t["role"] == "assistant").and_then(|i| i.checked_sub(1)) {
+        mark_last_block(turns[previous].get_mut("content"));
+    }
+    mark_last_block(turns[last].get_mut("content"));
+}
+
 pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
-    let mut system_parts = Vec::new();
+    let mut cache = CacheMarkers { claude: model.to_ascii_lowercase().contains("claude"), found: false };
+    let mut system_blocks: Vec<Value> = Vec::new();
     let mut turns = Vec::new();
 
     if let Some(messages) = body.get("messages").and_then(|m| m.as_array()) {
         for m in messages {
             let role = m.get("role").and_then(|r| r.as_str()).unwrap_or("");
             if role == "system" || role == "developer" {
+                // `/v1/messages` keeps the client's own blocks next to the joined text.
+                let parts = m["system_blocks"].as_array().or(m["content"].as_array()).filter(|_| cache.claude);
+                if let Some(parts) = parts.filter(|p| p.iter().any(|b| b["cache_control"].is_object())) {
+                    for p in parts {
+                        if let Some(t) = p["text"].as_str().filter(|t| !t.is_empty()) {
+                            let mut block = json!({ "type": "text", "text": t });
+                            cache.carry(p, &mut block);
+                            system_blocks.push(block);
+                        }
+                    }
+                    continue;
+                }
                 let txt = extract_text(m.get("content").unwrap_or(&Value::Null));
                 if !txt.is_empty() {
-                    system_parts.push(txt);
+                    system_blocks.push(json!({ "type": "text", "text": txt }));
                 }
                 continue;
             }
             if role == "tool" {
-                turns.push(json!({
-                    "role": "user",
-                    "content": [{
-                        "type": "tool_result",
-                        "tool_use_id": m.get("tool_call_id").and_then(|t| t.as_str()).unwrap_or(""),
-                        "content": extract_text(m.get("content").unwrap_or(&Value::Null)),
-                    }]
-                }));
+                let mut block = json!({
+                    "type": "tool_result",
+                    "tool_use_id": m.get("tool_call_id").and_then(|t| t.as_str()).unwrap_or(""),
+                    "content": extract_text(m.get("content").unwrap_or(&Value::Null)),
+                });
+                cache.carry(m, &mut block);
+                turns.push(json!({ "role": "user", "content": [block] }));
             } else if role == "assistant" {
                 // Signed thinking from an earlier Claude turn must come first, unchanged.
                 let mut blocks: Vec<Value> = m["thinking_blocks"].as_array().cloned().unwrap_or_default();
                 let txt = extract_text(m.get("content").unwrap_or(&Value::Null));
                 if !txt.is_empty() {
-                    blocks.push(json!({ "type": "text", "text": txt }));
+                    let mut block = json!({ "type": "text", "text": txt });
+                    cache.carry(m, &mut block);
+                    blocks.push(block);
                 }
                 if let Some(calls) = m.get("tool_calls").and_then(|t| t.as_array()) {
                     for c in calls {
                         let fn_obj = c.get("function").cloned().unwrap_or(json!({}));
                         let args_str = fn_obj.get("arguments").and_then(|a| a.as_str()).unwrap_or("{}");
                         let args_val: Value = serde_json::from_str(args_str).unwrap_or(json!({}));
-                        blocks.push(json!({
+                        let mut block = json!({
                             "type": "tool_use",
                             "id": c.get("id").and_then(|i| i.as_str()).unwrap_or(&format!("toolu_{}", Uuid::new_v4().simple())),
                             "name": fn_obj.get("name").and_then(|n| n.as_str()).unwrap_or(""),
                             "input": args_val,
-                        }));
+                        });
+                        cache.carry(c, &mut block);
+                        blocks.push(block);
                     }
                 }
                 turns.push(json!({ "role": "assistant", "content": blocks }));
             } else {
                 turns.push(json!({
                     "role": "user",
-                    "content": anthropic_user_blocks(m.get("content").unwrap_or(&Value::Null)),
+                    "content": anthropic_user_blocks(m.get("content").unwrap_or(&Value::Null), &mut cache),
                 }));
             }
         }
@@ -70,8 +127,11 @@ pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
         "max_tokens": max_tokens,
     });
 
-    if !system_parts.is_empty() {
-        out["system"] = json!(system_parts.join("\n\n"));
+    if cache.found && !system_blocks.is_empty() {
+        out["system"] = json!(system_blocks);
+    } else if !system_blocks.is_empty() {
+        let joined = system_blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+        out["system"] = json!(joined);
     }
     if let Some(b) = thinking_budget {
         out["thinking"] = json!({ "type": "enabled", "budget_tokens": b });
@@ -83,15 +143,25 @@ pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
         let mut anthropic_tools = Vec::new();
         for t in tools {
             if let Some(fn_obj) = t.get("function") {
-                anthropic_tools.push(json!({
+                let mut tool = json!({
                     "name": fn_obj.get("name").unwrap_or(&json!("")),
                     "description": fn_obj.get("description").unwrap_or(&json!("")),
                     "input_schema": fn_obj.get("parameters").unwrap_or(&json!({"type": "object", "properties": {}})),
-                }));
+                });
+                cache.carry(t, &mut tool);
+                anthropic_tools.push(tool);
             }
         }
         if !anthropic_tools.is_empty() {
             out["tools"] = Value::Array(anthropic_tools);
+        }
+    }
+    if cache.claude {
+        if let Some(text) = out["system"].as_str().map(String::from) {
+            out["system"] = json!([{ "type": "text", "text": text }]);
+        }
+        if !cache.found {
+            add_cache_breakpoints(&mut out);
         }
     }
 
@@ -104,20 +174,23 @@ pub const CLAUDE_CODE_SYSTEM: &str = "You are Claude Code, Anthropic's official 
 pub fn openai_to_claude_oauth(body: &Value, model: &str) -> Value {
     let mut out = openai_to_anthropic(body, model);
     let mut system = vec![json!({ "type": "text", "text": CLAUDE_CODE_SYSTEM })];
-    if let Some(sys) = out.get("system").and_then(|v| v.as_str()) {
-        system.push(json!({ "type": "text", "text": sys }));
+    match out.get("system") {
+        Some(Value::String(sys)) => system.push(json!({ "type": "text", "text": sys })),
+        Some(Value::Array(blocks)) => system.extend(blocks.iter().cloned()),
+        _ => {}
     }
     out["system"] = json!(system);
     out["stream"] = json!(true);
     out
 }
 
-fn anthropic_user_blocks(content: &Value) -> Vec<Value> {
+fn anthropic_user_blocks(content: &Value, cache: &mut CacheMarkers) -> Vec<Value> {
     let mut blocks = Vec::new();
     match content {
         Value::String(t) => blocks.push(json!({ "type": "text", "text": t })),
         Value::Array(parts) => {
             for p in parts {
+                let built = blocks.len();
                 if let Some(t) = p.as_str() {
                     blocks.push(json!({ "type": "text", "text": t }));
                 } else if matches!(p["type"].as_str(), Some("text" | "input_text")) {
@@ -155,6 +228,9 @@ fn anthropic_user_blocks(content: &Value) -> Vec<Value> {
                         }));
                     }
                 }
+                if let Some(block) = blocks.get_mut(built) {
+                    cache.carry(p, block);
+                }
             }
         }
         _ => {}
@@ -165,6 +241,14 @@ fn anthropic_user_blocks(content: &Value) -> Vec<Value> {
     blocks
 }
 
+/// Keeps a client block's `cache_control` on its OpenAI-style counterpart (see [`super::strip_gateway_fields`]).
+fn with_marker(mut to: Value, from: &Value) -> Value {
+    if from["cache_control"].is_object() {
+        to["cache_control"] = from["cache_control"].clone();
+    }
+    to
+}
+
 /// Converts an Anthropic `/v1/messages` request body into OpenAI `/v1/chat/completions` format.
 pub fn anthropic_to_openai(body: &Value) -> Value {
     let mut messages = Vec::new();
@@ -173,7 +257,11 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
         Value::Array(arr) => {
             let txt: Vec<&str> = arr.iter().filter_map(|b| b["text"].as_str()).collect();
             if !txt.is_empty() {
-                messages.push(json!({ "role": "system", "content": txt.join("\n\n") }));
+                let mut msg = json!({ "role": "system", "content": txt.join("\n\n") });
+                if arr.iter().any(|b| b["cache_control"].is_object()) {
+                    msg["system_blocks"] = json!(arr);
+                }
+                messages.push(msg);
             }
         }
         _ => {}
@@ -185,25 +273,32 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
             Value::String(s) => messages.push(json!({ "role": role, "content": s })),
             Value::Array(blocks) if role == "assistant" => {
                 let mut text = String::new();
+                let mut text_cache = &Value::Null;
                 let mut tool_calls = Vec::new();
                 let mut thinking: Vec<Value> = Vec::new();
                 for b in blocks {
                     match b["type"].as_str().unwrap_or("") {
-                        "text" => text.push_str(b["text"].as_str().unwrap_or("")),
+                        "text" => {
+                            text.push_str(b["text"].as_str().unwrap_or(""));
+                            if b["cache_control"].is_object() {
+                                text_cache = b;
+                            }
+                        }
                         // Claude must get its signed thinking back with the tool calls it made.
                         "thinking" | "redacted_thinking" => thinking.push(b.clone()),
                         "tool_use" => {
                             let args = serde_json::to_string(&b["input"]).unwrap_or_else(|_| "{}".into());
-                            tool_calls.push(json!({
+                            let call = json!({
                                 "id": b["id"].as_str().unwrap_or(""),
                                 "type": "function",
                                 "function": { "name": b["name"].as_str().unwrap_or(""), "arguments": args },
-                            }));
+                            });
+                            tool_calls.push(with_marker(call, b));
                         }
                         _ => {}
                     }
                 }
-                let mut msg = json!({ "role": "assistant", "content": text });
+                let mut msg = with_marker(json!({ "role": "assistant", "content": text }), text_cache);
                 if !tool_calls.is_empty() {
                     msg["tool_calls"] = Value::Array(tool_calls);
                 }
@@ -216,7 +311,7 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
                 let mut user_parts = Vec::new();
                 for b in blocks {
                     match b["type"].as_str().unwrap_or("") {
-                        "text" => user_parts.push(json!({ "type": "text", "text": b["text"].as_str().unwrap_or("") })),
+                        "text" => user_parts.push(with_marker(json!({ "type": "text", "text": b["text"].as_str().unwrap_or("") }), b)),
                         "image" => {
                             let src = &b["source"];
                             let url = if src["type"] == "base64" {
@@ -229,7 +324,7 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
                                 src["url"].as_str().unwrap_or("").to_string()
                             };
                             if !url.is_empty() {
-                                user_parts.push(json!({ "type": "image_url", "image_url": { "url": url } }));
+                                user_parts.push(with_marker(json!({ "type": "image_url", "image_url": { "url": url } }), b));
                             }
                         }
                         "document" => {
@@ -240,9 +335,9 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
                                     src["media_type"].as_str().unwrap_or("application/pdf"),
                                     src["data"].as_str().unwrap_or("")
                                 );
-                                user_parts.push(json!({ "type": "file", "file": { "file_data": data_url } }));
+                                user_parts.push(with_marker(json!({ "type": "file", "file": { "file_data": data_url } }), b));
                             } else if let Some(u) = src["url"].as_str() {
-                                user_parts.push(json!({ "type": "file", "file": { "file_url": u } }));
+                                user_parts.push(with_marker(json!({ "type": "file", "file": { "file_url": u } }), b));
                             }
                         }
                         "tool_result" => {
@@ -253,11 +348,14 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
                                 Value::String(s) => s.clone(),
                                 other => extract_text(other),
                             };
-                            messages.push(json!({
+                            let msg = json!({
                                 "role": "tool",
                                 "tool_call_id": b["tool_use_id"].as_str().unwrap_or(""),
                                 "content": content,
-                            }));
+                            });
+                            // The marker may sit on the result or on a block inside it; the text is merged here.
+                            let inner = b["content"].as_array().and_then(|a| a.iter().rfind(|p| p["cache_control"].is_object()));
+                            messages.push(with_marker(msg, inner.filter(|_| b["cache_control"].is_null()).unwrap_or(b)));
                         }
                         _ => {}
                     }
@@ -297,14 +395,15 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
             .iter()
             .filter_map(|t| {
                 t["name"].as_str().map(|name| {
-                    json!({
+                    let tool = json!({
                         "type": "function",
                         "function": {
                             "name": name,
                             "description": t.get("description").cloned().unwrap_or(json!("")),
                             "parameters": t.get("input_schema").cloned().unwrap_or(json!({ "type": "object", "properties": {} })),
                         }
-                    })
+                    });
+                    with_marker(tool, t)
                 })
             })
             .collect();
@@ -444,6 +543,7 @@ impl OpenAiToAnthropicSse {
             let d = &ev["choices"][0]["delta"];
             if let Some(data) = d["redacted_thinking"].as_str() {
                 Self::close(&mut out, &mut self.thinking_block);
+                Self::close(&mut out, &mut self.text_block);
                 let idx = self.open_block(&mut out, json!({ "type": "redacted_thinking", "data": data }));
                 Self::close(&mut out, &mut Some(idx));
             }
@@ -451,6 +551,7 @@ impl OpenAiToAnthropicSse {
                 let idx = match self.thinking_block {
                     Some(i) => i,
                     None => {
+                        Self::close(&mut out, &mut self.text_block);
                         let i = self.open_block(&mut out, json!({ "type": "thinking", "thinking": "" }));
                         self.thinking_block = Some(i);
                         i

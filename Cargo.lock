@@ -431,7 +431,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "eay-codemap"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -472,7 +472,7 @@ dependencies = [
 
 [[package]]
 name = "eay-gateway"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "axum",
  "eay-gateway-core",
@@ -483,11 +483,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
 name = "eay-gateway-core"
-version = "0.18.1"
+version = "0.19.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -497,6 +499,7 @@ dependencies = [
  "futures",
  "hex",
  "ignore",
+ "nix",
  "parking_lot",
  "portable-pty",
  "rand 0.8.8",
@@ -1894,6 +1897,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "shared_library"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2114,6 +2126,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "tinystr"
 version = "0.8.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2269,6 +2290,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
+dependencies = [
+ "sharded-slab",
+ "thread_local",
+ "tracing-core",
 ]
 
 [[package]]

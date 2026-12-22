@@ -4,6 +4,55 @@ use super::{resolve, shown, DEFAULT_CMD_TIMEOUT_SECS, MAX_CMD_OUTPUT_BYTES, MAX_
 use serde_json::{json, Value};
 use std::path::Path;
 
+/// Kills a command and everything it started when dropped before the command finished (a timeout, or
+/// the request going away). `kill_on_drop` would stop only the shell itself.
+struct KillTree(Option<u32>);
+
+impl Drop for KillTree {
+    fn drop(&mut self) {
+        let Some(pid) = self.0 else { return };
+        #[cfg(unix)]
+        if let Ok(pid) = i32::try_from(pid) {
+            use nix::{sys::signal, unistd::Pid};
+            // The shell leads its own process group, so the group id is its pid.
+            let _ = signal::killpg(Pid::from_raw(pid), signal::Signal::SIGKILL);
+        }
+        // shortcut: taskkill walks parent links, so a child whose parent already exited is missed;
+        // use a job object if that shows up in practice.
+        #[cfg(windows)]
+        let _ = std::process::Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// Runs `command` in the platform shell and collects its output; `None` when it timed out.
+async fn run_shell(command: &str, dir: &Path, envs: &[(&str, &str)], timeout_secs: u64) -> Result<Option<std::process::Output>, String> {
+    let (shell, flag) = if cfg!(windows) { ("cmd", "/C") } else { ("sh", "-lc") };
+    let mut cmd = tokio::process::Command::new(shell);
+    cmd.args([flag, command])
+        .current_dir(dir)
+        .envs(envs.iter().copied())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let child = cmd.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
+    let mut tree = KillTree(child.id());
+    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), child.wait_with_output()).await {
+        Err(_) => Ok(None),
+        Ok(result) => {
+            // Finished on its own: anything it left in the background on purpose stays.
+            tree.0 = None;
+            result.map(Some).map_err(|e| format!("Command execution failed: {e}"))
+        }
+    }
+}
+
 /// Executes an interactive terminal command confined to `root` (with stateful `cd` support).
 pub async fn exec_terminal(root: &str, command: &str, cwd: Option<&str>, timeout_secs: Option<u64>) -> Result<Value, String> {
     let command = command.trim();
@@ -58,30 +107,13 @@ pub async fn exec_terminal(root: &str, command: &str, cwd: Option<&str>, timeout
     let timeout = timeout_secs.unwrap_or(DEFAULT_CMD_TIMEOUT_SECS).clamp(1, MAX_CMD_TIMEOUT_SECS);
     let started = std::time::Instant::now();
 
-    let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = tokio::process::Command::new("sh");
-        c.args(["-lc", command]);
-        c
-    };
-    cmd.current_dir(&work_dir)
-        .env("CLICOLOR_FORCE", "1")
-        .env("FORCE_COLOR", "1")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
-    let wait_res = tokio::time::timeout(std::time::Duration::from_secs(timeout), child.wait_with_output()).await;
+    let envs = [("CLICOLOR_FORCE", "1"), ("FORCE_COLOR", "1")];
+    let output = run_shell(command, &work_dir, &envs, timeout).await?;
     let duration_ms = started.elapsed().as_millis() as u64;
     let cwd_shown = shown(&root_path, &work_dir);
 
-    match wait_res {
-        Err(_) => Ok(json!({
+    match output {
+        None => Ok(json!({
             "ok": false,
             "command": command,
             "cwd": cwd_shown,
@@ -91,8 +123,7 @@ pub async fn exec_terminal(root: &str, command: &str, cwd: Option<&str>, timeout
             "timed_out": true,
             "duration_ms": duration_ms,
         })),
-        Ok(Err(e)) => Err(format!("Command execution failed: {e}")),
-        Ok(Ok(output)) => {
+        Some(output) => {
             let exit_code = output.status.code().unwrap_or(-1);
             let mut stdout = String::from_utf8_lossy(&output.stdout).into_owned();
             let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
@@ -133,26 +164,8 @@ pub(crate) async fn run_shell_command(root: &Path, args: &Value) -> Result<Strin
     }
     let timeout_secs = args["timeout_secs"].as_u64().unwrap_or(DEFAULT_CMD_TIMEOUT_SECS).clamp(1, MAX_CMD_TIMEOUT_SECS);
 
-    let mut cmd = if cfg!(windows) {
-        let mut c = tokio::process::Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = tokio::process::Command::new("sh");
-        c.args(["-lc", command]);
-        c
-    };
-    cmd.current_dir(&cwd)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-
-    let child = cmd.spawn().map_err(|e| format!("Failed to spawn command: {e}"))?;
-    let output = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), child.wait_with_output())
-        .await
-        .map_err(|_| format!("Command timed out after {timeout_secs}s: {command}"))?
-        .map_err(|e| format!("Command execution failed: {e}"))?;
+    let output =
+        run_shell(command, &cwd, &[], timeout_secs).await?.ok_or_else(|| format!("Command timed out after {timeout_secs}s: {command}"))?;
 
     let exit_code = output.status.code().unwrap_or(-1);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -176,4 +189,57 @@ pub(crate) async fn run_shell_command(root: &Path, args: &Value) -> Result<Strin
         combined.push_str("\n… output truncated at 64 KB\n");
     }
     Ok(combined)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Starts a background `sleep` that writes its pid to `pid`, then waits for it.
+    const SPAWNS_A_CHILD: &str = "(sleep 47 & echo $! > pid; wait) & wait";
+
+    async fn child_pid(dir: &Path) -> nix::unistd::Pid {
+        for _ in 0..200 {
+            if let Some(pid) = std::fs::read_to_string(dir.join("pid")).ok().and_then(|s| s.trim().parse().ok()) {
+                return nix::unistd::Pid::from_raw(pid);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the child never started");
+    }
+
+    async fn assert_gone(pid: nix::unistd::Pid) {
+        for _ in 0..100 {
+            if nix::sys::signal::kill(pid, None).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("process {pid} is still running");
+    }
+
+    #[tokio::test]
+    async fn a_timeout_kills_everything_the_command_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let out = exec_terminal(root, SPAWNS_A_CHILD, None, Some(3)).await.unwrap();
+        assert_eq!((&out["timed_out"], &out["exit_code"]), (&json!(true), &json!(124)));
+        assert_gone(child_pid(dir.path()).await).await;
+
+        std::fs::remove_file(dir.path().join("pid")).unwrap();
+        let err = run_shell_command(dir.path(), &json!({ "command": SPAWNS_A_CHILD, "timeout_secs": 3 })).await.unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert_gone(child_pid(dir.path()).await).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_the_request_kills_everything_the_command_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        let request = tokio::spawn(async move { exec_terminal(&root, SPAWNS_A_CHILD, None, Some(60)).await });
+        let pid = child_pid(dir.path()).await;
+        request.abort();
+        assert_gone(pid).await;
+    }
 }

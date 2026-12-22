@@ -42,9 +42,9 @@ pub(super) struct UsageGuard {
 
 impl Drop for UsageGuard {
     fn drop(&mut self) {
-        let (inp, out, cached) = {
+        let (inp, out, cached, cache_write) = {
             let t = self.tr.lock();
-            (t.usage.0, t.usage.1, t.cached)
+            (t.usage.0, t.usage.1, t.cached, t.cache_write)
         };
         let duration_ms = self.t0.elapsed().as_millis() as i64;
         let committed = self.committed.load(Ordering::Relaxed);
@@ -59,6 +59,7 @@ impl Drop for UsageGuard {
             input_tokens: inp,
             output_tokens: out,
             cached_tokens: cached,
+            cache_write_tokens: cache_write,
             duration_ms,
             status: if committed { "success" } else { "empty" },
             status_code: 200,

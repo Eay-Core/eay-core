@@ -141,6 +141,10 @@ impl GatewayStore {
               id TEXT PRIMARY KEY, messages TEXT NOT NULL DEFAULT '[]',
               updated_at REAL NOT NULL, team TEXT
             );
+            CREATE TABLE IF NOT EXISTS session_messages (
+              session_id TEXT NOT NULL, seq INTEGER NOT NULL, message TEXT NOT NULL,
+              PRIMARY KEY (session_id, seq)
+            );
             CREATE TABLE IF NOT EXISTS teams (
               id TEXT PRIMARY KEY, name TEXT NOT NULL, lead TEXT NOT NULL,
               members TEXT NOT NULL DEFAULT '[]', updated_at REAL NOT NULL
@@ -252,6 +256,9 @@ impl GatewayStore {
         let _ = conn.execute("ALTER TABLE providers ADD COLUMN models_synced_at REAL", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN cached_tokens INTEGER", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN cost REAL", []);
+        // Cache writes that live 5 minutes and 1 hour: Claude bills them above fresh input.
+        let _ = conn.execute("ALTER TABLE usage ADD COLUMN cache_write_tokens INTEGER", []);
+        let _ = conn.execute("ALTER TABLE usage ADD COLUMN cache_write_1h_tokens INTEGER", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN agent TEXT", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN team TEXT", []);
         // Before the project columns: this rebuilds `teams`, and a column added earlier would be lost.
@@ -288,6 +295,7 @@ impl GatewayStore {
             [],
         );
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS key_rate_hits_key_ts ON key_rate_hits(key_id, ts)", []);
+        migrate_session_messages(&conn)?;
         backfill_zero_usage_costs(&conn);
         Ok(())
     }
@@ -297,9 +305,10 @@ impl GatewayStore {
 /// was added to `crate::pricing`. Runs quickly on startup and only updates rows whose new
 /// estimated cost is > 0.
 fn backfill_zero_usage_costs(conn: &Connection) {
-    let rows: Vec<(String, String, i64, i64, i64)> = {
+    let updates: Vec<(f64, String)> = {
         let Ok(mut stmt) = conn.prepare(
-            "SELECT id, model, COALESCE(input_tokens, 0), COALESCE(output_tokens, 0), COALESCE(cached_tokens, 0)
+            "SELECT id, model, COALESCE(input_tokens, 0), COALESCE(output_tokens, 0), COALESCE(cached_tokens, 0),
+                    COALESCE(cache_write_tokens, 0), COALESCE(cache_write_1h_tokens, 0)
              FROM usage
              WHERE (cost IS NULL OR cost = 0) AND model IS NOT NULL AND model != ''
                AND (COALESCE(input_tokens, 0) > 0 OR COALESCE(output_tokens, 0) > 0)",
@@ -307,20 +316,14 @@ fn backfill_zero_usage_costs(conn: &Connection) {
             return;
         };
         let Ok(iter) = stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?))
+            let model = r.get::<_, String>(1)?;
+            let cost = crate::pricing::cost(&model, r.get(2)?, r.get(3)?, r.get(4)?, (r.get(5)?, r.get(6)?));
+            Ok((cost, r.get::<_, String>(0)?))
         }) else {
             return;
         };
-        iter.filter_map(Result::ok).collect()
+        iter.filter_map(Result::ok).filter(|(cost, _)| *cost > 0.0).collect()
     };
-
-    let updates: Vec<(f64, String)> = rows
-        .into_iter()
-        .filter_map(|(id, model, inp, out, cached)| {
-            let cost = crate::pricing::cost(&model, inp, out, cached);
-            (cost > 0.0).then_some((cost, id))
-        })
-        .collect();
 
     if updates.is_empty() {
         return;
@@ -334,6 +337,24 @@ fn backfill_zero_usage_costs(conn: &Connection) {
         }
         let _ = conn.execute_batch("COMMIT");
     }
+}
+
+/// Conversations used to be one JSON array in `sessions.messages`. Moves each message to its own row, so
+/// a long chat is appended to instead of rewritten and listing sessions never reads the text.
+fn migrate_session_messages(conn: &Connection) -> Result<(), String> {
+    let old = "messages != '[]' AND json_valid(messages)";
+    let result = conn.execute_batch(&format!(
+        "BEGIN IMMEDIATE;
+         INSERT INTO session_messages (session_id, seq, message)
+           SELECT s.id, (SELECT COALESCE(MAX(seq) + 1, 0) FROM session_messages WHERE session_id = s.id) + m.key, m.value
+           FROM (SELECT id, messages FROM sessions WHERE {old}) s, json_each(s.messages) m;
+         UPDATE sessions SET messages = '[]' WHERE {old};
+         COMMIT;"
+    ));
+    result.map_err(|e| {
+        let _ = conn.execute_batch("ROLLBACK");
+        format!("Failed to move session messages: {e}")
+    })
 }
 
 /// The first draft of `teams` used the name as its primary key. Give each row an id and point

@@ -167,7 +167,7 @@ let store = GatewayStore::new(dir)?;  // Clone-able; holds Arc<Mutex<Connection>
 | Virtual keys | `create_virtual_key` (returns the plaintext secret **once**), `find_virtual_key(secret)`, `list_virtual_keys`, `toggle_virtual_key`, `delete_virtual_key`, `set_virtual_key_{limits,tool_policy,concurrency,skills}`, `key_total_cost`, `key_requests_since`, `touch_virtual_key` |
 | Skills / Agents / Teams | `list_*`, `get_*`, `save_*`, `delete_*`, `toggle_skill`. `save_agent` validates the policy (≤ 20 MCP names, `*` = all enabled). `save_team(None, …)` makes a `tm_…` id; members must be saved agents |
 | Projects | `list/get/save/delete_project`, `set_project_link("keys"|"teams", id, project)`. Name 1–100 chars, instructions ≤ 20 000 bytes, `metadata` a JSON object, `root` checked with `workspace::prepare_root` first. Delete unlinks but keeps keys/teams/sessions/usage |
-| Sessions | `get/save_session_messages`, `list_sessions(limit)`, `set_session_title`, `session_project`, `session_team`, `delete_session` |
+| Sessions | `get/save/append_session_messages`, `list_sessions(limit)`, `set_session_title`, `session_project`, `session_team`, `delete_session` |
 | Subagent runs | `save_subagent_run` (keeps newest 500), `list_subagent_runs`, `delete_subagent_run` |
 | MCP servers | `list/get/save/toggle/delete_mcp_server` (name `[A-Za-z0-9_-]`) |
 | Settings | `get_gateway_settings` (alias `get_settings`), `get_setting`, `set_setting` |
@@ -245,11 +245,11 @@ of the official apps. These can break, or get an account flagged, when the vendo
 | `responses_to_openai`, `openai_completion_to_responses`, `OpenAiToResponsesSse` | `/v1/responses` in and out (`response.created … response.completed`) |
 | `openai_to_gemini`, `antigravity_envelope` | Gemini CLI / Antigravity Cloud Code shapes |
 | `openai_to_commandcode` | Command Code (keep `thread_id` stable per conversation) |
-| `SseToOpenAi::new(kind, model)` | Upstream SSE (`openai`, `codex`, `claude`, `gemini`, `commandcode`, `kiro`) → OpenAI chunks. Tracks `usage` and `cached` |
+| `SseToOpenAi::new(kind, model)` | Upstream SSE (`openai`, `codex`, `claude`, `gemini`, `commandcode`, `kiro`) → OpenAI chunks. Tracks `usage`, `cached` and `cache_write` |
 | `aggregate_sse(sse, usage)` | Folds chunks into one `chat.completion` for `stream:false` |
 | `detect_media_requirements`, `normalize_text_documents` | Media routing (keep only media-capable targets) and base64 text files → text parts |
 | `reasoning_effort`, `budget_to_effort`, `effort_to_budget` | Effort ⇄ token budget: minimal 1024, low 4096, medium 10 000, high 32 000 |
-| `strip_gateway_fields` | Removes gateway-only fields before raw OpenAI passthrough |
+| `strip_gateway_fields` | Removes gateway-only fields and Claude cache markers before raw OpenAI passthrough |
 
 ## mcp
 
@@ -293,8 +293,8 @@ skips Ollama), `parse_model_ids` (OpenAI `data`, `models`, Ollama tags).
 
 ## pricing
 
-`cost(model, input, output, cached) -> f64`: USD estimate from a hand-kept table (most specific id wins), where
-`input` includes `cached`. Unknown models cost 0. Subscriptions don't bill per token, so this is "what it would cost
+`cost(model, input, output, cached, (write_5m, write_1h)) -> f64`: USD estimate from a hand-kept table (most specific id wins), where
+`input` includes `cached` and the cache writes (billed at 1.25x and 2x input). Unknown models cost 0. Subscriptions don't bill per token, so this is "what it would cost
 on the API", not an invoice.
 
 ## Tests

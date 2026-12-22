@@ -131,24 +131,52 @@ impl GatewayStore {
     }
 
     // ---- Sessions (Conversation Memory) ----------------------------
+    /// The whole conversation, oldest first.
     pub fn get_session_messages(&self, id: &str) -> Vec<Value> {
         let conn = self.conn.lock();
-        let raw: Option<String> = conn.query_row("SELECT messages FROM sessions WHERE id = ?1", params![id], |r| r.get(0)).ok();
-        raw.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+        query_rows(&conn, "SELECT message FROM session_messages WHERE session_id = ?1 ORDER BY seq", params![id], |r| r.get::<_, String>(0))
+            .iter()
+            .filter_map(|m| serde_json::from_str(m).ok())
+            .collect()
     }
 
+    /// Replaces the whole conversation.
     pub fn save_session_messages(&self, id: &str, messages: &[Value]) -> Result<(), String> {
-        // Keep last 40 turns to prevent unbounded growth in SQLite.
-        let trimmed = if messages.len() > 40 { &messages[messages.len() - 40..] } else { messages };
-        let json = serde_json::to_string(trimmed).map_err(|e| e.to_string())?;
-        let conn = self.conn.lock();
-        // Keep the roster binding. INSERT OR REPLACE would otherwise reset the new `team` column.
-        conn.execute(
-            "INSERT OR REPLACE INTO sessions (id, messages, updated_at, team, project, title) VALUES (?1, ?2, ?3, (SELECT team FROM sessions WHERE id = ?1), (SELECT project FROM sessions WHERE id = ?1), (SELECT title FROM sessions WHERE id = ?1))",
-            params![id, json, now()],
-        )
-        .map_err(|e| e.to_string())?;
-        Ok(())
+        self.write_session_messages(id, 0, messages)
+    }
+
+    /// Adds messages to the end of the conversation, creating the session when needed.
+    pub fn append_session_messages(&self, id: &str, messages: &[Value]) -> Result<(), String> {
+        self.write_session_messages(id, i64::MAX as usize, messages)
+    }
+
+    /// Adds one turn after the first `keep(stored)` messages; the turn repeats the ones after that.
+    pub(crate) fn save_session_turn(&self, id: &str, keep: impl Fn(&[Value]) -> usize, messages: &[Value]) -> Result<(), String> {
+        let stored = self.get_session_messages(id);
+        match keep(&stored) {
+            n if n < stored.len() => self.write_session_messages(id, n, messages),
+            _ => self.append_session_messages(id, messages),
+        }
+    }
+
+    fn write_session_messages(&self, id: &str, keep: usize, messages: &[Value]) -> Result<(), String> {
+        let mut conn = self.conn.lock();
+        let mut write = || -> rusqlite::Result<()> {
+            let tx = conn.transaction()?;
+            if tx.execute("UPDATE sessions SET updated_at = ?2 WHERE id = ?1", params![id, now()])? == 0 {
+                tx.execute("INSERT INTO sessions (id, messages, updated_at) VALUES (?1, '[]', ?2)", params![id, now()])?;
+            }
+            tx.execute("DELETE FROM session_messages WHERE session_id = ?1 AND seq >= ?2", params![id, keep as i64])?;
+            for m in messages {
+                tx.execute(
+                    "INSERT INTO session_messages (session_id, seq, message)
+                     VALUES (?1, (SELECT COALESCE(MAX(seq) + 1, 0) FROM session_messages WHERE session_id = ?1), ?2)",
+                    params![id, m.to_string()],
+                )?;
+            }
+            tx.commit()
+        };
+        write().map_err(|e| e.to_string())
     }
 
     /// The roster this session uses, if one was bound with `x-eay-team`.
@@ -174,7 +202,8 @@ impl GatewayStore {
         let conn = self.conn.lock();
         query_rows(
             &conn,
-            "SELECT id, json_array_length(messages), updated_at, team, project, title FROM sessions ORDER BY updated_at DESC LIMIT ?1",
+            "SELECT id, (SELECT COUNT(*) FROM session_messages WHERE session_id = sessions.id), updated_at, team, project, title
+             FROM sessions ORDER BY updated_at DESC LIMIT ?1",
             params![limit as i64],
             |r| {
                 let id: String = r.get(0)?;
@@ -222,6 +251,7 @@ impl GatewayStore {
 
     pub fn delete_session(&self, id: &str) -> Result<bool, String> {
         let conn = self.conn.lock();
+        conn.execute("DELETE FROM session_messages WHERE session_id = ?1", params![id]).map_err(|e| e.to_string())?;
         let rows = conn.execute("DELETE FROM sessions WHERE id = ?1", params![id]).map_err(|e| e.to_string())?;
         Ok(rows > 0)
     }

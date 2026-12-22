@@ -46,7 +46,7 @@ mod openai_to_anthropic {
 
     #[test]
     fn moves_system_messages_into_the_system_field() {
-        assert_eq!(sample()["system"], "System prompt");
+        assert_eq!(sample()["system"][0]["text"], "System prompt");
     }
 
     #[test]
@@ -469,7 +469,8 @@ mod multimodal {
         assert_eq!(blocks[2], json!({ "type": "image", "source": { "type": "url", "url": "https://example.com/a.jpg" } }));
         assert_eq!(
             blocks[3],
-            json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBER" } })
+            json!({ "type": "document", "source": { "type": "base64", "media_type": "application/pdf", "data": "JVBER" },
+                "cache_control": { "type": "ephemeral" } })
         );
     }
 
@@ -914,5 +915,151 @@ mod sse_trae {
         assert!(out.contains("\"content\":\"Hi\"") && out.contains("\"content\":\" there\"") && out.contains("[DONE]"), "{out}");
         assert_eq!(t.usage, (3, 2));
         assert!(t.feed(&json!({"_event":"error","code":"4001","message":"quota"})).unwrap_err().contains("quota"));
+    }
+}
+
+mod anthropic_sse {
+    use super::super::OpenAiToAnthropicSse;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn blocks_never_overlap_when_a_second_round_thinks_after_text() {
+        let mut t = OpenAiToAnthropicSse::new("m".into());
+        let out: String = [json!({ "content": "a" }), json!({ "reasoning_content": "hm" }), json!({ "content": "b" })]
+            .iter()
+            .map(|d| t.feed_sse_chunk(&format!("data: {}\n\n", json!({ "choices": [{ "delta": d }] }))))
+            .collect::<String>()
+            + &t.feed_sse_chunk("data: [DONE]\n\n");
+        let events: Vec<Value> = out.lines().filter_map(|l| l.strip_prefix("data: ")).map(|d| serde_json::from_str(d).unwrap()).collect();
+        let blocks: Vec<(&str, u64)> = events
+            .iter()
+            .filter(|e| matches!(e["type"].as_str(), Some("content_block_start" | "content_block_stop")))
+            .map(|e| (e["type"].as_str().unwrap().trim_start_matches("content_block_"), e["index"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(blocks, [("start", 0), ("stop", 0), ("start", 1), ("stop", 1), ("start", 2), ("stop", 2)]);
+    }
+}
+
+mod cache_control {
+    use super::super::*;
+    use serde_json::{json, Value};
+
+    /// Every `cache_control` in a request, in order, with where it sits.
+    fn markers(v: &Value, at: &str, out: &mut Vec<(String, Value)>) {
+        match v {
+            Value::Object(o) => {
+                for (k, v) in o {
+                    if k == "cache_control" {
+                        out.push((at.to_string(), v.clone()));
+                    } else {
+                        markers(v, &format!("{at}/{k}"), out);
+                    }
+                }
+            }
+            Value::Array(a) => a.iter().enumerate().for_each(|(i, v)| markers(v, &format!("{at}/{i}"), out)),
+            _ => {}
+        }
+    }
+
+    fn found(v: &Value) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        markers(v, "", &mut out);
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    fn claude_code_request() -> Value {
+        let hour = json!({ "type": "ephemeral", "ttl": "1h" });
+        let short = json!({ "type": "ephemeral" });
+        json!({
+            "model": "claude-sonnet-5-5",
+            "system": [{ "type": "text", "text": "intro" }, { "type": "text", "text": "rules", "cache_control": hour }],
+            "tools": [{ "name": "a", "input_schema": {} }, { "name": "b", "input_schema": {}, "cache_control": hour }],
+            "messages": [
+                { "role": "user", "content": "go" },
+                { "role": "assistant", "content": [{ "type": "tool_use", "id": "t1", "name": "a", "input": {}, "cache_control": short }] },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "t1", "content": "out" },
+                    { "type": "text", "text": "next", "cache_control": short }
+                ] }
+            ]
+        })
+    }
+
+    #[test]
+    fn client_markers_reach_claude_unchanged_on_api_key_and_oauth() {
+        let oa = anthropic_to_openai(&claude_code_request());
+        assert_eq!(oa["messages"][0]["content"], "intro\n\nrules", "other upstreams still read plain text");
+        let (hour, short) = (json!({ "type": "ephemeral", "ttl": "1h" }), json!({ "type": "ephemeral" }));
+        for (out, system) in
+            [(openai_to_anthropic(&oa, "claude-sonnet-5-5"), "/system/1"), (openai_to_claude_oauth(&oa, "claude-sonnet-5-5"), "/system/2")]
+        {
+            let expected = [("/messages/1/content/0", &short), ("/messages/3/content/0", &short), (system, &hour), ("/tools/1", &hour)];
+            assert_eq!(found(&out), expected.map(|(at, m)| (at.to_string(), m.clone())), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_marker_on_or_inside_a_tool_result_is_kept() {
+        let mark = json!({ "type": "ephemeral" });
+        for result in [
+            json!({ "type": "tool_result", "tool_use_id": "t", "content": "x", "cache_control": mark }),
+            json!({ "type": "tool_result", "tool_use_id": "t", "content": [{ "type": "text", "text": "x", "cache_control": mark }] }),
+        ] {
+            let oa = anthropic_to_openai(&json!({ "messages": [{ "role": "user", "content": [result] }] }));
+            assert_eq!(found(&openai_to_anthropic(&oa, "claude-x")), [("/messages/0/content/0".to_string(), mark.clone())]);
+        }
+    }
+
+    #[test]
+    fn requests_without_markers_get_at_most_four_on_the_stable_prefix() {
+        let body = json!({
+            "tools": [{ "type": "function", "function": { "name": "a" } }, { "type": "function", "function": { "name": "b" } }],
+            "messages": [
+                { "role": "system", "content": "s1" }, { "role": "system", "content": "s2" },
+                { "role": "user", "content": "one" },
+                { "role": "assistant", "content": "", "tool_calls": [{ "id": "c1", "function": { "name": "a", "arguments": "{}" } }] },
+                { "role": "tool", "tool_call_id": "c1", "content": "r1" }
+            ]
+        });
+        let at = |v: &Value| found(v).into_iter().map(|(at, _)| at).collect::<Vec<_>>();
+        assert_eq!(
+            at(&openai_to_anthropic(&body, "claude-sonnet-5-5")),
+            ["/messages/0/content/0", "/messages/2/content/0", "/system/0", "/tools/1"]
+        );
+        assert_eq!(
+            at(&openai_to_claude_oauth(&body, "claude-sonnet-5-5")),
+            ["/messages/0/content/0", "/messages/2/content/0", "/system/1", "/tools/1"]
+        );
+        // Claude rejects a breakpoint on an empty text block.
+        assert!(found(&openai_to_anthropic(&json!({ "messages": [{ "role": "user", "content": "" }] }), "claude-x")).is_empty());
+        assert!(openai_to_anthropic(&json!({ "messages": [] }), "claude-x").get("system").is_none());
+    }
+
+    #[test]
+    fn other_upstreams_never_receive_markers() {
+        let mut oa = anthropic_to_openai(&claude_code_request());
+        let sent = [
+            openai_to_anthropic(&oa, "MiniMax-M2.5"),
+            openai_to_codex(&oa, "gpt-5.5"),
+            openai_to_gemini(&oa, "gemini-3-pro", None),
+            openai_to_commandcode(&oa, "m", "t"),
+            crate::kiro::openai_to_kiro(&oa, "m", "c", None),
+        ];
+        strip_gateway_fields(&mut oa);
+        for body in sent.iter().chain([&oa]) {
+            let text = body.to_string();
+            assert!(!text.contains("cache_control") && !text.contains("system_blocks"), "{text}");
+        }
+        assert_eq!(sent[0]["system"], "intro\n\nrules");
+    }
+
+    #[test]
+    fn cache_writes_are_counted_apart_from_fresh_input() {
+        let mut t = SseToOpenAi::new("claude", "claude/x".into());
+        let usage = json!({ "input_tokens": 1, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 30,
+            "cache_creation": { "ephemeral_5m_input_tokens": 10, "ephemeral_1h_input_tokens": 20 } });
+        t.feed(&json!({ "type": "message_start", "message": { "usage": usage } })).unwrap();
+        assert_eq!((t.usage.0, t.cached, t.cache_write), (33, 2, (10, 20)));
     }
 }

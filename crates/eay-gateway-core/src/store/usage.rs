@@ -40,17 +40,18 @@ impl GatewayStore {
     pub fn record_usage(&self, u: &UsageEntry<'_>) {
         let conn = self.conn.lock();
         let id = format!("usg_{}", uuid::Uuid::new_v4().simple());
-        let cost = u.model.map_or(0.0, |m| crate::pricing::cost(m, u.input_tokens, u.output_tokens, u.cached_tokens));
+        let cost = u.model.map_or(0.0, |m| crate::pricing::cost(m, u.input_tokens, u.output_tokens, u.cached_tokens, u.cache_write_tokens));
         let agent = clip_usage_label(u.agent);
         let team = clip_usage_label(u.team);
         let project = clip_usage_label(u.project);
         let source = clip_usage_label(u.source);
         let _ = conn.execute(
-            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex, cache_write_tokens, cache_write_1h_tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
             params![
                 id, now(), u.key_id, u.key_name, u.provider, u.account_id, u.model,
                 u.input_tokens, u.output_tokens, u.duration_ms, u.status, u.status_code, u.error,
-                i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source, u.cortex.map(i64::from)
+                i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source, u.cortex.map(i64::from),
+                u.cache_write_tokens.0, u.cache_write_tokens.1
             ],
         );
     }

@@ -3,6 +3,8 @@ mod chat;
 mod delegation;
 mod error;
 mod guardrails;
+mod history;
+mod live;
 mod policy;
 mod prepare;
 mod reply;
@@ -15,6 +17,7 @@ mod upstream;
 
 pub use activity::{build_tool_activity_meta, ActivityEvent, ActivityHub, ActivityMeta, SubagentRun};
 pub use error::ChatError;
+pub use guardrails::redact_text;
 pub use state::{build_gateway_providers, get_oauth_accounts_state};
 pub use stream::ChatStream;
 pub use tools::{DELEGATE_TOOL, MAX_DELEGATE_DEPTH, SAY_TOOL};

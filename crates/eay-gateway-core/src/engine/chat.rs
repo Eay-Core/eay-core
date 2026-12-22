@@ -1,4 +1,5 @@
 use super::delegation::TeamRoot;
+use super::live::{stream_while_running, LiveReply};
 use super::routing::{cool_key, filter_multimodal_targets};
 use super::stream::{hold_until_answer, sse_error, sse_frames, HeldReply, UsageGuard};
 use super::tool_loop::{ChatCall, ToolLoopEnd};
@@ -66,10 +67,27 @@ impl GatewayEngine {
     pub async fn chat_completions_with_options(
         &self,
         key: Option<VirtualKeyRecord>,
-        mut body: Value,
+        body: Value,
         opts: ChatOptions,
     ) -> Result<ChatReply, ChatError> {
         self.admit_rate(key.as_ref())?;
+        if body["stream"] != true {
+            return self.clone().run_chat(key, body, opts, None).await;
+        }
+        let (tx, live) = tokio::sync::mpsc::unbounded_channel();
+        let run = Box::pin(self.clone().run_chat(key, body, opts, Some(LiveReply::new(tx))));
+        stream_while_running(run, live).await
+    }
+
+    /// One chat request from preparation to its reply. `live` receives assistant text while tool
+    /// rounds are still running.
+    async fn run_chat(
+        self,
+        key: Option<VirtualKeyRecord>,
+        mut body: Value,
+        opts: ChatOptions,
+        mut live: Option<LiveReply>,
+    ) -> Result<ChatReply, ChatError> {
         let prep = self.prepare_chat(key.as_ref(), &mut body, &opts)?;
 
         let run_id = opts.run_id.clone().unwrap_or_else(|| format!("req_{}", uuid::Uuid::new_v4().simple()));
@@ -86,23 +104,32 @@ impl GatewayEngine {
             None,
         );
         let caller_stream = body.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
-        let call = ChatCall { key: key.as_ref(), opts: &opts, prep: &prep, run_id, parent_id, caller_stream };
+        let call = ChatCall { key: key.as_ref(), opts: &opts, prep: &prep, run_id, parent_id };
 
         let mut plan = self.plan_tools(&call, &body).await;
         if !plan.tools.is_empty() {
             body["tools"] = Value::Array(std::mem::take(&mut plan.tools));
             body["stream"] = json!(false);
-            match self.run_tool_loop(&call, &plan, &mut body, &mut team).await? {
+            match self.run_tool_loop(&call, &plan, &mut body, &mut team, live.as_mut()).await? {
                 ToolLoopEnd::Answered(reply) => return Ok(reply),
-                ToolLoopEnd::Paused(reason) => Self::disable_tools_for_wrap_up(&mut body, reason, caller_stream),
+                ToolLoopEnd::Paused(reason) => {
+                    Self::disable_tools_for_wrap_up(&mut body, reason, caller_stream);
+                    if let Some(live) = &live {
+                        live.separate();
+                    }
+                }
             }
         }
         self.finish_chat(&call, &body, &mut team).await
     }
 
     pub(super) fn append_session_turn(&self, sid: &str, incoming_turns: &[Value], reply_json: &Value) {
-        let mut hist = self.store.get_session_messages(sid);
-        hist.extend(incoming_turns.iter().cloned());
+        let mut turn: Vec<Value> = Vec::new();
+        // A cache marker belongs to the request that sent it; replayed ones would exceed Claude's limit.
+        turn.extend(incoming_turns.iter().cloned().map(|mut m| {
+            crate::translate::strip_cache_markers(&mut m);
+            m
+        }));
         if let Some(assistant_msg) = reply_json.get("choices").and_then(|c| c.get(0)).and_then(|c| c.get("message")) {
             // Memory keeps what was said, not the model's private reasoning (it is large and
             // some providers reject it in later turns).
@@ -111,21 +138,10 @@ impl GatewayEngine {
                 o.remove("reasoning_content");
                 o.remove("thinking_blocks");
             }
-            hist.push(m);
+            turn.push(m);
         }
-        let _ = self.store.save_session_messages(sid, &hist);
-        // Hybrid Dual-Store: auto-flush turn transcript to <project.root>/.eay/sessions/<session_id>.md/.json
-        if let Some(project_id) = self.store.session_project(sid) {
-            if let Some(project) = self.store.get_project(&project_id) {
-                if let Some(root_str) = project.root {
-                    let root_path = std::path::Path::new(&root_str);
-                    if root_path.is_dir() {
-                        let title = self.store.session_title(sid);
-                        let team = self.store.session_team(sid);
-                        let _ = crate::workspace::flush_session_to_disk(root_path, sid, title.as_deref(), team.as_deref(), &hist);
-                    }
-                }
-            }
+        if let Err(e) = self.store.save_session_turn(sid, |stored| history::stored_before(stored, incoming_turns), &turn) {
+            tracing::warn!("[sessions] could not save a turn: {e}");
         }
         // Hybrid Dual-Store: auto-flush turn transcript to <project.root>/.eay/sessions/<session_id>.md/.json
         if let Some(project_id) = self.store.session_project(sid) {
@@ -134,6 +150,7 @@ impl GatewayEngine {
                     let root_path = std::path::Path::new(&root_str);
                     if root_path.is_dir() {
                         let _ = crate::workspace::ensure_project_footprint(root_path, &project.name);
+                        let hist = self.store.get_session_messages(sid);
                         let title = self.store.session_title(sid);
                         let team = self.store.session_team(sid);
                         let _ = crate::workspace::flush_session_to_disk(root_path, sid, title.as_deref(), team.as_deref(), &hist);
@@ -155,6 +172,7 @@ impl GatewayEngine {
         media_req: crate::translate::MediaRequirements,
         tags: &UsageTags,
         no_failover: bool,
+        mut live: Option<&mut LiveReply>,
     ) -> Result<ChatReply, ChatError> {
         let wants_stream = body.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
         let (mut targets, settings, key_name) = self.check_key_and_resolve(key, req_model)?;
@@ -277,7 +295,7 @@ impl GatewayEngine {
                 if self.store.cooling_until(&cool).is_some() || matches!(status_code, 401 | 402 | 403 | 429) {
                     skipped_buckets.insert(cool.clone());
                 }
-                eprintln!("[GATEWAY CHAT] {last_error}");
+                tracing::warn!("[chat] {last_error}");
                 self.activity.emit_phase(
                     run_id,
                     parent_id,
@@ -324,7 +342,7 @@ impl GatewayEngine {
                 model: target.model.clone(),
                 tags: tags.clone(),
                 t0,
-                streaming: wants_stream,
+                streaming: wants_stream || live.is_some(),
                 committed: committed.clone(),
             };
             let frames = sse_frames(upstream, tr.clone(), guard);
@@ -386,7 +404,13 @@ impl GatewayEngine {
                     let mut frames = frames;
                     while let Some(chunk) = frames.next().await {
                         match chunk {
-                            Ok(b) => sse.push_str(&String::from_utf8_lossy(&b)),
+                            Ok(b) => {
+                                let text = String::from_utf8_lossy(&b);
+                                if let Some(live) = live.as_deref_mut() {
+                                    live.push(&text);
+                                }
+                                sse.push_str(&text);
+                            }
                             Err(e) => return Err(ChatError::BadGateway(e.to_string())),
                         }
                     }

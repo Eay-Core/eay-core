@@ -1,6 +1,7 @@
 //! The tool loop: offers gateway, MCP, workspace, search and skill tools to the model, then runs
 //! the calls it makes round after round until it answers (or a loop guard stops it).
 
+use super::live::LiveReply;
 use super::prepare::PreparedChat;
 use super::*;
 
@@ -14,7 +15,6 @@ pub(super) struct ChatCall<'a> {
     pub(super) prep: &'a PreparedChat,
     pub(super) run_id: String,
     pub(super) parent_id: Option<String>,
-    pub(super) caller_stream: bool,
 }
 
 /// Tools offered for one request, plus what is needed to authorise and run the calls the model makes.
@@ -148,9 +148,10 @@ impl GatewayEngine {
         plan: &ToolPlan,
         body: &mut Value,
         team: &mut TeamRoot,
+        mut live: Option<&mut LiveReply>,
     ) -> Result<ToolLoopEnd, ChatError> {
         let (key, opts, prep) = (call.key, call.opts, call.prep);
-        let (run_id, parent_id, caller_stream) = (&call.run_id, &call.parent_id, call.caller_stream);
+        let (run_id, parent_id) = (&call.run_id, &call.parent_id);
         let (req_model, media_req, usage_tags) = (&prep.req_model, prep.media_req, &prep.usage_tags);
         let (agent_label, running_agent, project_root) = (&prep.agent_label, &prep.running_agent, &prep.project_root);
         let (team_members, team_id, session_key) = (&prep.team_members, &prep.team_id, &prep.session_key);
@@ -178,6 +179,12 @@ impl GatewayEngine {
             if round > 0 && round % 4 == 0 {
                 guardrails::compact_old_tool_outputs(body);
             }
+            // Do not push for more reading when page fetching itself keeps failing.
+            let fetch_broken = fetch_failures >= 2 && pages_read == 0;
+            let needs_sources = deep_research && !fetch_broken && pages_read < crate::search::DEEP_MIN_SOURCES && research_nudges < 1;
+            if let Some(live) = live.as_deref_mut() {
+                live.begin_round();
+            }
             let ChatReply::Json(reply) = self
                 .execute_chat_turn(
                     key,
@@ -189,6 +196,8 @@ impl GatewayEngine {
                     media_req,
                     usage_tags,
                     opts.no_failover,
+                    // A draft that may be sent back for more research is not shown.
+                    live.as_deref_mut().filter(|_| !needs_sources),
                 )
                 .await?
             else {
@@ -206,10 +215,7 @@ impl GatewayEngine {
                 })
                 .cloned()
                 .collect();
-            // Do not push for more reading when page fetching itself keeps failing.
-            let fetch_broken = fetch_failures >= 2 && pages_read == 0;
-            if mcp_calls.is_empty() && deep_research && !fetch_broken && pages_read < crate::search::DEEP_MIN_SOURCES && research_nudges < 1
-            {
+            if mcp_calls.is_empty() && needs_sources {
                 // Answered from snippets or memory: send it back to read sources first.
                 research_nudges += 1;
                 self.activity.emit_phase(
@@ -243,7 +249,10 @@ impl GatewayEngine {
                 if let Some(sid) = session_key {
                     self.append_session_turn(sid, incoming_turns, &reply);
                 }
-                return Ok(ToolLoopEnd::Answered(if caller_stream { json_reply_to_sse(&reply) } else { ChatReply::Json(reply) }));
+                return Ok(ToolLoopEnd::Answered(match &live {
+                    Some(live) => json_reply_to_sse(&live.rest_of(&reply)),
+                    None => ChatReply::Json(reply),
+                }));
             }
             let round_sig: String = mcp_calls
                 .iter()

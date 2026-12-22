@@ -147,6 +147,7 @@ fn rate_limit_counts_admitted_requests_not_attempts() {
             input_tokens: 0,
             output_tokens: 0,
             cached_tokens: 0,
+            cache_write_tokens: (0, 0),
             duration_ms: 1,
             status: "error",
             status_code: 429,

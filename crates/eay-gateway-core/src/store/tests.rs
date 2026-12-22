@@ -222,6 +222,7 @@ mod virtual_keys {
             input_tokens: 1,
             output_tokens: 1,
             cached_tokens: 0,
+            cache_write_tokens: (0, 0),
             duration_ms: 1,
             status: "success",
             status_code: 200,
@@ -306,6 +307,7 @@ mod analytics {
             input_tokens: tokens,
             output_tokens: 0,
             cached_tokens: 0,
+            cache_write_tokens: (0, 0),
             duration_ms: 1,
             status: if status_code < 400 { "success" } else { "error" },
             status_code,
@@ -367,6 +369,7 @@ mod analytics {
             input_tokens: 1_000_000,
             output_tokens: 0,
             cached_tokens: 0,
+            cache_write_tokens: (0, 0),
             duration_ms: 1,
             status: "success",
             status_code: 200,
@@ -393,6 +396,7 @@ mod analytics {
             input_tokens: 10,
             output_tokens: 0,
             cached_tokens: 6,
+            cache_write_tokens: (0, 0),
             duration_ms: 1,
             status: "success",
             status_code: 200,
@@ -424,6 +428,7 @@ mod analytics {
             input_tokens: tokens,
             output_tokens: 0,
             cached_tokens: 0,
+            cache_write_tokens: (0, 0),
             duration_ms: 1,
             status: "success",
             status_code: 200,
@@ -483,6 +488,7 @@ mod stats {
             input_tokens: 1,
             output_tokens: 1,
             cached_tokens: 0,
+            cache_write_tokens: (0, 0),
             duration_ms: 1,
             status,
             status_code: code,
@@ -647,5 +653,54 @@ mod concurrency {
             t.join().unwrap();
         }
         assert!(s.list_projects().len() >= 160);
+    }
+}
+
+mod sessions {
+    use super::*;
+
+    fn user(text: &str) -> serde_json::Value {
+        json!({ "role": "user", "content": text })
+    }
+
+    #[test]
+    fn a_long_conversation_is_stored_whole() {
+        let (s, _d) = store();
+        for i in 0..100 {
+            s.append_session_messages("local:s", &[user(&format!("m{i}"))]).unwrap();
+        }
+        let all = s.get_session_messages("local:s");
+        assert_eq!((all.len(), &all[0], &all[99]), (100, &user("m0"), &user("m99")));
+        assert_eq!(s.list_sessions(10)[0]["messages"], 100);
+        s.save_session_messages("local:s", &[user("only")]).unwrap();
+        assert_eq!(s.get_session_messages("local:s"), [user("only")]);
+        assert!(s.delete_session("local:s").unwrap());
+        assert!(s.get_session_messages("local:s").is_empty());
+    }
+
+    #[test]
+    fn conversations_from_older_versions_are_moved_once() {
+        let dir = tempfile::tempdir().unwrap();
+        drop(GatewayStore::new(dir.path()).unwrap());
+        {
+            let conn = rusqlite::Connection::open(dir.path().join("gateway.db")).unwrap();
+            conn.execute_batch(
+                r#"INSERT INTO sessions (id, messages, updated_at, title) VALUES
+                   ('local:a', '[{"role":"user","content":"hi \u00e9 \"q\""},{"role":"assistant","content":null,"tool_calls":[{"id":"c"}]}]', 5, 'Kept'),
+                   ('local:broken', 'not json', 4, NULL), ('local:empty', '[]', 3, NULL);"#,
+            )
+            .unwrap();
+        }
+        for _ in 0..2 {
+            let s = GatewayStore::new(dir.path()).unwrap();
+            let expected = [user("hi é \"q\""), json!({ "role": "assistant", "content": null, "tool_calls": [{ "id": "c" }] })];
+            assert_eq!(s.get_session_messages("local:a"), expected);
+            assert_eq!(s.session_title("local:a").as_deref(), Some("Kept"));
+            assert_eq!(s.session_updated_at("local:a"), Some(5.0));
+            assert_eq!(s.list_sessions(10).len(), 3);
+        }
+        let s = GatewayStore::new(dir.path()).unwrap();
+        s.append_session_messages("local:a", &[user("more")]).unwrap();
+        assert_eq!(s.get_session_messages("local:a")[2], user("more"));
     }
 }

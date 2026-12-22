@@ -12,6 +12,8 @@ pub struct UsageEntry<'a> {
     pub output_tokens: i64,
     /// Part of `input_tokens` served from the provider's prompt cache.
     pub cached_tokens: i64,
+    /// Part of `input_tokens` written to the prompt cache for 5 minutes and for 1 hour.
+    pub cache_write_tokens: (i64, i64),
     pub duration_ms: i64,
     /// "success", "empty" (200 with no assistant text), or "error".
     pub status: &'a str,

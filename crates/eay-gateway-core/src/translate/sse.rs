@@ -15,6 +15,8 @@ pub struct SseToOpenAi {
     pub usage: (i64, i64),
     /// Input tokens served from the provider's prompt cache (part of `usage.0`).
     pub cached: i64,
+    /// Input tokens written to the prompt cache for 5 minutes and for 1 hour (part of `usage.0`).
+    pub cache_write: (i64, i64),
     cc_tools: HashMap<String, usize>,
     cc_finish: Option<String>,
     /// Zed wraps each upstream event as `{"event": …}` / `{"status": …}` NDJSON lines.
@@ -44,6 +46,7 @@ impl SseToOpenAi {
             finished: false,
             usage: (0, 0),
             cached: 0,
+            cache_write: (0, 0),
             cc_tools: HashMap::new(),
             cc_finish: None,
         }
@@ -216,8 +219,10 @@ impl SseToOpenAi {
                 "message_start" => {
                     let u = &ev["message"]["usage"];
                     self.cached = u["cache_read_input_tokens"].as_i64().unwrap_or(0);
-                    self.usage.0 =
-                        u["input_tokens"].as_i64().unwrap_or(0) + self.cached + u["cache_creation_input_tokens"].as_i64().unwrap_or(0);
+                    let written = u["cache_creation_input_tokens"].as_i64().unwrap_or(0);
+                    let hour = u["cache_creation"]["ephemeral_1h_input_tokens"].as_i64().unwrap_or(0).min(written);
+                    self.cache_write = (written - hour, hour);
+                    self.usage.0 = u["input_tokens"].as_i64().unwrap_or(0) + self.cached + written;
                 }
                 "content_block_start" if ev["content_block"]["type"] == "tool_use" => {
                     let idx = self.tool_count;

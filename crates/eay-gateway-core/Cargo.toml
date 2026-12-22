@@ -41,6 +41,10 @@ portable-pty = "0.9"
 eay-codemap.workspace = true
 ignore = "0.4"
 
+[target.'cfg(unix)'.dependencies]
+# Already in the tree through portable-pty; stops a command's whole process group without unsafe code.
+nix = { version = "0.28", default-features = false, features = ["signal"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 

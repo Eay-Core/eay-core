@@ -14,6 +14,7 @@ use axum::{
 };
 use eay_gateway::core::{GatewayEngine, GatewayStore};
 use eay_gateway::gateway_router;
+use futures::StreamExt;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,12 @@ type Seen = Arc<Mutex<Vec<Value>>>;
 /// (instead of timing the request) proves parallelism on a slow CI machine too.
 static SLOW_ACTIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static SLOW_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Holds back the second half of a "LIVE:<name>" answer until the test releases it.
+fn live_gate(name: &str) -> Arc<tokio::sync::Notify> {
+    static GATES: std::sync::OnceLock<Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>> = std::sync::OnceLock::new();
+    GATES.get_or_init(Default::default).lock().unwrap().entry(name.to_string()).or_default().clone()
+}
 
 fn sse(chunks: &[Value]) -> String {
     let mut s: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
@@ -77,6 +84,31 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
             sse(&[chunk(json!({ "role": "assistant", "content": "sub done" }), Some("stop"))]),
         )
             .into_response();
+    }
+    // "LIVE:" narrates, calls a gateway tool, then answers in two parts; the second part waits until
+    // the test has seen the first.
+    if let Some(name) = user_text.strip_prefix("LIVE:") {
+        let gate = live_gate(name);
+        let usage = json!({ "id": "c1", "model": "mock-model", "choices": [], "usage": { "prompt_tokens": 7, "completion_tokens": 3 } });
+        if tool_result.is_none() {
+            let call = json!({ "tool_calls": [{ "index": 0, "id": "call_v", "type": "function",
+                "function": { "name": "mcp__files__read_file", "arguments": "{}" } }] });
+            let chunks = [chunk(json!({ "role": "assistant", "content": "Looking." }), None), chunk(call, Some("tool_calls")), usage];
+            return ([("content-type", "text/event-stream")], sse(&chunks)).into_response();
+        }
+        let first = format!("data: {}\n\n", chunk(json!({ "content": "part one" }), None));
+        let last = sse(&[chunk(json!({ "content": ", part two" }), Some("stop")), usage]);
+        let parts = futures::stream::once(async move { Ok::<_, std::io::Error>(first) }).chain(futures::stream::once(async move {
+            gate.notified().await;
+            Ok(last)
+        }));
+        return ([("content-type", "text/event-stream")], Body::from_stream(parts)).into_response();
+    }
+    // "DRAFT:" answers without reading anything until it is told to research more.
+    if user_text.starts_with("DRAFT:") {
+        let nudged = body["messages"].to_string().contains("Deep research is not done yet");
+        let text = if nudged { "final report" } else { "lazy draft" };
+        return ([("content-type", "text/event-stream")], sse(&[chunk(json!({ "content": text }), Some("stop"))])).into_response();
     }
     // "LEAK:" reads a file through the `files` MCP server and repeats what it got.
     if user_text.starts_with("LEAK:") {
@@ -383,6 +415,38 @@ async fn streamed_turns_are_saved_to_session_memory() {
     assert_eq!(contents, ["remember me", "pong", "and now?"], "{sent}");
 }
 
+#[tokio::test]
+async fn a_long_session_is_readable_in_full_while_the_prompt_is_outlined() {
+    let gw = gateway(false).await;
+    let sid = [("x-eay-session-id", "long")];
+    for i in 0..35 {
+        let req = json!({ "model": "auto", "messages": [{ "role": "user", "content": format!("q{i}") }] });
+        assert_eq!(post_raw(&gw.app, "/v1/chat/completions", req, &sid).await.0, StatusCode::OK);
+    }
+    let one = get_json(&gw.app, "/gateway/sessions/long").await.1;
+    assert_eq!(one["messages"].as_array().unwrap().len(), 70);
+    assert_eq!(one["messages"][0]["content"], "q0");
+    assert_eq!(get_json(&gw.app, "/gateway/sessions").await.1["sessions"][0]["messages"], 70);
+    let sent = gw.seen.lock().unwrap().last().unwrap()["messages"].clone();
+    assert!(sent[0]["content"].as_str().unwrap().contains("20 older messages"), "{sent}");
+    assert_eq!(sent.as_array().unwrap().last().unwrap()["content"], "q34");
+}
+
+/// EAY Workspace sends its whole thread with a session id on every turn.
+#[tokio::test]
+async fn a_client_that_resends_its_thread_does_not_duplicate_the_session() {
+    let gw = gateway(false).await;
+    let mut thread: Vec<Value> = Vec::new();
+    for i in 0..30 {
+        thread.push(json!({ "role": "user", "content": format!("q{i}") }));
+        let req = json!({ "model": "auto", "messages": thread });
+        assert_eq!(post_raw(&gw.app, "/v1/chat/completions", req, &[("x-eay-session-id", "ws")]).await.0, StatusCode::OK);
+        assert_eq!(gw.seen.lock().unwrap().last().unwrap()["messages"], json!(thread));
+        thread.push(json!({ "role": "assistant", "content": "pong" }));
+    }
+    assert_eq!(get_json(&gw.app, "/gateway/sessions/ws").await.1["messages"], json!(thread));
+}
+
 /// A stdio MCP server whose only tool has a name too long for OpenAI/Anthropic (> 64 chars with prefix).
 #[cfg(unix)]
 #[tokio::test]
@@ -601,6 +665,80 @@ async fn redaction_covers_tool_results_and_subagents() {
         assert!(!sent.contains(FAKE_KEY), "{prompt}: key reached the upstream: {sent}");
         assert!(sent.contains("KEY=sk-proj-[REDACTED]"), "{prompt}: {sent}");
     }
+}
+
+/// #100: with gateway tools active, the client sees the answer while the upstream is still writing it.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_final_answer_streams_while_gateway_tools_are_active() {
+    for (uri, name) in [("/v1/chat/completions", "chat"), ("/v1/messages", "messages"), ("/v1/responses", "responses")] {
+        // The first provider always answers 429, so this also covers failover before the first chunk.
+        let gw = gateway(true).await;
+        let server = json!({ "name": "files", "transport": "stdio", "command": "sh", "args": ["-c", two_tool_mcp_script()] });
+        assert_eq!(post_raw(&gw.app, "/gateway/mcp", server, &[]).await.0, StatusCode::OK);
+
+        let prompt = format!("LIVE:{name}");
+        let mut req = json!({ "model": "auto", "stream": true, "max_tokens": 100 });
+        req[if name == "responses" { "input" } else { "messages" }] = json!([{ "role": "user", "content": prompt }]);
+        let req = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "application/json")
+            .header("x-eay-mcp", "files")
+            .header("x-eay-session-id", "live")
+            .body(Body::from(req.to_string()))
+            .unwrap();
+        let resp = gw.app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let mut body = String::new();
+        let mut frames = resp.into_body().into_data_stream();
+        let read = async {
+            while let Some(frame) = frames.next().await {
+                body.push_str(&String::from_utf8_lossy(&frame.unwrap()));
+                if body.contains("part one") {
+                    live_gate(name).notify_one();
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), read).await.expect("the first part was held back");
+
+        assert!(!body.contains("read_file") && !body.contains("call_v"), "{name}: gateway tool call leaked: {body}");
+        if name == "chat" {
+            let events = events(&body);
+            let text: String = events.iter().filter_map(|e| e["choices"][0]["delta"]["content"].as_str()).collect();
+            assert_eq!(text, "Looking.\n\npart one, part two");
+            let finish: Vec<&str> = events.iter().filter_map(|e| e["choices"][0]["finish_reason"].as_str()).collect();
+            assert_eq!(finish, ["stop"], "{body}");
+            assert_eq!(events.last().unwrap()["usage"]["prompt_tokens"], 7, "{body}");
+            assert_eq!(body.matches("[DONE]").count(), 1);
+        }
+
+        let saved = get_json(&gw.app, "/gateway/sessions/live").await.1["messages"].clone();
+        assert_eq!(saved, json!([{ "role": "user", "content": prompt }, { "role": "assistant", "content": "part one, part two" }]));
+        let usage = get_json(&gw.app, "/gateway/usage").await.1.to_string();
+        assert_eq!(usage.matches("\"status\":\"success\"").count(), 2, "one row per upstream turn: {usage}");
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_research_draft_is_not_streamed() {
+    let gw = gateway(false).await;
+    let req = json!({ "model": "auto", "stream": true, "messages": [{ "role": "user", "content": "DRAFT: topic" }] });
+    let (st, body) = post_raw(&gw.app, "/v1/chat/completions", req, &[("x-eay-web-search", "deep")]).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert!(body.contains("final report") && !body.contains("lazy draft"), "{body}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failure_before_any_text_keeps_its_http_status() {
+    let gw = gateway(false).await;
+    let server = json!({ "name": "files", "transport": "stdio", "command": "sh", "args": ["-c", two_tool_mcp_script()] });
+    post_raw(&gw.app, "/gateway/mcp", server, &[]).await;
+    let req = json!({ "model": "nope/none", "stream": true, "messages": hello() });
+    let (st, body) = post_raw(&gw.app, "/v1/chat/completions", req, &[("x-eay-mcp", "files")]).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY, "{body}");
 }
 
 async fn get_json(app: &Router, uri: &str) -> (StatusCode, Value) {
