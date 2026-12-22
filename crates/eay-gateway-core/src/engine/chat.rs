@@ -140,7 +140,7 @@ impl GatewayEngine {
             }
             turn.push(m);
         }
-        if let Err(e) = self.store.append_session_messages(sid, &turn) {
+        if let Err(e) = self.store.save_session_turn(sid, |stored| history::stored_before(stored, incoming_turns), &turn) {
             tracing::warn!("[sessions] could not save a turn: {e}");
         }
         // Hybrid Dual-Store: auto-flush turn transcript to <project.root>/.eay/sessions/<session_id>.md/.json

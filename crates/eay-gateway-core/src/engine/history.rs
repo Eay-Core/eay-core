@@ -12,6 +12,24 @@ const STEP: usize = 20;
 const OUTLINE_REQUESTS: usize = 10;
 const OUTLINE_CHARS: usize = 200;
 
+/// How many stored messages come before what the client sent. Some clients send only what is new, others
+/// repeat the conversation (or the current turn) on every request; a repeated part must be neither sent
+/// nor stored twice. It is recognised by its user messages: the stored ones from some point on are the
+/// ones `incoming` starts with. Assistant text is not compared, a client may keep it differently.
+pub(super) fn stored_before(stored: &[Value], incoming: &[Value]) -> usize {
+    let is_user = |m: &Value| m["role"] == "user";
+    // A lone new message such as "yes" may equal the last one without being a repeat.
+    if !incoming.first().is_some_and(is_user) || !incoming.iter().any(|m| m["role"] == "assistant") {
+        return stored.len();
+    }
+    let text = |m: &Value| crate::translate::extract_text(&m["content"]);
+    let sent: Vec<String> = incoming.iter().filter(|m| is_user(m)).map(text).collect();
+    let kept: Vec<(usize, String)> = stored.iter().enumerate().filter(|(_, m)| is_user(m)).map(|(i, m)| (i, text(m))).collect();
+    (0..kept.len())
+        .find(|&from| kept.len() - from <= sent.len() && kept[from..].iter().zip(&sent).all(|((_, a), b)| a == b))
+        .map_or(stored.len(), |from| kept[from].0)
+}
+
 /// The recent part of `history`, after a note about what was left out.
 pub(super) fn prompt_window(mut history: Vec<Value>) -> Vec<Value> {
     let start = window_start(&history);
@@ -77,6 +95,17 @@ mod tests {
     fn a_short_conversation_is_sent_whole() {
         assert_eq!(prompt_window(chat(20)), chat(20));
         assert!(prompt_window(vec![]).is_empty());
+    }
+
+    #[test]
+    fn a_client_that_repeats_the_conversation_is_recognised() {
+        let stored = chat(3);
+        let with = |turns: usize, new: &str| [chat(turns), vec![json!({ "role": "user", "content": new })]].concat();
+        assert_eq!(stored_before(&stored, &with(3, "next")), 0, "the whole conversation");
+        assert_eq!(stored_before(&stored, &with(3, "next")[4..]), 4, "only the current turn");
+        assert_eq!(stored_before(&stored, &with(0, "q2")), 6, "one new message, even with the same text");
+        assert_eq!(stored_before(&stored, &with(1, "other")), 6, "an edited branch is added, nothing is lost");
+        assert_eq!(stored_before(&[], &with(2, "x")), 0);
     }
 
     #[test]

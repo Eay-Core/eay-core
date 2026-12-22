@@ -432,6 +432,21 @@ async fn a_long_session_is_readable_in_full_while_the_prompt_is_outlined() {
     assert_eq!(sent.as_array().unwrap().last().unwrap()["content"], "q34");
 }
 
+/// EAY Workspace sends its whole thread with a session id on every turn.
+#[tokio::test]
+async fn a_client_that_resends_its_thread_does_not_duplicate_the_session() {
+    let gw = gateway(false).await;
+    let mut thread: Vec<Value> = Vec::new();
+    for i in 0..30 {
+        thread.push(json!({ "role": "user", "content": format!("q{i}") }));
+        let req = json!({ "model": "auto", "messages": thread });
+        assert_eq!(post_raw(&gw.app, "/v1/chat/completions", req, &[("x-eay-session-id", "ws")]).await.0, StatusCode::OK);
+        assert_eq!(gw.seen.lock().unwrap().last().unwrap()["messages"], json!(thread));
+        thread.push(json!({ "role": "assistant", "content": "pong" }));
+    }
+    assert_eq!(get_json(&gw.app, "/gateway/sessions/ws").await.1["messages"], json!(thread));
+}
+
 /// A stdio MCP server whose only tool has a name too long for OpenAI/Anthropic (> 64 chars with prefix).
 #[cfg(unix)]
 #[tokio::test]

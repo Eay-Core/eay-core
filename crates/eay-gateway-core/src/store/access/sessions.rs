@@ -142,24 +142,31 @@ impl GatewayStore {
 
     /// Replaces the whole conversation.
     pub fn save_session_messages(&self, id: &str, messages: &[Value]) -> Result<(), String> {
-        self.write_session_messages(id, messages, true)
+        self.write_session_messages(id, 0, messages)
     }
 
     /// Adds messages to the end of the conversation, creating the session when needed.
     pub fn append_session_messages(&self, id: &str, messages: &[Value]) -> Result<(), String> {
-        self.write_session_messages(id, messages, false)
+        self.write_session_messages(id, i64::MAX as usize, messages)
     }
 
-    fn write_session_messages(&self, id: &str, messages: &[Value], replace: bool) -> Result<(), String> {
+    /// Adds one turn after the first `keep(stored)` messages; the turn repeats the ones after that.
+    pub(crate) fn save_session_turn(&self, id: &str, keep: impl Fn(&[Value]) -> usize, messages: &[Value]) -> Result<(), String> {
+        let stored = self.get_session_messages(id);
+        match keep(&stored) {
+            n if n < stored.len() => self.write_session_messages(id, n, messages),
+            _ => self.append_session_messages(id, messages),
+        }
+    }
+
+    fn write_session_messages(&self, id: &str, keep: usize, messages: &[Value]) -> Result<(), String> {
         let mut conn = self.conn.lock();
         let mut write = || -> rusqlite::Result<()> {
             let tx = conn.transaction()?;
             if tx.execute("UPDATE sessions SET updated_at = ?2 WHERE id = ?1", params![id, now()])? == 0 {
                 tx.execute("INSERT INTO sessions (id, messages, updated_at) VALUES (?1, '[]', ?2)", params![id, now()])?;
             }
-            if replace {
-                tx.execute("DELETE FROM session_messages WHERE session_id = ?1", params![id])?;
-            }
+            tx.execute("DELETE FROM session_messages WHERE session_id = ?1 AND seq >= ?2", params![id, keep as i64])?;
             for m in messages {
                 tx.execute(
                     "INSERT INTO session_messages (session_id, seq, message)

@@ -14,7 +14,7 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 - **Logs on stderr**: the binary now prints warnings and errors. Set the level with `EAY_GATEWAY_LOG`. API keys and URL queries are masked (#99).
 
 ### Changed
-- **Sessions keep the whole conversation**: messages beyond the latest 40 are no longer deleted and stay readable in `GET /gateway/sessions/:id`. The prompt gets a recent window cut at a turn boundary, plus a note about the omitted part. Existing sessions are moved to the new `session_messages` table on first start; an older gateway opened on the same database afterwards does not see their messages (#102).
+- **Sessions keep the whole conversation**: messages beyond the latest 40 are no longer deleted and stay readable in `GET /gateway/sessions/:id`. The prompt gets a recent window cut at a turn boundary, plus a note about the omitted part. A client that sends its whole thread with a session id (EAY Workspace) no longer gets it duplicated in the prompt and in storage. Existing sessions are moved to the new `session_messages` table on first start; an older gateway opened on the same database afterwards does not see their messages (#102).
 - **`cache_control` is only sent to Claude**: OpenAI-compatible upstreams no longer receive it, including aggregators that serve Claude models.
 - **Core crate API**: `UsageEntry` has a new field `cache_write_tokens`, and `pricing::cost` takes the cache writes as its last argument.
 

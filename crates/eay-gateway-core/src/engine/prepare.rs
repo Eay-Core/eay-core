@@ -143,7 +143,9 @@ impl GatewayEngine {
             }
         }
         if let Some(sid) = &session_key {
-            let history = history::prompt_window(self.store.get_session_messages(sid));
+            let mut history = self.store.get_session_messages(sid);
+            history.truncate(history::stored_before(&history, &incoming_turns));
+            let history = history::prompt_window(history);
             if !history.is_empty() {
                 if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
                     let sys: Vec<Value> =
