@@ -88,9 +88,14 @@ pub(super) fn default_local_skill_roots() -> Vec<(String, std::path::PathBuf)> {
     ]
 }
 
+/// Installed skills by lowercase name: (prompt, description).
+fn installed_skills(engine: &GatewayEngine) -> HashMap<String, (String, String)> {
+    engine.store.list_skills().into_iter().map(|s| (s.name.to_lowercase(), (s.prompt, s.description))).collect()
+}
+
 pub(super) fn scan_local_skill_roots(
     roots: &[(String, std::path::PathBuf)],
-    existing_prompts: &HashMap<String, String>,
+    existing: &HashMap<String, (String, String)>,
     lock_map: &HashMap<String, String>,
 ) -> (Vec<LocalScannedDir>, Vec<LocalDiscoveredSkill>) {
     let mut scanned_dirs = Vec::new();
@@ -157,9 +162,9 @@ pub(super) fn scan_local_skill_roots(
                 continue;
             }
 
-            let status = match existing_prompts.get(&name) {
+            let status = match existing.get(&name) {
                 None => "new",
-                Some(existing_body) if existing_body.trim() == body.trim() => "installed",
+                Some((prompt, desc)) if prompt.trim() == body.trim() && fm_desc.as_ref().is_none_or(|d| d == desc) => "installed",
                 Some(_) => "updated",
             };
             let repo_source = lock_map.get(&name).or_else(|| lock_map.get(&normalize_name(&fallback_name))).cloned();
@@ -216,7 +221,7 @@ pub async fn handle_local_skills_scan(
     State(engine): State<GatewayEngine>,
     Query(q): Query<LocalSkillScanQuery>,
 ) -> Result<Json<Value>, GatewayError> {
-    let existing_map: HashMap<String, String> = engine.store.list_skills().into_iter().map(|s| (s.name.to_lowercase(), s.prompt)).collect();
+    let existing_map = installed_skills(&engine);
     let roots = build_scan_roots(q.dir.as_deref());
 
     let (scanned_dirs, skills) = tokio::task::spawn_blocking(move || {
@@ -248,7 +253,7 @@ pub async fn handle_local_skills_import(
     State(engine): State<GatewayEngine>,
     Json(payload): Json<LocalSkillImportPayload>,
 ) -> Result<Json<Value>, GatewayError> {
-    let existing_map: HashMap<String, String> = engine.store.list_skills().into_iter().map(|s| (s.name.to_lowercase(), s.prompt)).collect();
+    let existing_map = installed_skills(&engine);
     let roots = build_scan_roots(payload.dir.as_deref());
 
     let (_, discovered) = tokio::task::spawn_blocking(move || {
