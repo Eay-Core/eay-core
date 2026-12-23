@@ -25,6 +25,7 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 ### Fixed
 - **Thinking on Claude 4.7 and later**: these models reject `budget_tokens` and `temperature`, so requests with a reasoning effort, from Claude Code, or from an agent with a temperature failed. They now get adaptive thinking with the matching effort, and `output_config.effort` from `/v1/messages` clients is kept.
 - **Thinking on Gemini 3 and later** uses `thinkingLevel`; Gemini 4 rejects the old `thinkingBudget`.
+- **Claude through Antigravity** keeps working after a tool call. The follow-up was rejected for missing tool call ids, and another model silently took over.
 - **Several Claude thinking blocks in one reply** are kept apart with their own signatures instead of being merged into one invalid block, and blocks made stale by a changed prompt are dropped instead of failing the request.
 - **`auto` with a custom provider**: it now uses the models synced from or added to the `custom` provider, instead of sending the placeholder name `custom/<model-name>` upstream. B.AI, which has no built-in models either, is no longer skipped after a sync, and model lists no longer show the placeholder as a model.
 - **Skill descriptions**: `description: >` and `|` blocks and wrapped lines in `SKILL.md` are read in full, not as `>`. Skills imported with a wrong description show as `updated` in the local scan, so importing with `overwrite` repairs them. Nested keys such as `metadata.name` no longer replace the real ones.
