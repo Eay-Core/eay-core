@@ -406,7 +406,7 @@ pub async fn handle_list_models_v1(State(engine): State<GatewayEngine>) -> Json<
     for id in engine.auto_provider_order(&settings) {
         let (alias, seeds) = match (OAUTH_PROVIDERS.iter().find(|o| o.id == id), PROVIDERS.iter().find(|p| p.id == id)) {
             (Some(o), _) => (o.alias, o.seed_models),
-            (None, Some(p)) => (p.alias, p.seed_models),
+            (None, Some(p)) => (p.alias, p.callable_seeds()),
             _ => continue,
         };
         for m in engine.store.display_models(&id, seeds) {

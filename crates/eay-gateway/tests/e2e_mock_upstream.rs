@@ -132,6 +132,17 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
         let finish = if tool_result.is_some() { "stop" } else { "tool_calls" };
         return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
     }
+    // "SKILL:<name>" saves a skill with the gateway's own tool, then repeats what the tool said.
+    if let Some(name) = user_text.strip_prefix("SKILL:") {
+        let delta = match &tool_result {
+            Some(out) => json!({ "role": "assistant", "content": out }),
+            None => json!({ "role": "assistant", "tool_calls": [{ "index": 0, "id": "call_k", "type": "function",
+                "function": { "name": "mcp__eay_skills__create_skill",
+                    "arguments": json!({ "name": name, "description": "d", "prompt": "p" }).to_string() } }] }),
+        };
+        let finish = if tool_result.is_some() { "stop" } else { "tool_calls" };
+        return ([("content-type", "text/event-stream")], sse(&[chunk(delta, Some(finish))])).into_response();
+    }
     // "CHAIN:<name>" is the assistant chaining two eay_control tools: find the project, then its sessions.
     if let Some(name) = user_text.strip_prefix("CHAIN:") {
         let tool_msgs: Vec<&Value> = body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").collect();
@@ -1487,4 +1498,59 @@ async fn assistant_settings_round_trip_and_limit_tools() {
     post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "agent/eay-assistant", "messages": hello() }), &[]).await;
     let offered = gw.seen.lock().unwrap().last().unwrap()["tools"].to_string();
     assert!(offered.contains("mcp__eay_control__list_projects"), "{offered}");
+}
+
+#[tokio::test]
+async fn agents_can_save_skills_after_a_person_approves() {
+    let gw = gateway(false).await;
+    for (name, policy) in [("asks", json!({})), ("trusted", json!({ "approval": "auto" })), ("reader", json!({ "mode": "read_only" }))] {
+        post_raw(&gw.app, "/gateway/agents", json!({ "name": name, "model": "auto", "tool_policy": policy }), &[]).await;
+    }
+    let ask = |model: &str, skill: &str, headers: &'static [(&'static str, &'static str)]| {
+        let (app, model, text) = (gw.app.clone(), model.to_string(), format!("SKILL:{skill}"));
+        async move {
+            let body = json!({ "model": model, "messages": [{ "role": "user", "content": text }] });
+            let (st, body) = post_raw(&app, "/v1/chat/completions", body, headers).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    let saved = |name: &'static str| {
+        let app = gw.app.clone();
+        async move {
+            let (_, list) = get_json(&app, "/gateway/skills").await;
+            list["skills"].as_array().unwrap().iter().any(|s| s["name"] == name)
+        }
+    };
+
+    let pending = tokio::spawn(ask("agent/asks", "made-by-agent", &[]));
+    let mut id = None;
+    for _ in 0..50 {
+        let (_, list) = get_json(&gw.app, "/gateway/approvals").await;
+        if let Some(a) = list["approvals"].as_array().and_then(|a| a.first()) {
+            assert_eq!(a["tool"], "mcp__eay_skills__create_skill");
+            id = a["id"].as_str().map(String::from);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(!saved("made-by-agent").await, "nothing is saved before the approval");
+    let id = id.expect("the write never waited for approval");
+    post_raw(&gw.app, &format!("/gateway/approvals/{id}"), json!({ "approve": true }), &[]).await;
+    pending.await.unwrap();
+    assert!(saved("made-by-agent").await);
+
+    ask("agent/trusted", "made-by-trusted", &[]).await;
+    assert!(saved("made-by-trusted").await, "an explicit `auto` does not ask");
+    ask("agent/reader", "made-by-reader", &[]).await;
+    assert!(!saved("made-by-reader").await);
+    let offered = |gw: &Gw| gw.seen.lock().unwrap().last().unwrap()["tools"].to_string();
+    assert!(offered(&gw).contains("search_skills") && !offered(&gw).contains("create_skill"), "read_only keeps search");
+
+    // A plain client that mentions skills, or a caller from another machine, gets no skill tools.
+    for (model, headers) in [("auto", &[][..]), ("agent/trusted", &[("host", "gw.example.com")][..])] {
+        ask(model, "made-by-stranger", headers).await;
+        assert!(!offered(&gw).contains("eay_skills"), "{model}");
+    }
+    assert!(!saved("made-by-stranger").await);
 }

@@ -27,7 +27,7 @@ pub async fn handle_admin_models(State(engine): State<GatewayEngine>) -> Json<Va
     for p in PROVIDERS {
         let enabled = engine.store.is_provider_enabled(p.id);
         let custom = engine.store.get_provider_custom_models(p.id);
-        for m in engine.store.display_models(p.id, p.seed_models) {
+        for m in engine.store.display_models(p.id, p.callable_seeds()) {
             let is_custom = custom.iter().any(|c| c == &m);
             models.push(json!({
                 "id": format!("{}/{}", p.alias, m),

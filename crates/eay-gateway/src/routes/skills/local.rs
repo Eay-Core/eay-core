@@ -5,6 +5,7 @@ use axum::{
     Json,
 };
 use eay_gateway_core::engine::GatewayEngine;
+use eay_gateway_core::skills::{find_installed, parse_frontmatter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -54,7 +55,7 @@ pub(super) fn load_agents_skill_lock() -> HashMap<String, String> {
     if let Some(obj) = val.get("skills").and_then(Value::as_object) {
         for (k, entry) in obj {
             if let Some(src) = entry.get("source").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                let norm_k = normalize_skill_name(k);
+                let norm_k = normalize_name(k);
                 if !norm_k.is_empty() {
                     map.insert(norm_k, src.to_string());
                 }
@@ -69,12 +70,6 @@ pub(super) struct LocalScannedDir {
     pub(super) label: String,
     pub(super) path: String,
     pub(super) exists: bool,
-}
-
-pub(super) fn normalize_skill_name(raw: &str) -> String {
-    let cleaned: String =
-        raw.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
-    cleaned.trim_matches('-').to_string()
 }
 
 pub(super) fn default_local_skill_roots() -> Vec<(String, std::path::PathBuf)> {
@@ -144,8 +139,8 @@ pub(super) fn scan_local_skill_roots(
             if raw.trim().is_empty() {
                 continue;
             }
-            let (fm_name, fm_desc, body) = parse_skill_frontmatter(&raw);
-            let name = normalize_skill_name(fm_name.as_deref().unwrap_or(&fallback_name));
+            let (fm_name, fm_desc, body) = parse_frontmatter(&raw);
+            let name = normalize_name(fm_name.as_deref().unwrap_or(&fallback_name));
             if name.is_empty() {
                 continue;
             }
@@ -167,7 +162,7 @@ pub(super) fn scan_local_skill_roots(
                 Some(existing_body) if existing_body.trim() == body.trim() => "installed",
                 Some(_) => "updated",
             };
-            let repo_source = lock_map.get(&name).or_else(|| lock_map.get(&normalize_skill_name(&fallback_name))).cloned();
+            let repo_source = lock_map.get(&name).or_else(|| lock_map.get(&normalize_name(&fallback_name))).cloned();
             let description = fm_desc.unwrap_or_else(|| {
                 if let Some(ref repo) = repo_source {
                     format!("Imported from {repo}")
@@ -264,7 +259,7 @@ pub async fn handle_local_skills_import(
     .map_err(|e| GatewayError::Internal(e.to_string()))?;
 
     let selected: Option<HashSet<String>> =
-        payload.names.map(|list| list.into_iter().map(|n| normalize_skill_name(&n)).filter(|n| !n.is_empty()).collect());
+        payload.names.map(|list| list.into_iter().map(|n| normalize_name(&n)).filter(|n| !n.is_empty()).collect());
 
     let mut imported = Vec::new();
     let mut updated = Vec::new();
@@ -284,8 +279,13 @@ pub async fn handle_local_skills_import(
                 skipped.push(item.name);
             }
             status => {
-                let source = format!("local:{}", item.sources.first().map(String::as_str).unwrap_or("device"));
-                if engine.store.save_skill(&item.name, &item.description, &item.prompt, true, Some(&source)).is_ok() {
+                // A known repository is kept, so the skill can be updated from it later.
+                let local = || format!("local:{}", item.sources.first().map(String::as_str).unwrap_or("device"));
+                let source = item.repo_source.clone().unwrap_or_else(local);
+                // Updating keeps the installed skill's own name (its case may differ) and whether it is on.
+                let old = find_installed(&engine, &item.name);
+                let (name, enabled) = old.as_ref().map_or((item.name.as_str(), true), |o| (o.name.as_str(), o.enabled));
+                if engine.store.save_skill(name, &item.description, &item.prompt, enabled, Some(&source)).is_ok() {
                     if status == "updated" {
                         updated.push(item.name);
                     } else {

@@ -111,6 +111,14 @@ pub async fn handle_list_mcp(State(engine): State<GatewayEngine>) -> Json<Value>
             eay_gateway_core::store::task_tools(),
         ),
         summarize_builtin_tools(
+            eay_gateway_core::skills::SERVER,
+            "Skills",
+            "Search, read, create, install, and update skills.",
+            "active",
+            true,
+            eay_gateway_core::skills::tools(),
+        ),
+        summarize_builtin_tools(
             eay_gateway_core::control::SERVER,
             "Gateway Control",
             "Inspect gateway health, providers, and routing status via Assistant.",

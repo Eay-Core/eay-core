@@ -57,9 +57,14 @@ impl GatewayEngine {
         if let Some(p) = find_provider_by_alias(prefix).or_else(|| find_provider_by_id(prefix)) {
             // The user's own models first: adding one is the signal they want it used.
             let mut models = self.store.get_provider_custom_models(p.id);
-            for m in p.seed_models {
-                if !models.iter().any(|x| x == m) {
-                    models.push(m.to_string());
+            // Without built-in models (`custom`, B.AI) the synced list is all there is to pick from.
+            let base = match p.callable_seeds() {
+                [] => self.store.get_synced_models(p.id).0,
+                seeds => seeds.iter().map(|m| m.to_string()).collect(),
+            };
+            for m in base {
+                if !models.contains(&m) {
+                    models.push(m);
                 }
             }
             return models.iter().take(s.auto_models_per_provider).map(|m| target(p.id, m, "apikey")).collect();

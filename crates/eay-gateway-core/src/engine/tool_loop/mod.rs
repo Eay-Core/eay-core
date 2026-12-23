@@ -81,6 +81,12 @@ impl GatewayEngine {
         // What a subagent started here may do: the strictest of everything above, one level deeper.
         let child_policy = combine_policies(&policies);
         let is_assistant = running_agent.as_deref() == Some(crate::control::ASSISTANT_AGENT);
+        // Only for runs of an agent, project or session on this machine: a client such as Claude Code
+        // that merely mentions skills keeps its own tools, and a remote key cannot edit the library.
+        let manage_skills = is_assistant
+            || (opts.mcp_allowed
+                && (running_agent.is_some() || prep.usage_tags.project.is_some() || prep.session_key.is_some())
+                && wants_skill_tools(&last_user_text, body));
         let mut merged_tools: Vec<Value> = Vec::new();
         let mut mcp_index = crate::mcp::McpToolIndex::default();
         if !mcp_records.is_empty()
@@ -88,6 +94,7 @@ impl GatewayEngine {
             || project_root.is_some()
             || effective_web_search
             || has_skill_catalog
+            || manage_skills
             || github_connected
             || has_project_tasks
             || media_requested
@@ -129,10 +136,10 @@ impl GatewayEngine {
             if is_assistant {
                 offer_permitted(crate::control::tools(), &policies, &mut merged_tools, &mut mcp_index);
             }
-            if has_skill_catalog {
-                let (tools, index) = skill_tools();
-                merged_tools.extend(tools);
-                mcp_index.extend(index);
+            if manage_skills {
+                offer_permitted(crate::skills::tools(), &policies, &mut merged_tools, &mut mcp_index);
+            } else if has_skill_catalog {
+                offer_permitted(crate::skills::read_tool(), &policies, &mut merged_tools, &mut mcp_index);
             }
             if !merged_tools.is_empty() && opts.depth == 0 && opts.session_id.is_some() {
                 merged_tools.push(ask_user_tool());
@@ -384,7 +391,9 @@ impl GatewayEngine {
                     // Re-check at run time: a model can name a tool it was never offered.
                     let tool_ref = mcp_index.get(full_name).filter(|r| crate::mcp::all_permit(&policies, r)).cloned();
                     let approved = match &tool_ref {
-                        Some(r) if crate::mcp::any_needs_approval(&policies, r.read_only) => {
+                        Some(r)
+                            if crate::mcp::any_needs_approval(&policies, r.read_only) || crate::skills::needs_approval(&policies, r) =>
+                        {
                             self.activity
                                 .request_approval(run_id, parent_id.as_deref(), agent_label.as_deref(), full_name, args.clone())
                                 .await
@@ -452,13 +461,7 @@ impl GatewayEngine {
                                 None => "No project is attached to this session.".into(),
                             },
                             _ if srv_name == crate::control::SERVER => crate::control::call_tool(self, run_id, tool_name, &args),
-                            _ if srv_name == SKILLS_SERVER => {
-                                let skill_name = args["name"].as_str().unwrap_or("").trim();
-                                match self.store.get_skill(skill_name).filter(|s| s.enabled) {
-                                    Some(sk) => format!("[Gateway Skill: {}]\n{}", sk.name, sk.prompt),
-                                    None => format!("Skill '{skill_name}' not found or disabled."),
-                                }
-                            }
+                            _ if srv_name == crate::skills::SERVER => crate::skills::call_tool(self, run_id, tool_name, &args).await,
                             Some(srv) => match crate::mcp::call_tool_rich(&self.http_client, srv, tool_name, args).await {
                                 Ok(out) => {
                                     tool_images.extend(

@@ -391,6 +391,25 @@ mod resolve_targets {
     }
 
     #[test]
+    fn auto_uses_the_real_models_of_the_custom_provider_never_its_placeholder() {
+        let (e, _d) = engine();
+        e.store.connect_provider("custom", "", Some("http://127.0.0.1:1/v1")).unwrap();
+        assert!(e.resolve_targets("auto").is_empty(), "nothing synced or added yet");
+        e.store.set_synced_models("custom", &["alpha".into()]).unwrap();
+        assert_eq!(ids(&e.resolve_targets("auto")), ["custom/alpha"]);
+        e.store.add_provider_model("custom", "mine").unwrap();
+        assert_eq!(ids(&e.resolve_targets("custom/auto")), ["custom/mine", "custom/alpha"]);
+    }
+
+    #[test]
+    fn auto_uses_synced_models_of_a_provider_without_built_in_ones() {
+        let (e, _d) = engine();
+        e.store.save_provider_key("bai", "k").unwrap();
+        e.store.set_synced_models("bai", &["live-1".into()]).unwrap();
+        assert_eq!(ids(&e.resolve_targets("auto")), ["bai/live-1"]);
+    }
+
+    #[test]
     fn an_unknown_combo_resolves_to_nothing() {
         let (e, _d) = engine();
         assert!(e.resolve_targets("auto/missing-combo").is_empty());

@@ -21,6 +21,12 @@ fn each_mode_offers_exactly_its_tiers() {
             assert_eq!(policy.needs_approval(r.read_only), tier > Tier::Ui, "{name}");
         }
     }
+    let (_, skills) = crate::skills::tools();
+    let install = skills.get(&crate::mcp::encode_tool_name(crate::skills::SERVER, "install_skill")).unwrap();
+    for (mode, allowed) in [("read_only", false), ("standard", true)] {
+        set_assistant_access(&e.store, Some(mode), None).unwrap();
+        assert_eq!(assistant_policy(&e.store).permits(install), allowed, "{mode}");
+    }
     assert!(set_assistant_access(&e.store, Some("root"), None).is_err());
     assert!(set_assistant_access(&e.store, None, Some("never")).is_err());
 }

@@ -269,6 +269,7 @@ pub fn call(engine: &GatewayEngine, run_id: &str, tool: &str, args: &Value) -> R
         }
         "toggle_skill" => {
             let k = s.toggle_skill(name()?)?;
+            emit(engine, run_id, json!({ "kind": "reload_data", "what": "skills" }));
             Ok(json!({ "ok": true, "skill": k.name, "enabled": k.enabled }))
         }
         "toggle_mcp_server" => {

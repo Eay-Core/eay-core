@@ -28,6 +28,15 @@ impl Provider {
     pub fn serves_chat(&self) -> bool {
         self.family != MEDIA && self.family != SEARCH
     }
+
+    /// Built-in models that can really be requested. The seed of `custom` is only a name hint for the UI.
+    pub fn callable_seeds(&self) -> &'static [&'static str] {
+        if self.id == "custom" {
+            &[]
+        } else {
+            self.seed_models
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -4,6 +4,21 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Added
+- **Agents can manage skills**: new `eay_skills` tools `search_skills`, `create_skill`, `update_skill` and `install_skill` next to `read_skill`, for the Workspace Assistant and for agent, project and session runs on this machine that mention skills. Changes wait for approval unless the tool policy sets its own approval mode. `GET /gateway/mcp` lists the server under `builtin_servers`.
+- **Core crate API**: new `skills` module (`parse_frontmatter`, `marketplace::{search, fetch}`, `tools`), and `Provider::callable_seeds`.
+
+### Changed
+- **`read_skill` follows the tool policy** when tools are offered, not only when it is called.
+
+### Fixed
+- **`auto` with a custom provider**: it now uses the models synced from or added to the `custom` provider, instead of sending the placeholder name `custom/<model-name>` upstream. B.AI, which has no built-in models either, is no longer skipped after a sync, and model lists no longer show the placeholder as a model.
+- **Skill descriptions**: `description: >` and `|` blocks and wrapped lines in `SKILL.md` are read in full, not as `>`. Nested keys such as `metadata.name` no longer replace the real ones.
+- **Wrong skill downloaded**: when a skill id was not found in a repository, the marketplace could return another skill from it. It now answers 404, and repositories whose default branch is not `main` or `master` work.
+- **Marketplace paging** no longer stops after 200 skills once the list is cached.
+- **Importing local skills** with `overwrite` keeps a disabled skill disabled, keeps its name's case, and remembers its repository.
+- **Saving a skill** without a `source` returns the source that is stored, not `null`.
+
 ## [0.19.0] - 2026-12-22
 
 ### Security

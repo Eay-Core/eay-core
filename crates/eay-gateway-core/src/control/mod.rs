@@ -71,7 +71,10 @@ pub fn set_assistant_access(store: &crate::store::GatewayStore, mode: Option<&st
 pub fn assistant_policy(store: &crate::store::GatewayStore) -> crate::mcp::ToolPolicy {
     let (mode, approval) = assistant_access(store);
     let max = mode_tier(&mode);
-    let deny = specs().into_iter().filter(|s| s.2 > max).map(|s| format!("{SERVER}/{}", s.0)).collect();
+    let mut deny: Vec<String> = specs().into_iter().filter(|s| s.2 > max).map(|s| format!("{SERVER}/{}", s.0)).collect();
+    if max < Tier::Change {
+        deny.extend(crate::skills::WRITE_TOOLS.map(|t| format!("{}/{t}", crate::skills::SERVER)));
+    }
     crate::mcp::ToolPolicy { approval: Some(approval), deny, ..Default::default() }
 }
 
@@ -242,7 +245,7 @@ fn ui_action(engine: &GatewayEngine, tool: &str, args: &Value) -> Result<Value, 
 
 /// Every whitespace-separated word of `query` appears in `text`, case-insensitive.
 /// shortcut: substring match, no typo tolerance; upgrade to a scored fuzzy match if names get long.
-fn matches(text: &str, query: &str) -> bool {
+pub(crate) fn matches(text: &str, query: &str) -> bool {
     let text = text.to_lowercase();
     query.to_lowercase().split_whitespace().all(|w| text.contains(w))
 }
@@ -296,7 +299,7 @@ fn list_models(engine: &GatewayEngine, only: Option<&str>) -> Value {
     for id in engine.auto_provider_order(&settings).into_iter().filter(|id| only.is_none_or(|o| o == id)) {
         let (alias, seeds) = match (OAUTH_PROVIDERS.iter().find(|o| o.id == id), PROVIDERS.iter().find(|p| p.id == id)) {
             (Some(o), _) => (o.alias, o.seed_models),
-            (None, Some(p)) => (p.alias, p.seed_models),
+            (None, Some(p)) => (p.alias, p.callable_seeds()),
             _ => continue,
         };
         let models: Vec<String> = engine.store.display_models(&id, seeds).into_iter().map(|m| format!("{alias}/{m}")).collect();

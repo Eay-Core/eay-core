@@ -1,10 +1,7 @@
-use super::*;
-use crate::error::GatewayError;
-use axum::{
-    extract::{Query, State},
-    Json,
-};
-use eay_gateway_core::engine::GatewayEngine;
+//! The skills.sh marketplace: browse and search listings, download a `SKILL.md` from its GitHub repo.
+
+use super::{normalize_name, parse_frontmatter};
+use crate::engine::{ChatError, GatewayEngine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -12,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct RepoStats {
+struct RepoStats {
     stars: u64,
     forks: u64,
     watchers: u64,
@@ -22,23 +19,24 @@ pub(super) struct RepoStats {
     github_url: String,
 }
 
-pub(super) type RepoStatsCache = Mutex<HashMap<String, (Instant, Option<RepoStats>)>>;
-pub(super) type MarketplaceQueryCache = Mutex<HashMap<String, (Instant, Vec<Value>)>>;
+type RepoStatsCache = Mutex<HashMap<String, (Instant, Option<RepoStats>)>>;
+/// Listings by query, with the total the marketplace reported for it.
+type MarketplaceQueryCache = Mutex<HashMap<String, (Instant, Vec<Value>, usize)>>;
 
-pub(super) fn repo_stats_cache() -> &'static RepoStatsCache {
+fn repo_stats_cache() -> &'static RepoStatsCache {
     static CACHE: OnceLock<RepoStatsCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) fn marketplace_query_cache() -> &'static MarketplaceQueryCache {
+fn marketplace_query_cache() -> &'static MarketplaceQueryCache {
     static CACHE: OnceLock<MarketplaceQueryCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub(super) const REPO_STATS_TTL: Duration = Duration::from_secs(900);
-pub(super) const QUERY_CACHE_TTL: Duration = Duration::from_secs(300);
+const REPO_STATS_TTL: Duration = Duration::from_secs(900);
+const QUERY_CACHE_TTL: Duration = Duration::from_secs(300);
 
-pub(super) async fn fetch_repo_stats(engine: GatewayEngine, source: String) -> (String, Option<RepoStats>) {
+async fn fetch_repo_stats(engine: GatewayEngine, source: String) -> (String, Option<RepoStats>) {
     if let Ok(guard) = repo_stats_cache().lock() {
         if let Some((ts, cached)) = guard.get(&source) {
             if ts.elapsed() < REPO_STATS_TTL {
@@ -74,23 +72,29 @@ pub(super) async fn fetch_repo_stats(engine: GatewayEngine, source: String) -> (
     (source, stats)
 }
 
-#[derive(Deserialize)]
-pub struct MarketplaceSearchQuery {
-    q: Option<String>,
-    view: Option<String>,
-    official: Option<bool>,
-    limit: Option<usize>,
-    offset: Option<usize>,
+#[derive(Debug, Default, Deserialize)]
+pub struct SearchParams {
+    pub q: Option<String>,
+    pub view: Option<String>,
+    pub official: Option<bool>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
 }
 
-#[derive(Deserialize)]
-pub struct MarketplaceFetchPayload {
-    source: String,
-    #[serde(alias = "skillId")]
-    skill_id: String,
+/// A `SKILL.md` downloaded from GitHub, ready to save.
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteSkill {
+    pub name: String,
+    pub description: String,
+    pub prompt: String,
+    pub raw: String,
+    pub source: String,
+    pub source_url: String,
+    pub github_url: String,
+    pub path: String,
 }
 
-pub(super) fn is_safe_repo(source: &str) -> bool {
+pub fn is_safe_repo(source: &str) -> bool {
     let mut parts = source.split('/');
     let (Some(owner), Some(repo), None) = (parts.next(), parts.next(), parts.next()) else {
         return false;
@@ -104,17 +108,15 @@ pub(super) fn is_safe_repo(source: &str) -> bool {
     ok_seg(owner) && ok_seg(repo)
 }
 
-pub(super) fn is_safe_skill_id(id: &str) -> bool {
+fn is_safe_skill_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && !id.contains("..")
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
-pub async fn handle_marketplace_search(
-    State(engine): State<GatewayEngine>,
-    Query(query): Query<MarketplaceSearchQuery>,
-) -> Result<Json<Value>, GatewayError> {
+/// One page of marketplace skills: a search when `q` is set, else a leaderboard.
+pub async fn search(engine: &GatewayEngine, query: &SearchParams) -> Result<Value, ChatError> {
     let raw_q = query.q.as_deref().unwrap_or("").trim();
     let official_only = query.official.unwrap_or(false);
     let view = match query.view.as_deref().map(str::trim) {
@@ -139,11 +141,10 @@ pub async fn handle_marketplace_search(
     let cached_all = marketplace_query_cache()
         .lock()
         .ok()
-        .and_then(|g| g.get(&cache_key).filter(|(ts, _)| ts.elapsed() < QUERY_CACHE_TTL).map(|(_, items)| items.clone()));
+        .and_then(|g| g.get(&cache_key).filter(|(ts, ..)| ts.elapsed() < QUERY_CACHE_TTL).map(|(_, items, total)| (items.clone(), *total)));
 
-    let (all_skills, upstream_total) = if let Some(items) = cached_all {
-        let len = items.len();
-        (items, len)
+    let (all_skills, upstream_total) = if let Some(cached) = cached_all {
+        cached
     } else {
         let res = if use_leaderboard {
             let url = format!("https://skills.sh/api/skills/{view}/{leaderboard_page}");
@@ -154,7 +155,7 @@ pub async fn handle_marketplace_search(
                 .timeout(std::time::Duration::from_secs(12))
                 .send()
                 .await
-                .map_err(|e| GatewayError::BadGateway(format!("Failed to reach skills.sh: {e}")))?
+                .map_err(|e| ChatError::BadGateway(format!("Failed to reach skills.sh: {e}")))?
         } else {
             let effective_q = if raw_q.is_empty() { "best" } else { raw_q };
             engine
@@ -165,13 +166,13 @@ pub async fn handle_marketplace_search(
                 .timeout(std::time::Duration::from_secs(12))
                 .send()
                 .await
-                .map_err(|e| GatewayError::BadGateway(format!("Failed to reach skills.sh: {e}")))?
+                .map_err(|e| ChatError::BadGateway(format!("Failed to reach skills.sh: {e}")))?
         };
 
         if !res.status().is_success() {
-            return Err(GatewayError::BadGateway(format!("skills.sh returned HTTP {}", res.status().as_u16())));
+            return Err(ChatError::BadGateway(format!("skills.sh returned HTTP {}", res.status().as_u16())));
         }
-        let body: Value = res.json().await.map_err(|e| GatewayError::BadGateway(format!("Invalid JSON from skills.sh: {e}")))?;
+        let body: Value = res.json().await.map_err(|e| ChatError::BadGateway(format!("Invalid JSON from skills.sh: {e}")))?;
 
         let mut items = body.get("skills").and_then(Value::as_array).cloned().unwrap_or_default();
         // Ensure every item has a stable `id` (`source/skillId`) for leaderboard results
@@ -191,9 +192,9 @@ pub async fn handle_marketplace_search(
 
         if let Ok(mut guard) = marketplace_query_cache().lock() {
             if guard.len() > 100 {
-                guard.retain(|_, (ts, _)| ts.elapsed() < QUERY_CACHE_TTL);
+                guard.retain(|_, (ts, ..)| ts.elapsed() < QUERY_CACHE_TTL);
             }
-            guard.insert(cache_key, (Instant::now(), items.clone()));
+            guard.insert(cache_key, (Instant::now(), items.clone(), up_total));
         }
         (items, up_total)
     };
@@ -246,7 +247,7 @@ pub async fn handle_marketplace_search(
         }
     }
 
-    Ok(Json(json!({
+    Ok(json!({
         "view": view,
         "query": raw_q,
         "official": official_only,
@@ -254,125 +255,103 @@ pub async fn handle_marketplace_search(
         "total": total,
         "offset": offset,
         "has_more": has_more,
-    })))
+    }))
 }
 
-pub async fn handle_marketplace_fetch(
-    State(engine): State<GatewayEngine>,
-    Json(payload): Json<MarketplaceFetchPayload>,
-) -> Result<Json<Value>, GatewayError> {
-    let source = payload.source.trim();
-    let skill_id = payload.skill_id.trim();
+/// Larger files are not skills, and every byte ends up in prompts.
+const MAX_SKILL_BYTES: usize = 512 * 1024;
+
+/// Downloads one skill. `skill_id` is its folder or its frontmatter name; a file that matches
+/// neither is only accepted when it is the repository's single skill.
+pub async fn fetch(engine: &GatewayEngine, source: &str, skill_id: &str) -> Result<RemoteSkill, ChatError> {
+    let (source, skill_id) = (source.trim(), skill_id.trim());
     if !is_safe_repo(source) {
-        return Err(GatewayError::BadRequest("Invalid GitHub repository source (expected owner/repo)".into()));
+        return Err(ChatError::BadRequest("Invalid GitHub repository source (expected owner/repo)".into()));
     }
     if !is_safe_skill_id(skill_id) {
-        return Err(GatewayError::BadRequest("Invalid skillId".into()));
+        return Err(ChatError::BadRequest("Invalid skillId".into()));
     }
-
-    let stripped = skill_id.split_once('-').map(|(_, rest)| rest).filter(|r| !r.is_empty());
-    let mut candidates =
-        vec![format!("skills/{skill_id}/SKILL.md"), format!("{skill_id}/SKILL.md"), format!(".claude/skills/{skill_id}/SKILL.md")];
-    if let Some(short) = stripped {
-        candidates.push(format!("skills/{short}/SKILL.md"));
-        candidates.push(format!("{short}/SKILL.md"));
+    for path in [format!("skills/{skill_id}/SKILL.md"), format!("{skill_id}/SKILL.md"), format!(".claude/skills/{skill_id}/SKILL.md")] {
+        if let Some(skill) = download(engine, source, &path, skill_id).await {
+            return Ok(skill);
+        }
     }
-    candidates.push("SKILL.md".into());
-
-    let mut found: Option<(String, String, String)> = None;
-
-    'direct: for branch in ["main", "master"] {
-        for path in &candidates {
-            let url = format!("https://raw.githubusercontent.com/{source}/{branch}/{path}");
-            if let Ok(resp) =
-                engine.http_client.get(&url).header("User-Agent", "eay-gateway/0.6").timeout(std::time::Duration::from_secs(8)).send().await
-            {
-                if resp.status().is_success() {
-                    if let Ok(text) = resp.text().await {
-                        if !text.trim().is_empty() {
-                            found = Some((text, url, path.clone()));
-                            break 'direct;
-                        }
-                    }
-                }
+    let wanted = normalize_name(skill_id);
+    // Listings often prefix the folder with the owner (`vercel-react-…` lives in `react-…`).
+    let mut guesses = vec!["SKILL.md".to_string()];
+    if let Some((_, short)) = skill_id.split_once('-').filter(|(_, rest)| !rest.is_empty()) {
+        guesses.insert(0, format!("skills/{short}/SKILL.md"));
+        guesses.insert(1, format!("{short}/SKILL.md"));
+    }
+    for path in guesses {
+        if let Some(skill) = download(engine, source, &path, skill_id).await.filter(|s| s.name == wanted) {
+            return Ok(skill);
+        }
+    }
+    let paths = skill_paths(engine, source).await;
+    let single = paths.len() == 1;
+    for path in rank_paths(paths, skill_id).into_iter().take(8) {
+        if let Some(skill) = download(engine, source, &path, skill_id).await {
+            if single || folder_is(&path, skill_id) || skill.name == wanted {
+                return Ok(skill);
             }
         }
     }
+    Err(ChatError::NotFound(format!("Could not locate SKILL.md for '{skill_id}' in github.com/{source}")))
+}
 
-    // Fallback: query GitHub tree API to locate SKILL.md inside nested directories
-    if found.is_none() {
-        let tree_url = format!("https://api.github.com/repos/{source}/git/trees/HEAD?recursive=1");
-        if let Ok(resp) = engine
-            .http_client
-            .get(&tree_url)
-            .header("User-Agent", "eay-gateway/0.6")
-            .timeout(std::time::Duration::from_secs(10))
-            .send()
-            .await
-        {
-            if resp.status().is_success() {
-                if let Ok(tree_json) = resp.json::<Value>().await {
-                    let skill_paths: Vec<String> = tree_json["tree"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|item| item["path"].as_str())
-                        .filter(|p| p.ends_with("SKILL.md") || p.ends_with("skill.md"))
-                        .map(String::from)
-                        .collect();
-
-                    let needle_lower = skill_id.to_lowercase();
-                    let short_lower = stripped.map(|s| s.to_lowercase());
-                    let best_path = skill_paths
-                        .iter()
-                        .find(|p| p.to_lowercase().contains(&needle_lower))
-                        .or_else(|| short_lower.as_ref().and_then(|s| skill_paths.iter().find(|p| p.to_lowercase().contains(s))))
-                        .or_else(|| skill_paths.first());
-
-                    if let Some(path) = best_path {
-                        let raw_url = format!("https://raw.githubusercontent.com/{source}/HEAD/{path}");
-                        if let Ok(raw_resp) = engine
-                            .http_client
-                            .get(&raw_url)
-                            .header("User-Agent", "eay-gateway/0.6")
-                            .timeout(std::time::Duration::from_secs(10))
-                            .send()
-                            .await
-                        {
-                            if raw_resp.status().is_success() {
-                                if let Ok(text) = raw_resp.text().await {
-                                    if !text.trim().is_empty() {
-                                        found = Some((text, raw_url, path.clone()));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+async fn download(engine: &GatewayEngine, source: &str, path: &str, skill_id: &str) -> Option<RemoteSkill> {
+    let source_url = format!("https://raw.githubusercontent.com/{source}/HEAD/{path}");
+    let req = engine.http_client.get(&source_url).header("User-Agent", "eay-gateway").timeout(Duration::from_secs(8));
+    let resp = req.send().await.ok().filter(|r| r.status().is_success())?;
+    if resp.content_length().is_some_and(|n| n > MAX_SKILL_BYTES as u64) {
+        return None;
     }
+    let raw = resp.text().await.ok().filter(|t| !t.trim().is_empty() && t.len() <= MAX_SKILL_BYTES)?;
+    let (name, description, prompt) = parse_frontmatter(&raw);
+    Some(RemoteSkill {
+        name: normalize_name(name.as_deref().unwrap_or(skill_id)),
+        description: description.unwrap_or_else(|| format!("Imported from {source}")),
+        prompt,
+        raw,
+        source: source.to_string(),
+        github_url: format!("https://github.com/{source}/blob/HEAD/{path}"),
+        source_url,
+        path: path.to_string(),
+    })
+}
 
-    let Some((raw, source_url, path)) = found else {
-        return Err(GatewayError::NotFound(format!("Could not locate SKILL.md for '{skill_id}' in github.com/{source}")));
+/// Every `SKILL.md` in the repository, or none when GitHub's API is unavailable or rate limited.
+async fn skill_paths(engine: &GatewayEngine, source: &str) -> Vec<String> {
+    let url = format!("https://api.github.com/repos/{source}/git/trees/HEAD?recursive=1");
+    let req = engine.http_client.get(&url).header("User-Agent", "eay-gateway").timeout(Duration::from_secs(10));
+    let tree = match req.send().await {
+        Ok(r) if r.status().is_success() => r.json::<Value>().await.unwrap_or_default(),
+        _ => return Vec::new(),
     };
+    let paths = tree["tree"].as_array().into_iter().flatten().filter_map(|item| item["path"].as_str());
+    paths.filter(|p| p.rsplit('/').next().is_some_and(|f| f.eq_ignore_ascii_case("skill.md"))).map(String::from).collect()
+}
 
-    let (fm_name, fm_desc, body) = parse_skill_frontmatter(&raw);
-    let clean_name = fm_name
-        .unwrap_or_else(|| skill_id.to_string())
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
-        .collect::<String>();
+fn folder_is(path: &str, skill_id: &str) -> bool {
+    path.rsplit('/').nth(1).is_some_and(|folder| folder.eq_ignore_ascii_case(skill_id))
+}
 
-    Ok(Json(json!({
-        "name": clean_name,
-        "description": fm_desc.unwrap_or_else(|| format!("Imported from {source}")),
-        "prompt": body,
-        "raw": raw,
-        "source": source,
-        "source_url": source_url,
-        "github_url": format!("https://github.com/{source}/blob/HEAD/{path}"),
-        "path": path,
-    })))
+/// Most likely file first: the exact folder, then paths that mention the id, then the rest.
+fn rank_paths(mut paths: Vec<String>, skill_id: &str) -> Vec<String> {
+    let needle = skill_id.to_lowercase();
+    paths.sort_by_key(|p| if folder_is(p, skill_id) { 0 } else { 2 - u8::from(p.to_lowercase().contains(&needle)) });
+    paths
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_exact_folder_ranks_before_a_path_that_only_contains_the_id() {
+        let paths = ["other/SKILL.md", "skills/latest/SKILL.md", "plugins/x/Test/SKILL.md"].map(String::from).to_vec();
+        assert_eq!(rank_paths(paths, "test"), ["plugins/x/Test/SKILL.md", "skills/latest/SKILL.md", "other/SKILL.md"]);
+        assert!(!folder_is("SKILL.md", "test") && !folder_is("skills/latest/SKILL.md", "test"));
+    }
 }

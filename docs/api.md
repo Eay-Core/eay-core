@@ -433,6 +433,23 @@ Project-scoped task management backed by SQLite with DAG cycle detection, human 
 | `POST /gateway/projects/:id/tasks/sync-github` | Optional `{"target_repo":"owner/repo"}` — 2-way sync with GitHub Issues (pushes unlinked tickets, pulls new issues, reconciles closed/deleted `404`/`410` remote issues) |
 | `POST /gateway/projects/:id/tasks/export-footprint` | Export deterministic `<KEY>-<slug>.md` files to `<project.root>/.eay/tasks/` and prune stale files |
 
+## Skill Tools for Agents (`eay_skills`)
+
+Runs the gateway serves can manage the skill library themselves:
+
+| Tool | |
+|---|---|
+| `search_skills` | Installed skills that match `query`, plus installable ones from skills.sh (`installed_only`, `limit`) |
+| `read_skill` | Full instructions of an enabled skill |
+| `create_skill` | `name`, `description`, `prompt`. Refused when the name is taken |
+| `update_skill` | New `description` / `prompt`, or `from_source: true` to download the latest version from its repository (replaces local edits) |
+| `install_skill` | `source` (`owner/repo`) and `skill_id`. Installing again from the same repository updates it; a same-named skill from elsewhere needs `overwrite: true` |
+
+- **Who gets them:** `eay-assistant` always. Other runs get them when the message mentions skills, the request comes from this machine (loopback) and it runs as a saved agent, in a project or in a session. Runs that only see the skill catalog keep `read_skill` alone.
+- **Approval:** a skill is lasting instructions for every agent, so `create_skill`, `update_skill` and `install_skill` wait for a person (`/gateway/approvals`) unless the agent or key sets `tool_policy.approval` itself; `auto` runs them at once. The assistant follows its own approval setting, and its `read_only` mode has no write tools.
+- **Turning them off:** `"tool_policy": {"deny": ["eay_skills/*"]}`, or `"mode": "read_only"` to keep search and read.
+- Only `SKILL.md` is stored. Scripts and reference files next to it are not downloaded.
+
 ## Local Skills Discovery & Workspace Persistence
 
 | | |

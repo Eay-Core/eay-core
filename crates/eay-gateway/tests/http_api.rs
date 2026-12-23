@@ -401,6 +401,25 @@ mod skills {
     }
 
     #[tokio::test]
+    async fn importing_over_a_skill_keeps_its_name_and_off_state() {
+        let (app, _dir) = app();
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("zz-import-test.md"), "---\nname: zz-import-test\ndescription: >\n  New text\n---\nv2").unwrap();
+        let old = json!({ "name": "ZZ-Import-Test", "prompt": "v1", "enabled": false });
+        call(&app, "POST", "/gateway/skills", Some(old), None).await;
+        let import = json!({ "names": ["zz-import-test"], "overwrite": true, "dir": local.path() });
+        let (st, out) = call(&app, "POST", "/gateway/skills/local/import", Some(import), None).await;
+        assert_eq!((st, &out["updated"]), (StatusCode::OK, &json!(["zz-import-test"])), "{out}");
+        let (_, list) = call(&app, "GET", "/gateway/skills", None, None).await;
+        let hits: Vec<_> = list["skills"].as_array().unwrap().iter().filter(|s| s["prompt"] == "v2").collect();
+        assert_eq!(hits.len(), 1, "{list}");
+        assert_eq!(
+            (&hits[0]["name"], &hits[0]["enabled"], &hits[0]["description"]),
+            (&json!("ZZ-Import-Test"), &json!(false), &json!("New text"))
+        );
+    }
+
+    #[tokio::test]
     async fn rejects_invalid_skill_name() {
         let (app, _d) = app();
         let (st, _) = call(&app, "POST", "/gateway/skills", Some(json!({ "name": "bad+name", "prompt": "hi" })), None).await;
