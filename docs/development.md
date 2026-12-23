@@ -49,7 +49,7 @@ Apps share one installed gateway instead of bundling it; see
 key, so the release workflow stops early until this is set up. One person does this once, on their own
 computer:
 
-1. `brew install minisign`, then `minisign -G -p eay-core.pub -s eay-core.key` and choose a password.
+1. `brew install minisign`, then `minisign -G -E -p eay-core.pub -s eay-core.key` and choose a password.
 2. Replace the content of `crates/eay-gateway/release-key.pub` with `eay-core.pub`. Do the same in every
    app that installs the gateway (`eay-workspace/src-tauri/core-release-key.pub`).
 3. In the GitHub settings of eay-core, under Secrets and variables → Actions, add `MINISIGN_SECRET_KEY`
