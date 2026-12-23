@@ -441,6 +441,7 @@ Runs the gateway serves can manage the skill library themselves:
 |---|---|
 | `search_skills` | Installed skills that match `query`, plus installable ones from skills.sh (`installed_only`, `limit`) |
 | `read_skill` | Full instructions of an enabled skill |
+| `preview_skill` | Contents of a repository's skill (`source`, `skill_id`) without installing it |
 | `create_skill` | `name`, `description`, `prompt`. Refused when the name is taken |
 | `update_skill` | New `description` / `prompt`, or `from_source: true` to download the latest version from its repository (replaces local edits) |
 | `install_skill` | `source` (`owner/repo`) and `skill_id`. Installing again from the same repository updates it; a same-named skill from elsewhere needs `overwrite: true` |

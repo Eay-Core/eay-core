@@ -20,7 +20,7 @@ fn deduplicates_across_roots_and_marks_installed_and_updated() {
         .expect("write b new");
 
     let mut existing = HashMap::new();
-    existing.insert("rust-testing".to_string(), "Use cargo test.".to_string());
+    existing.insert("rust-testing".to_string(), ("Use cargo test.".to_string(), "Rust tests".to_string()));
 
     let roots = vec![("agents".to_string(), dir_a), ("claude".to_string(), dir_b)];
     let mut lock_map = HashMap::new();
@@ -34,6 +34,11 @@ fn deduplicates_across_roots_and_marks_installed_and_updated() {
     assert_eq!(found[1].status, "installed");
     assert_eq!(found[1].repo_source.as_deref(), Some("owner/rust-skills"));
     assert_eq!(found[1].sources, vec!["agents".to_string(), "claude".to_string()]);
+
+    // Same instructions, but a description an older version read wrongly.
+    existing.insert("rust-testing".to_string(), ("Use cargo test.".to_string(), ">".to_string()));
+    let (_, found) = scan_local_skill_roots(&roots, &existing, &lock_map);
+    assert_eq!(found.iter().find(|s| s.name == "rust-testing").map(|s| s.status), Some("updated"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
