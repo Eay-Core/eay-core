@@ -36,7 +36,7 @@ fn an_updated_gateway_restarts_only_after_running_work_is_done() {
     started.recv_timeout(Duration::from_secs(60)).unwrap();
 
     // An app that stays connected, and a request whose provider takes its time.
-    let _events = request(port, "GET /gateway/events HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let events = request(port, "GET /gateway/events HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let provider = TcpListener::bind("127.0.0.1:0").unwrap();
     let body = format!(r#"{{"api_key":"sk-test","base_url":"http://{}/v1"}}"#, provider.local_addr().unwrap());
     let mut working = request(
@@ -59,6 +59,11 @@ fn an_updated_gateway_restarts_only_after_running_work_is_done() {
     assert!(gateway.try_wait().unwrap().is_none(), "it keeps its process id, so launchd and systemd do not see an exit");
     // It must not restart again because of the same marker.
     assert!(started.recv_timeout(Duration::from_secs(8)).is_err());
+
+    // The next update finds no app connected at all.
+    drop(events);
+    std::fs::write(dir.path().join("eay-gateway.restart"), "").unwrap();
+    started.recv_timeout(Duration::from_secs(60)).unwrap();
 
     gateway.kill().unwrap();
     gateway.wait().unwrap();

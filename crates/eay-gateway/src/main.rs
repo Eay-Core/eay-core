@@ -12,6 +12,7 @@ use std::env;
 use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 struct Config {
     host: String,
@@ -148,6 +149,9 @@ async fn root_health() -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }
+
+/// How long running requests may take to finish after a stop. EAY Workspace kills the process after 5 s.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 async fn shutdown_signal() {
     let ctrl_c = async {
@@ -339,8 +343,10 @@ async fn serve(exe: Option<PathBuf>) -> bool {
         format_args!("eay-gateway v{} listening on http://{} (data: {})\n", env!("CARGO_PKG_VERSION"), addr, cfg.data_dir.display()),
     );
 
-    let restart = std::sync::Arc::new(tokio::sync::Notify::new());
-    let restarting = restart.clone();
+    let updated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let restarting = updated.clone();
+    let idled = std::sync::Arc::new(tokio::sync::Notify::new());
+    let idling = idled.clone();
     let hub_after = hub.clone();
     let server = axum::serve(listener, tower::make::Shared::new(gateway_service(app))).with_graceful_shutdown(async move {
         let idle = async {
@@ -349,7 +355,7 @@ async fn serve(exe: Option<PathBuf>) -> bool {
                 None => std::future::pending().await,
             }
         };
-        let updated = async {
+        let new_binary = async {
             match exe {
                 Some(exe) => replaced(update::restart_marker(&exe), hub.clone()).await,
                 None => std::future::pending().await,
@@ -357,29 +363,47 @@ async fn serve(exe: Option<PathBuf>) -> bool {
         };
         tokio::select! {
             _ = shutdown_signal() => {},
-            _ = idle => {},
-            _ = updated => restarting.notify_one(),
+            _ = idle => idling.notify_one(),
+            _ = new_binary => restarting.store(true, Ordering::Relaxed),
         }
     });
-    tokio::select! {
+    let restart = tokio::select! {
         result = server.into_future() => {
             if let Err(e) = result {
                 eprintln!("server error: {e}");
                 std::process::exit(1);
             }
-            false
+            // With no app connected the server ends at once, also when it is to start again.
+            updated.load(Ordering::Relaxed)
         }
-        // Open event streams never end by themselves, so a restart waits only for real work.
+        // Event streams never end by themselves, so open connections only get a short time to finish.
+        // Listens for the signal itself, so a stop also works while a restart waits for running work.
         _ = async {
-            restart.notified().await;
+            tokio::select! {
+                _ = shutdown_signal() => {},
+                _ = idled.notified() => {},
+            }
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => false,
+        // For the same reason a restart waits only for real work.
+        _ = async {
             loop {
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                if !hub_after.is_busy() {
+                if updated.load(Ordering::Relaxed) && !hub_after.is_busy() {
                     break;
                 }
             }
         } => true,
+    };
+    if !restart {
+        // Returning stops the runtime, which kills the commands it started but also waits for blocking
+        // work such as a git clone, without a limit. Not on a restart: this would end the new gateway.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::process::exit(0);
+        });
     }
+    restart
 }
 
 #[cfg(test)]
