@@ -109,12 +109,13 @@ pub fn parse_model_ids(body: &Value) -> Vec<String> {
         out.sort();
         return out;
     }
-    let list = body["data"].as_array().or(body["models"].as_array()).or(body.as_array());
+    let list = body["data"].as_array().or(body["models"].as_array()).or(body["buckets"].as_array()).or(body.as_array());
     let mut out: Vec<String> = list
         .into_iter()
         .flatten()
-        .filter(|m| m["hidden"] != true)
-        .filter_map(|m| m["id"].as_str().or(m["name"].as_str()).or(m["model"].as_str()).or(m.as_str()))
+        .filter(|m| m["hidden"] != true && m["visibility"] != "hide")
+        // Codex names models by `slug`, Gemini CLI quota buckets by `modelId`.
+        .filter_map(|m| ["id", "name", "model", "slug", "modelId"].iter().find_map(|k| m[*k].as_str()).or(m.as_str()))
         .map(|id| id.trim_start_matches("models/").to_string()) // Gemini prefixes ids
         .filter(|id| !id.is_empty())
         .collect();
@@ -251,6 +252,18 @@ mod tests {
         #[test]
         fn strips_the_gemini_models_prefix() {
             assert_eq!(parse_model_ids(&json!({"models":[{"name":"models/gemini-2.5-pro"}]})), vec!["gemini-2.5-pro"]);
+        }
+
+        #[test]
+        fn reads_codex_models_without_the_hidden_ones() {
+            let body = json!({"models":[{"slug":"gpt-6.2-sol","visibility":"list"},{"slug":"codex-auto-review","visibility":"hide"}]});
+            assert_eq!(parse_model_ids(&body), vec!["gpt-6.2-sol"]);
+        }
+
+        #[test]
+        fn reads_the_models_a_gemini_cli_quota_names() {
+            let body = json!({"buckets":[{"modelId":"gemini-3-flash","tokenType":"REQUESTS"},{"modelId":"gemini-3-flash"}]});
+            assert_eq!(parse_model_ids(&body), vec!["gemini-3-flash"]);
         }
 
         #[test]

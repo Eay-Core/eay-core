@@ -745,23 +745,98 @@ mod responses_request_to_openai {
 
 mod thinking {
     use super::super::{
-        aggregate_sse, anthropic_to_openai, budget_to_effort, openai_completion_to_anthropic, openai_to_anthropic, openai_to_codex,
-        openai_to_gemini, responses_to_openai, strip_gateway_fields, OpenAiToAnthropicSse, SseToOpenAi,
+        aggregate_sse, anthropic_to_openai, budget_to_effort, drop_stale_thinking, openai_completion_to_anthropic, openai_to_anthropic,
+        openai_to_codex, openai_to_gemini, responses_to_openai, strip_gateway_fields, OpenAiToAnthropicSse, SseToOpenAi,
     };
     use serde_json::{json, Value};
 
     #[test]
     fn claude_code_thinking_becomes_an_effort_and_returns_to_claude_unchanged() {
         let oa = anthropic_to_openai(&json!({
-            "model": "claude-sonnet-5-5", "max_tokens": 8000, "temperature": 0.3,
+            "model": "claude-haiku-4-5", "max_tokens": 8000, "temperature": 0.3,
             "thinking": { "type": "enabled", "budget_tokens": 31999 },
             "messages": [{ "role": "user", "content": "hi" }]
         }));
         assert_eq!(oa["reasoning_effort"], "high");
-        let back = openai_to_anthropic(&oa, "claude-sonnet-5-5");
+        let back = openai_to_anthropic(&oa, "claude-haiku-4-5");
         assert_eq!(back["thinking"], json!({ "type": "enabled", "budget_tokens": 31999 }));
         assert!(back["max_tokens"].as_u64().unwrap() > 31999, "max_tokens must exceed the budget");
         assert!(back.get("temperature").is_none(), "temperature is not allowed with thinking");
+    }
+
+    #[test]
+    fn newer_claude_models_get_adaptive_thinking_and_no_temperature() {
+        let body = json!({ "reasoning_effort": "minimal", "temperature": 0.3, "messages": [{ "role": "user", "content": "x" }] });
+        for model in ["claude-opus-4-7", "claude-sonnet-5-6", "claude-haiku-5.5", "anthropic/claude-fable-5-2", "claude-sonnet-latest"] {
+            let out = openai_to_anthropic(&body, model);
+            assert_eq!(out["thinking"], json!({ "type": "adaptive", "display": "summarized" }), "{model}");
+            assert_eq!(out["output_config"]["effort"], "low", "{model}");
+            assert!(out.get("temperature").is_none(), "{model}");
+        }
+        for model in
+            ["claude-opus-4-20250514", "claude-opus-4-6", "claude-haiku-4-5-20251001", "claude-3-7-sonnet-20250219", "MiniMax-M2.5"]
+        {
+            assert_eq!(openai_to_anthropic(&body, model)["thinking"]["type"], "enabled", "{model}");
+        }
+        let plain = openai_to_anthropic(&json!({ "temperature": 0.3, "messages": [] }), "claude-opus-5-6");
+        assert!(plain.get("temperature").is_none() && plain.get("thinking").is_none());
+    }
+
+    #[test]
+    fn a_claude_effort_survives_the_gateway_but_other_upstreams_get_a_known_one() {
+        let ask = |b: Value| anthropic_to_openai(&b);
+        let mut oa = ask(json!({ "thinking": { "type": "adaptive" }, "output_config": { "effort": "xhigh" }, "messages": [] }));
+        assert_eq!(oa["reasoning_effort"], "high");
+        assert_eq!(openai_to_anthropic(&oa, "claude-opus-5-6")["output_config"]["effort"], "xhigh");
+        strip_gateway_fields(&mut oa);
+        assert!(oa.get("claude_effort").is_none());
+        assert_eq!(ask(json!({ "output_config": { "effort": "low" }, "messages": [] }))["reasoning_effort"], "low");
+        let off = ask(json!({ "thinking": { "type": "disabled" }, "output_config": { "effort": "low" }, "messages": [] }));
+        assert!(off.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn replayed_thinking_asks_claude_to_drop_stale_blocks() {
+        let replay = json!({ "messages": [{ "role": "assistant", "content": "a",
+            "thinking_blocks": [{ "type": "thinking", "thinking": "", "signature": "SIG" }] }] });
+        let mut out = openai_to_anthropic(&replay, "claude-opus-5-6");
+        assert!(drop_stale_thinking(&mut out));
+        assert_eq!(out["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
+        assert!(!drop_stale_thinking(&mut openai_to_anthropic(&replay, "claude-haiku-4-5")));
+        assert!(!drop_stale_thinking(&mut openai_to_anthropic(&json!({ "reasoning_effort": "low", "messages": [] }), "claude-opus-5-6")));
+    }
+
+    #[test]
+    fn each_signed_thinking_block_stays_separate() {
+        let chunk = |d: Value| format!("data: {}\n\n", json!({ "choices": [{ "delta": d }] }));
+        let frames = [
+            json!({ "reasoning_content": "one" }),
+            json!({ "thinking_signature": "S1" }),
+            json!({ "thinking_signature": "S2" }),
+            json!({ "content": "ok" }),
+        ]
+        .map(chunk)
+        .concat();
+        let expected = json!([{ "type": "thinking", "thinking": "one", "signature": "S1" }, { "type": "thinking", "thinking": "", "signature": "S2" }]);
+        assert_eq!(aggregate_sse(&frames, (0, 0))["choices"][0]["message"]["thinking_blocks"], expected);
+        let events = OpenAiToAnthropicSse::new("m".into()).feed_sse_chunk(&frames);
+        let parsed: Vec<Value> =
+            events.lines().filter_map(|l| l.strip_prefix("data: ")).map(|d| serde_json::from_str(d).unwrap()).collect();
+        let signed: Vec<_> = parsed.iter().filter(|e| e["delta"]["type"] == "signature_delta").map(|e| e["index"].as_u64()).collect();
+        assert_eq!(signed, [Some(0), Some(1)]);
+        assert_eq!(parsed.iter().filter(|e| e["type"] == "content_block_stop").count(), 2, "both are closed, the text is still open");
+    }
+
+    #[test]
+    fn gemini_3_and_later_get_a_thinking_level() {
+        let config = |model: &str| {
+            let b = openai_to_gemini(&json!({ "reasoning_effort": "medium", "messages": [] }), model, None);
+            b["request"]["generationConfig"]["thinkingConfig"].clone()
+        };
+        for model in ["gemini-3-flash", "gemini-4-carbon", "gemini-helium"] {
+            assert_eq!(config(model), json!({ "thinkingLevel": "MEDIUM", "includeThoughts": true }), "{model}");
+        }
+        assert_eq!(config("gemini-2.5-flash"), json!({ "thinkingBudget": 10_000, "includeThoughts": true }));
     }
 
     #[test]

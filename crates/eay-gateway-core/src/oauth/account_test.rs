@@ -9,6 +9,10 @@ use std::time::Instant;
 // ----------------------------------------------------------------------------
 // OAuth Account Health / Live Test
 // ----------------------------------------------------------------------------
+fn built_in_models(provider: &str) -> &'static [&'static str] {
+    crate::providers::find_oauth_by_id(provider).map(|p| p.seed_models).unwrap_or_default()
+}
+
 pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Value {
     let start = Instant::now();
     let email = account.email.clone();
@@ -19,7 +23,7 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                 let res = client
                     .get("https://chatgpt.com/backend-api/models")
                     .header("Authorization", format!("Bearer {token}"))
-                    .header("User-Agent", "codex_cli_rs/0.101.0")
+                    .header("User-Agent", format!("codex_cli_rs/{}", subscription::CODEX_CLI_VERSION))
                     .send()
                     .await;
 
@@ -30,7 +34,7 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                             "valid": true,
                             "latency_ms": latency_ms,
                             "email": email,
-                            "models": ["chatgpt-4o-latest", "gpt-4o", "gpt-4o-mini", "o3-mini"]
+                            "models": built_in_models("codex")
                         });
                     }
                 }
@@ -43,7 +47,7 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                                 "valid": true,
                                 "latency_ms": latency_ms.max(50),
                                 "email": email,
-                                "models": ["chatgpt-4o-latest", "gpt-4o", "gpt-4o-mini"]
+                                "models": built_in_models("codex")
                             });
                         }
                     }
@@ -71,7 +75,7 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                             "valid": true,
                             "latency_ms": latency_ms,
                             "email": email,
-                            "models": ["gpt-4o", "gpt-4o-mini", "claude-3.5-sonnet", "o3-mini"]
+                            "models": built_in_models("copilot")
                         });
                     }
                 }
@@ -89,7 +93,7 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                     .header("Authorization", format!("Bearer {token}"))
                     .header("anthropic-version", "2023-06-01")
                     .header("anthropic-beta", "oauth-2025-04-20")
-                    .header("User-Agent", "claude-cli/2.1.280 (external, sdk-cli)")
+                    .header("User-Agent", subscription::CLAUDE_USER_AGENT)
                     .send()
                     .await;
 
@@ -100,7 +104,7 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                             "valid": true,
                             "latency_ms": latency_ms,
                             "email": email,
-                            "models": ["claude-3-7-sonnet-latest", "claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022"]
+                            "models": built_in_models("claude")
                         });
                     }
                 }
@@ -128,7 +132,7 @@ pub async fn test_oauth_account(client: &Client, account: &AccountRecord) -> Val
                             "valid": true,
                             "latency_ms": latency_ms,
                             "email": email,
-                            "models": ["gemini-2.0-flash-exp", "gemini-1.5-pro", "gemini-1.5-flash"]
+                            "models": built_in_models("gemini-cli")
                         });
                     }
                 }

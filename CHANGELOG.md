@@ -7,11 +7,17 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 ### Added
 - **Agents can manage skills**: new `eay_skills` tools `search_skills`, `preview_skill`, `create_skill`, `update_skill` and `install_skill` next to `read_skill`, for the Workspace Assistant and for agent, project and session runs on this machine that mention skills. Changes wait for approval unless the tool policy sets its own approval mode. `GET /gateway/mcp` lists the server under `builtin_servers`.
 - **Core crate API**: new `skills` module (`parse_frontmatter`, `marketplace::{search, fetch}`, `tools`), and `Provider::callable_seeds`.
+- **Live model lists for Claude, Codex and Gemini CLI subscriptions**: they are fetched from the provider daily like the others, so new models show up without an update. The built-in list stays the fallback.
 
 ### Changed
+- **Newer default models**: Claude 5.6, Haiku 5.5 and Fable 5.2, GPT-6 for Codex (`gpt-5.6-terra` left the Codex picker in December 2026; `auto` now starts with `gpt-6.1-terra`), Gemini 4 and 3.8 Flash. Retired models are gone from the built-in lists.
+- **Price estimates** follow the current Anthropic, OpenAI and Google price lists. GPT-6 and Gemini 4 no longer count as free, and `claude-opus-5.6` style ids are recognised.
 - **`read_skill` follows the tool policy** when tools are offered, not only when it is called.
 
 ### Fixed
+- **Thinking on Claude 4.7 and later**: these models reject `budget_tokens` and `temperature`, so requests with a reasoning effort, from Claude Code, or from an agent with a temperature failed. They now get adaptive thinking with the matching effort, and `output_config.effort` from `/v1/messages` clients is kept.
+- **Thinking on Gemini 3 and later** uses `thinkingLevel`; Gemini 4 rejects the old `thinkingBudget`.
+- **Several Claude thinking blocks in one reply** are kept apart with their own signatures instead of being merged into one invalid block, and blocks made stale by a changed prompt are dropped instead of failing the request.
 - **`auto` with a custom provider**: it now uses the models synced from or added to the `custom` provider, instead of sending the placeholder name `custom/<model-name>` upstream. B.AI, which has no built-in models either, is no longer skipped after a sync, and model lists no longer show the placeholder as a model.
 - **Skill descriptions**: `description: >` and `|` blocks and wrapped lines in `SKILL.md` are read in full, not as `>`. Skills imported with a wrong description show as `updated` in the local scan, so importing with `overwrite` repairs them. Nested keys such as `metadata.name` no longer replace the real ones.
 - **Wrong skill downloaded**: when a skill id was not found in a repository, the marketplace could return another skill from it. It now answers 404, and repositories whose default branch is not `main` or `master` work.

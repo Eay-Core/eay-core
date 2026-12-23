@@ -34,7 +34,7 @@ A combo is a named, ordered list of targets. Each entry is a model or `<alias>/a
 
 ```sh
 curl -X POST http://127.0.0.1:20129/gateway/combos -H 'content-type: application/json' \
-  -d '{"name":"coding","targets":["cx/gpt-5.5","cc/auto","ds/deepseek-chat"]}'
+  -d '{"name":"coding","targets":["cx/gpt-6.2-sol","cc/auto","ds/deepseek-chat"]}'
 ```
 
 Use it as `auto/coding`. Names are one word with no `/` or spaces. Duplicate targets are dropped.

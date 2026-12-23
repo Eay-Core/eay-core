@@ -219,7 +219,7 @@ provider id.
 |---|---|
 | `GET /gateway/settings` | `settings` + `auto_order` |
 | `POST /gateway/settings` | Any of `routing_strategy`, `fallback_order`, `provider_priority`, `auto_models_per_provider`, `cooldown_secs`, `gemini_oauth_client_id`, `gemini_oauth_client_secret`, `clear_gemini_secret`. Unknown values are **400** |
-| `GET /gateway/combos` | `{"combos":{"coding":["cx/gpt-5.5","cc/auto"]}}` |
+| `GET /gateway/combos` | `{"combos":{"coding":["cx/gpt-6.2-sol","cc/auto"]}}` |
 | `POST /gateway/combos` | `{"name":"coding","targets":[…]}` |
 | `PUT /gateway/combos/:name` | `{"targets":[…]}` |
 | `DELETE /gateway/combos/:name` | |

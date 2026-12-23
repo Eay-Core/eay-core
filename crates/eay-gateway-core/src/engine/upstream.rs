@@ -141,12 +141,15 @@ impl GatewayEngine {
         } else if p.family == "anthropic" {
             let mut b = openai_to_anthropic(body, &target.model);
             b["stream"] = json!(true);
-            let r = self
+            let mut r = self
                 .http_client
                 .post(format!("{base}/messages"))
                 .header("x-api-key", key.unwrap_or_default())
-                .header("anthropic-version", "2023-06-01")
-                .json(&b);
+                .header("anthropic-version", "2023-06-01");
+            if p.id == "anthropic" && crate::translate::drop_stale_thinking(&mut b) {
+                r = r.header("anthropic-beta", crate::translate::THINKING_BINDING_BETA);
+            }
+            let r = r.json(&b);
             (r, "claude")
         } else {
             let mut b = body.clone();

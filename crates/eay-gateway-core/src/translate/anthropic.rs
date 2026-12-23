@@ -44,6 +44,36 @@ fn add_cache_breakpoints(out: &mut Value) {
     mark_last_block(turns[last].get_mut("content"));
 }
 
+/// Claude 4.7 and later only take adaptive thinking. A Claude name without a version counts as new.
+fn thinks_adaptively(model: &str) -> bool {
+    let m = model.to_ascii_lowercase().replace(['.', '@'], "-");
+    let Some((_, name)) = m.split_once("claude-") else { return false };
+    let mut parts = name.split('-').skip_while(|p| p.parse::<u32>().is_err()).map(|p| p.parse::<u32>().ok());
+    let Some(major) = parts.next().flatten() else { return true };
+    // `claude-opus-4-20250514`: a date is not a minor version.
+    let minor = parts.next().flatten().filter(|n| *n < 100).unwrap_or(0);
+    (major, minor) >= (4, 7)
+}
+
+fn replays_thinking(out: &Value) -> bool {
+    let blocks = out["messages"].as_array().into_iter().flatten().filter_map(|m| m["content"].as_array()).flatten();
+    blocks.into_iter().any(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking")))
+}
+
+/// Beta that `drop_stale_thinking` needs in the `anthropic-beta` header.
+pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
+/// Newer Claude models reject a replayed thinking block when the system prompt, tools or history changed
+/// since. The gateway changes those itself (memory, skills), so ask Claude to drop such blocks instead.
+/// Returns whether the request now needs `THINKING_BINDING_BETA`. Only for Anthropic's own API.
+pub fn drop_stale_thinking(out: &mut Value) -> bool {
+    let needed = out["thinking"]["type"] == "adaptive" && replays_thinking(out);
+    if needed {
+        out["thinking"]["block_binding"] = json!({ "prefix_mismatch_behavior": "drop_block" });
+    }
+    needed
+}
+
 pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
     let mut cache = CacheMarkers { claude: model.to_ascii_lowercase().contains("claude"), found: false };
     let mut system_blocks: Vec<Value> = Vec::new();
@@ -113,7 +143,11 @@ pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
         }
     }
 
-    let mut max_tokens = body.get("max_tokens").or_else(|| body.get("max_completion_tokens")).and_then(|v| v.as_u64()).unwrap_or(8192);
+    let adaptive = thinks_adaptively(model);
+    // Thinking counts towards max_tokens, and these models think unless told otherwise.
+    let default_max = if adaptive { 32_000 } else { 8192 };
+    let mut max_tokens =
+        body.get("max_tokens").or_else(|| body.get("max_completion_tokens")).and_then(|v| v.as_u64()).unwrap_or(default_max);
     let thinking_budget = super::reasoning_effort(body)
         .map(|e| body["thinking_budget_tokens"].as_u64().unwrap_or_else(|| super::effort_to_budget(e)).max(1024));
     if let Some(b) = thinking_budget {
@@ -133,7 +167,17 @@ pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
         let joined = system_blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n\n");
         out["system"] = json!(joined);
     }
-    if let Some(b) = thinking_budget {
+    if adaptive {
+        // These models reject `budget_tokens` and `temperature`; effort is the only control.
+        let effort = super::reasoning_effort(body).map(|e| body["claude_effort"].as_str().unwrap_or(e));
+        if let Some(effort) = effort {
+            out["output_config"] = json!({ "effort": if effort == "minimal" { "low" } else { effort } });
+        }
+        if effort.is_some() || replays_thinking(&out) {
+            // Without `display` the reasoning text comes back empty.
+            out["thinking"] = json!({ "type": "adaptive", "display": "summarized" });
+        }
+    } else if let Some(b) = thinking_budget {
         out["thinking"] = json!({ "type": "enabled", "budget_tokens": b });
     } else if let Some(temp) = body.get("temperature") {
         // Anthropic rejects a custom temperature while thinking is on.
@@ -387,8 +431,15 @@ pub fn anthropic_to_openai(body: &Value) -> Value {
             out["reasoning_effort"] = json!(super::budget_to_effort(budget));
             out["thinking_budget_tokens"] = json!(budget);
         }
-        Some("adaptive") => out["reasoning_effort"] = json!("medium"),
-        _ => {}
+        Some("disabled") => {}
+        kind => {
+            let effort = body["output_config"]["effort"].as_str().or((kind == Some("adaptive")).then_some("medium"));
+            if let Some(effort) = effort {
+                // Other upstreams may not know Claude's top levels; a Claude upstream gets the exact one.
+                out["reasoning_effort"] = json!(if matches!(effort, "xhigh" | "max") { "high" } else { effort });
+                out["claude_effort"] = json!(effort);
+            }
+        }
     }
     if let Some(tools) = body.get("tools").and_then(|t| t.as_array()) {
         let oa_tools: Vec<Value> = tools
@@ -560,9 +611,13 @@ impl OpenAiToAnthropicSse {
                 Self::delta(&mut out, idx, json!({ "type": "thinking_delta", "thinking": t }));
             }
             if let Some(sig) = d["thinking_signature"].as_str().filter(|s| !s.is_empty()) {
-                if let Some(idx) = self.thinking_block {
-                    Self::delta(&mut out, idx, json!({ "type": "signature_delta", "signature": sig }));
-                }
+                // Claude can sign a block whose text it keeps hidden, and more blocks can follow this one.
+                let idx = self.thinking_block.take().unwrap_or_else(|| {
+                    Self::close(&mut out, &mut self.text_block);
+                    self.open_block(&mut out, json!({ "type": "thinking", "thinking": "" }))
+                });
+                Self::delta(&mut out, idx, json!({ "type": "signature_delta", "signature": sig }));
+                Self::close(&mut out, &mut Some(idx));
             }
             if let Some(txt) = d["content"].as_str().filter(|s| !s.is_empty()) {
                 Self::close(&mut out, &mut self.thinking_block);

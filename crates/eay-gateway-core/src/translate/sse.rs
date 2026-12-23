@@ -327,8 +327,9 @@ pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
     let (mut id, mut model, mut created) = (Value::Null, Value::Null, json!(now_secs()));
     let mut content = String::new();
     let mut reasoning = String::new();
-    let mut signature = String::new();
-    let mut redacted: Vec<Value> = Vec::new();
+    // One reply can hold several signed thinking blocks; each signature covers the text since the last one.
+    let mut blocks: Vec<Value> = Vec::new();
+    let mut unsigned_from = 0;
     let mut finish = Value::Null;
     let mut tools: Vec<Value> = Vec::new();
     for line in sse.lines() {
@@ -347,10 +348,11 @@ pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
             reasoning.push_str(t);
         }
         if let Some(t) = ch["delta"]["thinking_signature"].as_str() {
-            signature.push_str(t);
+            blocks.push(json!({ "type": "thinking", "thinking": &reasoning[unsigned_from..], "signature": t }));
+            unsigned_from = reasoning.len();
         }
         if let Some(d) = ch["delta"]["redacted_thinking"].as_str() {
-            redacted.push(json!({ "type": "redacted_thinking", "data": d }));
+            blocks.push(json!({ "type": "redacted_thinking", "data": d }));
         }
         if !ch["finish_reason"].is_null() {
             finish = ch["finish_reason"].clone();
@@ -379,11 +381,6 @@ pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
     if !reasoning.is_empty() {
         message["reasoning_content"] = json!(reasoning);
     }
-    let mut blocks = Vec::new();
-    if !signature.is_empty() {
-        blocks.push(json!({ "type": "thinking", "thinking": reasoning, "signature": signature }));
-    }
-    blocks.extend(redacted);
     if !blocks.is_empty() {
         message["thinking_blocks"] = json!(blocks);
     }

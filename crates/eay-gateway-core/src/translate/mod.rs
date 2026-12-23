@@ -9,8 +9,8 @@ mod sse;
 mod tests;
 
 pub use anthropic::{
-    anthropic_to_openai, openai_completion_to_anthropic, openai_to_anthropic, openai_to_claude_oauth, OpenAiToAnthropicSse,
-    CLAUDE_CODE_SYSTEM,
+    anthropic_to_openai, drop_stale_thinking, openai_completion_to_anthropic, openai_to_anthropic, openai_to_claude_oauth,
+    OpenAiToAnthropicSse, CLAUDE_CODE_SYSTEM, THINKING_BINDING_BETA,
 };
 pub use codex::{openai_completion_to_responses, openai_to_codex, responses_to_openai, CodexStreamTranslator, OpenAiToResponsesSse};
 pub use commandcode::openai_to_commandcode;
@@ -27,6 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn strip_gateway_fields(body: &mut Value) {
     if let Some(o) = body.as_object_mut() {
         o.remove("thinking_budget_tokens");
+        o.remove("claude_effort");
     }
     for m in body["messages"].as_array_mut().into_iter().flatten() {
         if let Some(o) = m.as_object_mut() {
