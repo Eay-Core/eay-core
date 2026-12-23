@@ -38,9 +38,27 @@ cargo run --bin eay-gateway -- --port 20199 --data-dir "$(mktemp -d)"
 2. Commit, then tag and push: `git tag v0.2.0 && git push --tags`.
 3. The release workflow builds `eay-gateway` for `aarch64-apple-darwin`, `x86_64-apple-darwin`
    (plus a universal binary), `x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`, and
-   publishes them with `SHA256SUMS.txt`.
+   publishes them with `SHA256SUMS.txt` and a `.minisig` signature for each binary.
 
-Apps that bundle the gateway should pin a release and check `GET /health` → `version` at runtime.
+Apps share one installed gateway instead of bundling it; see
+[Sharing one gateway between apps](configuration.md#sharing-one-gateway-between-apps).
+
+### Signing key
+
+`eay-gateway update` and the apps' install buttons refuse a binary that is not signed with the release
+key, so the release workflow stops early until this is set up. One person does this once, on their own
+computer:
+
+1. `brew install minisign`, then `minisign -G -p eay-core.pub -s eay-core.key` and choose a password.
+2. Replace the content of `crates/eay-gateway/release-key.pub` with `eay-core.pub`. Do the same in every
+   app that installs the gateway (`eay-workspace/src-tauri/core-release-key.pub`).
+3. In the GitHub settings of eay-core, under Secrets and variables → Actions, add `MINISIGN_SECRET_KEY`
+   (the whole content of `eay-core.key`) and `MINISIGN_PASSWORD`.
+4. Keep `eay-core.key` and the password in a password manager, and nowhere in a repository.
+
+If the key is lost, installed gateways cannot verify new releases any more and people have to install
+again. If it leaks, whoever has it can sign a binary that every install accepts: make a new key and
+release the apps with it.
 
 ## Adding an API-key provider
 

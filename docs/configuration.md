@@ -14,6 +14,7 @@
 | `--idle-exit <MIN>` | | off | Exit after MIN minutes with no HTTP requests |
 | `-V`, `--version` | | | Print the version |
 | `service install\|uninstall\|status` | | | Start at login (see [Getting started](getting-started.md#start-at-login)) |
+| `update` | | | Replace this binary with the latest signed release (see [Updating](#updating)) |
 | `-h`, `--help` | | | |
 
 ## Web workspace and browser access
@@ -65,17 +66,49 @@ rename from Notchi Gateway.
 ## Sharing one gateway between apps
 
 Several apps on one machine (for example OpenNotchi plus your own scripts) should share one gateway,
-not each run their own:
+not each bundle or run their own:
 
 1. **Probe** `GET /health`. If it answers `{"service":"eay-gateway","version":"…"}` and the version
-   is new enough for you, use it.
-2. **Otherwise start it** with `--idle-exit 30`, and don't kill it when your app quits: another app
-   may be using it. It exits by itself after 30 minutes without requests.
-3. **One gateway per data folder.** A second gateway on the same folder exits with status **3**
+   is new enough for you, use it. If it is too old, ask before you stop it: another app may be using it.
+2. **Otherwise find it**, in this order: Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`,
+   `/home/linuxbrew/.linuxbrew/bin`), the shared location below, then `PATH`. An app opened from
+   Finder has a bare `PATH`, so look in the folders yourself.
+3. **Start it** with `--idle-exit 30`, detached from your app, and don't kill it when your app quits.
+   It exits by itself after 30 minutes without requests, but not while an agent, a streamed answer or
+   a terminal is still going.
+4. **If it is not installed**, ask the user, then install it to the shared location.
+5. **One gateway per data folder.** A second gateway on the same folder exits with status **3**
    ("another eay-gateway is already using …"). This protects OAuth accounts: two gateways
    refreshing the same token would invalidate each other's refresh tokens.
 
 To run a separate, isolated gateway on purpose, give it its own `--port` and `--data-dir`.
+
+### Shared location
+
+An install that does not come from Homebrew goes to the same place on every OS:
+
+| OS | Path |
+|---|---|
+| macOS, Linux | `~/.eay-gateway/bin/eay-gateway` |
+| Windows | `%USERPROFILE%\.eay-gateway\bin\eay-gateway.exe` |
+
+On Windows this is deliberately not the data folder: `%APPDATA%` is copied between machines on some
+networks, and the binary is over 60 MB.
+
+To install, download `eay-gateway-<target>` (`-unknown-linux-musl` on Linux), `eay-gateway-<target>.minisig`
+and `SHA256SUMS.txt` from the latest release. Check the SHA-256 and the
+[minisign](https://jedisct1.github.io/minisign/) signature against the key in
+`crates/eay-gateway/release-key.pub` **before** the file is made executable or run, then rename it into place.
+Releases up to 0.19.0 have no signatures.
+
+### Updating
+
+`eay-gateway update` does the same checks, replaces its own binary in one step, and leaves the old one
+untouched if anything fails. A gateway that is running from that binary, on any port, notices within a
+few seconds, waits until no agent, streamed answer or terminal has been going for five seconds, and starts itself again
+with the same options. A Homebrew install is refused; use `brew upgrade nannndev/tap/eay-gateway`.
+
+Apps should run this command instead of replacing the binary themselves.
 
 ## Exit codes
 
@@ -85,6 +118,9 @@ To run a separate, isolated gateway on purpose, give it its own `--port` and `--
 | 1 | Couldn't open the database, bind the port, or the server failed |
 | 2 | Bad command-line arguments or bind address |
 | 3 | Another gateway already uses this data folder |
+
+After a stop, running requests get 3 seconds to finish. Connections still open then, such as event
+streams, are closed.
 
 ## Background work
 

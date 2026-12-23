@@ -8,8 +8,22 @@ permissions:
   contents: write
 
 jobs:
+  signing-key:
+    # Apps refuse a binary without a valid signature, so stop here instead of publishing one they
+    # cannot install. Setup: docs/development.md, "Signing key".
+    name: Signing key is set up
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          [ -n "$MINISIGN_SECRET_KEY" ] || { echo "::error::the MINISIGN_SECRET_KEY secret is not set"; exit 1; }
+          ! grep -q REPLACE_WITH crates/eay-gateway/release-key.pub || { echo "::error::release-key.pub still holds the placeholder"; exit 1; }
+
   build:
     name: ${{ matrix.target }}
+    needs: signing-key
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -91,6 +105,21 @@ jobs:
           [[ "$archs" == *" arm64 "* && "$archs" == *" x86_64 "* ]] || { echo "universal binary is missing an arch"; exit 1; }
           chmod +x eay-gateway-*-darwin eay-gateway-*-linux-*
           sha256sum eay-gateway-* > SHA256SUMS.txt
+      - name: Sign every binary
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign >/dev/null
+          key="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
+          cd dist
+          for f in eay-gateway-*; do
+            printf '%s\n' "$MINISIGN_PASSWORD" | minisign -S -s "$key" -m "$f" -t "$f $GITHUB_REF_NAME"
+            # Fails when the secret does not belong to the public key the binaries carry.
+            minisign -V -p ../crates/eay-gateway/release-key.pub -m "$f"
+          done
       - name: Extract release notes from CHANGELOG.md
         shell: bash
         run: |
@@ -115,6 +144,7 @@ jobs:
 
   docker:
     name: Container image (ghcr.io)
+    needs: signing-key
     runs-on: ubuntu-latest
     permissions:
       contents: read

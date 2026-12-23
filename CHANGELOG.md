@@ -8,12 +8,16 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 - **Agents can manage skills**: new `eay_skills` tools `search_skills`, `preview_skill`, `create_skill`, `update_skill` and `install_skill` next to `read_skill`, for the Workspace Assistant and for agent, project and session runs on this machine that mention skills. Changes wait for approval unless the tool policy sets its own approval mode. `GET /gateway/mcp` lists the server under `builtin_servers`.
 - **Core crate API**: new `skills` module (`parse_frontmatter`, `marketplace::{search, fetch}`, `tools`), and `Provider::callable_seeds`.
 - **Live model lists for Claude, Codex and Gemini CLI subscriptions**: they are fetched from the provider daily like the others, so new models show up without an update. The built-in list stays the fallback.
+- **`eay-gateway update`**: downloads the latest release for this platform, verifies its checksum and minisign signature, and replaces the binary in one step. A running gateway switches to it once no agent is working. Homebrew installs are refused with the `brew upgrade` command to use.
+- **Shared install location**: `~/.eay-gateway/bin/eay-gateway` for installs that do not come from Homebrew, so all EAY apps use one gateway.
+- **Signed releases**: every binary is published with a `.minisig` signature.
 - **Usage per app**: each usage row records the app that sent the request, from the new `x-eay-app` header, a known `x-eay-source`, the virtual key's name, or a known User-Agent (Claude Code, Codex, Cursor). `GET /gateway/analytics` lists `apps` and takes an `app` filter. Existing rows stay unknown. The name is self-declared and used for reports only; budgets and limits stay on virtual keys.
 
 ### Changed
 - **Newer default models**: Claude 5.6, Haiku 5.5 and Fable 5.2, GPT-6 for Codex (`gpt-5.6-terra` left the Codex picker in December 2026; `auto` now starts with `gpt-6.1-terra`), Gemini 4 and 3.8 Flash. Retired models are gone from the built-in lists.
 - **Price estimates** follow the current Anthropic, OpenAI and Google price lists. GPT-6 and Gemini 4 no longer count as free, and `claude-opus-5.6` style ids are recognised.
 - **`read_skill` follows the tool policy** when tools are offered, not only when it is called.
+- **`--idle-exit` waits for running work**: agents, streamed answers and open terminals keep the gateway up, not only new requests.
 - **Core crate API**: `UsageEntry` and `ChatOptions` have a new field `app`, `GatewayStore::analytics` takes an app filter, and `passthrough_openai_post` takes `ChatOptions`.
 
 ### Fixed
@@ -27,6 +31,8 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 - **Importing local skills** with `overwrite` keeps a disabled skill disabled, keeps its name's case, and remembers its repository.
 - **A client that disconnects no longer leaves a ghost run**: its waiting approvals and questions are removed, and a `cancelled` event is sent. Previously the approval stayed listed but could not be answered, and consoles showed the run as active.
 - **Saving a skill** without a `source` returns the source that is stored, not `null`.
+- **Moving from Notchi Gateway** also works when an app has already installed the binary in `~/.eay-gateway/bin`.
+- **Stopping the gateway while an app is connected**: SIGTERM, Ctrl-C and `--idle-exit` now end the process within about 4 seconds. Previously an open `GET /gateway/events` stream kept it alive without a port but still holding `gateway.lock`, so no new gateway could start on that data folder. Running requests get 3 seconds to finish.
 - **`x-eay-source` on media and embeddings**: images, audio and embeddings now keep the source tag on their usage rows.
 
 ## [0.19.0] - 2026-12-22

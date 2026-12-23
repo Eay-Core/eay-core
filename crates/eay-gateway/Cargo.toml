@@ -29,6 +29,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 # Already in the tree through axum; used to rewrite legacy /gateway/admin paths before routing.
 tower = { version = "0.5", features = ["util"] }
+# `eay-gateway update`. reqwest (with its TLS features) and sha2 are already in the tree through the core crate.
+reqwest = { version = "0.12", default-features = false }
+sha2 = "0.10"
+minisign-verify = "0.3"
 
 [dev-dependencies]
 tempfile.workspace = true

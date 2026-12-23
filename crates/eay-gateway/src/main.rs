@@ -1,13 +1,18 @@
 mod logging;
 mod service;
+mod update;
 
-use axum::{routing::get, Json};
+use axum::{body::HttpBody, routing::get, Json};
+use eay_gateway::core::engine::ActivityHub;
 use eay_gateway::core::{GatewayEngine, GatewayStore};
 use eay_gateway::{gateway_router, gateway_service};
+use futures::StreamExt;
 use serde_json::{json, Value};
 use std::env;
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 struct Config {
     host: String,
@@ -37,13 +42,29 @@ fn data_dirs() -> (PathBuf, Option<PathBuf>) {
 /// connected accounts and keys survive the rename.
 fn default_data_dir() -> PathBuf {
     let (dir, legacy) = data_dirs();
-    if let Some(old) = legacy.filter(|old| !dir.exists() && old.join("gateway.db").exists()) {
-        if let Err(e) = std::fs::rename(&old, &dir) {
+    if let Some(old) = legacy.filter(|old| old.join("gateway.db").exists()) {
+        if let Err(e) = adopt_legacy(&old, &dir) {
             eprintln!("could not move {} to {}: {e}; using the old folder", old.display(), dir.display());
             return old;
         }
     }
     dir
+}
+
+/// Moves the old folder to `dir`, unless `dir` is already in use. A `dir` that holds only `bin` is
+/// a gateway installed by an app that has not run yet; its `bin` is kept.
+fn adopt_legacy(old: &std::path::Path, dir: &std::path::Path) -> std::io::Result<()> {
+    if dir.exists() {
+        if std::fs::read_dir(dir)?.any(|e| e.map_or(true, |e| e.file_name() != "bin")) {
+            return Ok(());
+        }
+        let bin = dir.join("bin");
+        if bin.exists() {
+            std::fs::rename(bin, old.join("bin"))?;
+        }
+        std::fs::remove_dir(dir)?;
+    }
+    std::fs::rename(old, dir)
 }
 
 /// Exclusive lock on `<data>/gateway.lock`; fails if another gateway already uses this folder.
@@ -81,7 +102,7 @@ fn parse_args() -> Result<Config, String> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  -V, --version          Print version\n  -h, --help             Print help\n\nENVIRONMENT:\n  EAY_GATEWAY_LOG        Log level on stderr: off, error, warn (default), info, debug, trace\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)",
+                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  -V, --version          Print version\n  -h, --help             Print help\n\nENVIRONMENT:\n  EAY_GATEWAY_LOG        Log level on stderr: off, error, warn (default), info, debug, trace\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)\n  update                     Replace this binary with the latest signed release (not for Homebrew installs)",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -129,6 +150,9 @@ async fn root_health() -> Json<Value> {
     }))
 }
 
+/// How long running requests may take to finish after a stop. EAY Workspace kills the process after 5 s.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 async fn shutdown_signal() {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
@@ -152,10 +176,15 @@ async fn shutdown_signal() {
     }
 }
 
-/// Resolves once no request has arrived for `limit`.
-async fn idle_timeout(last_request: std::sync::Arc<std::sync::Mutex<std::time::Instant>>, limit: std::time::Duration) {
+/// Resolves once no request has arrived for `limit`. Work that is still going counts as a request.
+async fn idle_timeout(last_request: std::sync::Arc<std::sync::Mutex<std::time::Instant>>, limit: std::time::Duration, hub: ActivityHub) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        if hub.is_busy() {
+            if let Ok(mut t) = last_request.lock() {
+                *t = std::time::Instant::now();
+            }
+        }
         let idle = last_request.lock().map(|t| t.elapsed()).unwrap_or_default();
         if idle >= limit {
             eprintln!("no requests for {} min; exiting", limit.as_secs() / 60);
@@ -164,15 +193,59 @@ async fn idle_timeout(last_request: std::sync::Arc<std::sync::Mutex<std::time::I
     }
 }
 
+/// Resolves once `eay-gateway update` has touched the marker and nothing has been running for five
+/// seconds, so an agent between two requests is not cut off either.
+async fn replaced(marker: PathBuf, hub: ActivityHub) {
+    let touched = || std::fs::metadata(&marker).and_then(|m| m.modified()).ok();
+    let at_start = touched();
+    let mut quiet = 0;
+    while quiet < 5 {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let updated = touched().is_some_and(|t| Some(t) != at_start);
+        quiet = if updated && !hub.is_busy() { quiet + 1 } else { 0 };
+    }
+}
+
+fn main() {
+    let exe = update::this_exe();
+    if let (true, Some(exe)) = (serve(exe.clone()), exe) {
+        relaunch(&exe);
+    }
+}
+
+/// Runs the updated binary with the same options. On Unix it keeps this process id, so launchd and
+/// systemd see one uninterrupted service.
+fn relaunch(exe: &std::path::Path) {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(env::args_os().skip(1));
+    #[cfg(unix)]
+    let failed = Some(std::os::unix::process::CommandExt::exec(&mut cmd));
+    #[cfg(not(unix))]
+    let failed = cmd.spawn().err();
+    if let Some(e) = failed {
+        eprintln!("could not start the updated gateway: {e}");
+        std::process::exit(1);
+    }
+}
+
+/// Runs the command line. Returns true when the gateway stopped to be started again from an
+/// updated binary; by then the port and the data folder are free.
 #[tokio::main]
-async fn main() {
+async fn serve(exe: Option<PathBuf>) -> bool {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("service") {
         std::process::exit(service::run(&argv[1..]));
     }
     if matches!(argv.first().map(String::as_str), Some("-V" | "--version")) {
         println!("eay-gateway {}", env!("CARGO_PKG_VERSION"));
-        return;
+        return false;
+    }
+    if argv.first().map(String::as_str) == Some("update") {
+        let Some(exe) = exe else {
+            eprintln!("error: cannot find this program's path");
+            std::process::exit(1);
+        };
+        std::process::exit(update::run(&exe).await);
     }
     let cfg = match parse_args() {
         Ok(c) => c,
@@ -233,12 +306,27 @@ async fn main() {
     // still goes away once nobody uses it.
     let last_request = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
     let touch = last_request.clone();
+    let hub = engine.activity.clone();
+    let working = hub.clone();
     let app = gateway_router(engine).route("/health", get(root_health)).layer(axum::middleware::from_fn(
         move |req: axum::extract::Request, next: axum::middleware::Next| {
             if let Ok(mut t) = touch.lock() {
                 *t = std::time::Instant::now();
             }
-            next.run(req)
+            // GET is health checks, lists and the event stream, which stays open for as long as an app does.
+            let work = (req.method() != axum::http::Method::GET).then(|| working.begin_work());
+            async move {
+                let resp = next.run(req).await;
+                if work.is_none() || resp.body().size_hint().exact().is_some() {
+                    return resp;
+                }
+                let (parts, body) = resp.into_parts();
+                let stream = body.into_data_stream().map(move |chunk| {
+                    let _ = &work; // busy until the answer has been streamed
+                    chunk
+                });
+                axum::response::Response::from_parts(parts, axum::body::Body::from_stream(stream))
+            }
         },
     ));
 
@@ -255,24 +343,100 @@ async fn main() {
         format_args!("eay-gateway v{} listening on http://{} (data: {})\n", env!("CARGO_PKG_VERSION"), addr, cfg.data_dir.display()),
     );
 
-    if let Err(e) = axum::serve(listener, tower::make::Shared::new(gateway_service(app)))
-        .with_graceful_shutdown(async move {
+    let updated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let restarting = updated.clone();
+    let idled = std::sync::Arc::new(tokio::sync::Notify::new());
+    let idling = idled.clone();
+    let hub_after = hub.clone();
+    let server = axum::serve(listener, tower::make::Shared::new(gateway_service(app))).with_graceful_shutdown(async move {
+        let idle = async {
             match cfg.idle_exit {
-                Some(limit) => tokio::select! { _ = shutdown_signal() => {}, _ = idle_timeout(last_request, limit) => {} },
-                None => shutdown_signal().await,
+                Some(limit) => idle_timeout(last_request, limit, hub.clone()).await,
+                None => std::future::pending().await,
             }
-        })
-        .await
-    {
-        eprintln!("server error: {e}");
-        std::process::exit(1);
+        };
+        let new_binary = async {
+            match exe {
+                Some(exe) => replaced(update::restart_marker(&exe), hub.clone()).await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = shutdown_signal() => {},
+            _ = idle => idling.notify_one(),
+            _ = new_binary => restarting.store(true, Ordering::Relaxed),
+        }
+    });
+    let restart = tokio::select! {
+        result = server.into_future() => {
+            if let Err(e) = result {
+                eprintln!("server error: {e}");
+                std::process::exit(1);
+            }
+            // With no app connected the server ends at once, also when it is to start again.
+            updated.load(Ordering::Relaxed)
+        }
+        // Event streams never end by themselves, so open connections only get a short time to finish.
+        // Listens for the signal itself, so a stop also works while a restart waits for running work.
+        _ = async {
+            tokio::select! {
+                _ = shutdown_signal() => {},
+                _ = idled.notified() => {},
+            }
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => false,
+        // For the same reason a restart waits only for real work.
+        _ = async {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                if updated.load(Ordering::Relaxed) && !hub_after.is_busy() {
+                    break;
+                }
+            }
+        } => true,
+    };
+    if !restart {
+        // Returning stops the runtime, which kills the commands it started but also waits for blocking
+        // work such as a git clone, without a limit. Not on a restart: this would end the new gateway.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            std::process::exit(0);
+        });
     }
+    restart
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use super::lock_data_dir;
+    use super::{adopt_legacy, lock_data_dir};
+
+    #[test]
+    fn the_old_folder_moves_even_when_an_app_installed_the_binary_first() {
+        let home = tempfile::tempdir().unwrap();
+        let (old, dir) = (home.path().join("old"), home.path().join("new"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(old.join("gateway.db"), "accounts").unwrap();
+        std::fs::write(dir.join("bin/eay-gateway"), "binary").unwrap();
+        adopt_legacy(&old, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("gateway.db")).unwrap(), "accounts");
+        assert_eq!(std::fs::read_to_string(dir.join("bin/eay-gateway")).unwrap(), "binary");
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_folder_in_use_is_not_replaced_by_the_old_one() {
+        let home = tempfile::tempdir().unwrap();
+        let (old, dir) = (home.path().join("old"), home.path().join("new"));
+        for d in [&old, &dir] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("gateway.db"), d.file_name().unwrap().to_str().unwrap()).unwrap();
+        }
+        adopt_legacy(&old, &dir).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("gateway.db")).unwrap(), "new");
+        assert!(old.exists());
+    }
 
     #[test]
     fn a_second_lock_on_the_same_data_dir_is_refused() {
