@@ -107,7 +107,7 @@ Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/
 | `x-eay-run-id` | Your own id for this request (≤64 chars, `[A-Za-z0-9_-]`), so you can follow it on `/gateway/events` |
 | `x-eay-max-context-chars` | Trim older non-system messages when total characters exceed this limit |
 | `x-eay-redact` | Set to `true` or `1` to redact common API keys/tokens in messages and in the results of gateway-run tools (subagents included) before forwarding upstream. System prompts are not masked |
-| `x-eay-mcp` | Comma-separated external MCP server names (or `*` for all enabled) to attach and execute MCP tools automatically |
+| `x-eay-mcp` | Comma-separated external MCP server names (or `*` for all enabled) to attach and execute MCP tools automatically. Needs [admin access](#admin-callers-on-v1) |
 | `x-eay-web-search` | Set to `true` or `1` to attach built-in `eay_web` (`web_search` & `web_fetch`) tools and current-date context for live web & deep search |
 
 ### `GET /v1/models`
@@ -166,11 +166,11 @@ customer id, a tenant) and is stored as you send it.
 | `PUT /gateway/projects/:id` | Same body as create; the id and creation time stay |
 | `DELETE /gateway/projects/:id` | Deletes the project. Its keys, teams, sessions and usage are kept, unlinked |
 | `GET /gateway/projects/:id/usage` | `totals` (requests, tokens, cached tokens, estimated cost, errors) and per `models`, `agents` and `teams`. `?days=N` limits the range |
-| `PUT /gateway/keys/:id/project` | `{"project":"prj_…"}` links a key, `{"project":null}` unlinks it. Every request with that key then runs in the project |
+| `PUT /gateway/keys/:id/project` | `{"project":"prj_…"}` links a key, `{"project":null}` unlinks it. Every request with that key then runs in the project. If the project has a folder, whoever holds the key can read and change its files and run commands on the gateway's machine; to limit that, create the key with `"tool_policy": {"mode":"read_only"}` or `{"mode":"none"}` (the policy of an existing key cannot be changed) |
 | `PUT /gateway/teams/:id/project` | Same, for a team. Editing the team later keeps the link |
 
 How a request finds its project, in order: the key's project, then `x-eay-project`, then the
-session's project. Subagents run in their parent's project. Requests made before a project existed
+session's project. The last two need [admin access](#admin-callers-on-v1). Subagents run in their parent's project. Requests made before a project existed
 are not counted toward it.
 
 ## Health
@@ -308,7 +308,16 @@ If `EAY_GATEWAY_ADMIN_TOKEN` (or `--admin-token`) is set, management routes (`/g
 
 Before 0.4 these routes were under `/gateway/admin/*` (for example `/gateway/admin/keys`). Those paths still work and behave exactly like `/gateway/*`; use `/gateway/*` in new code.
 `EAY_GATEWAY_ADMIN_READ_TOKEN` (or `--admin-read-token`) adds a second token that can only make `GET` requests (stats, activity, lists), for dashboards and monitors; writes with it get `403`.
-Without a token, those management routes and the `x-eay-mcp` header only work when the `Host` header is `localhost`, `127.0.0.1` or `[::1]` (blocks DNS-rebinding from web pages); other hosts get `403`.
+Without a token, those management routes only work for a request from this machine: the connection comes from a loopback address and the `Host` header is `localhost`, `127.0.0.1` or `[::1]` (blocks DNS-rebinding from web pages). Others get `403`.
+
+### Admin callers on `/v1`
+
+Projects, MCP servers, the `eay-assistant` agent, the skill library and GitHub act on the gateway's machine with its owner's accounts. A `/v1` request may use them only when it could use the management routes too:
+
+- with an admin token set, it sends that token as `x-admin-token` (`Authorization` stays free for a virtual key; the read token is not enough). This also holds on the same machine, where a reverse proxy makes every caller look local;
+- without one, it comes from this machine, as above. A read token alone also turns this off, so set the full token too.
+
+Otherwise `x-eay-project`, a session that belongs to a project, and `agent/eay-assistant` answer `403`, and `x-eay-mcp`, an agent's `mcp` list, skill changes and GitHub tools are left out. The exception is a virtual key [linked to a project](#projects): it can always use that project. Plain chat, media and other agents need no admin access.
 
 | | |
 |---|---|
@@ -320,7 +329,7 @@ Without a token, those management routes and the `x-eay-mcp` header only work wh
 | `PATCH /gateway/skills/:name/toggle` | Enable / disable a skill |
 | `DELETE /gateway/skills/:name` | Delete a skill |
 | `GET /gateway/agents` | List saved Agent Personality profiles |
-| `POST /gateway/agents` | `{"name":"senior-rust","model":"auto/coding","skills":["rust"],"personality":"…","temperature":0.2,"mcp":["filesystem"],"tool_policy":{"allow":["github/*"],"max_subagents":3}}` (usable via `model: "agent/senior-rust"`). `mcp` is the servers this agent uses on a loopback request |
+| `POST /gateway/agents` | `{"name":"senior-rust","model":"auto/coding","skills":["rust"],"personality":"…","temperature":0.2,"mcp":["filesystem"],"tool_policy":{"allow":["github/*"],"max_subagents":3}}` (usable via `model: "agent/senior-rust"`). `mcp` is the servers this agent uses for callers with [admin access](#admin-callers-on-v1) |
 | `PUT /gateway/agents/:name` | Create or update agent by name |
 | `DELETE /gateway/agents/:name` | Delete an agent profile |
 | `GET /gateway/teams` | Rosters you assembled: `id` (`tm_…`), `name`, `lead`, `members`. Names may repeat |
@@ -469,8 +478,8 @@ Runs the gateway serves can manage the skill library themselves:
 | `update_skill` | New `description` / `prompt`, or `from_source: true` to download the latest version from its repository (replaces local edits) |
 | `install_skill` | `source` (`owner/repo`) and `skill_id`. Installing again from the same repository updates it; a same-named skill from elsewhere needs `overwrite: true` |
 
-- **Who gets them:** `eay-assistant` always. Other runs get them when the message mentions skills, the request comes from this machine (loopback) and it runs as a saved agent, in a project or in a session. Runs that only see the skill catalog keep `read_skill` alone.
-- **Approval:** a skill is lasting instructions for every agent, so `create_skill`, `update_skill` and `install_skill` wait for a person (`/gateway/approvals`) unless the agent or key sets `tool_policy.approval` itself; `auto` runs them at once. The assistant follows its own approval setting, and its `read_only` mode has no write tools.
+- **Who gets them:** `eay-assistant` always. Other runs get them when the message mentions skills, the caller has [admin access](#admin-callers-on-v1) and it runs as a saved agent, in a project or in a session. Runs that only see the skill catalog keep `read_skill` alone.
+- **Approval:** a skill is lasting instructions for every agent, so `create_skill`, `update_skill` and `install_skill` wait for a person (`/gateway/approvals`) unless the agent or key sets `tool_policy.approval`, or the request sends `x-eay-approval`; `auto` runs them at once. The assistant follows its own approval setting, and its `read_only` mode has no write tools.
 - **Turning them off:** `"tool_policy": {"deny": ["eay_skills/*"]}`, or `"mode": "read_only"` to keep search and read.
 - Only `SKILL.md` is stored. Scripts and reference files next to it are not downloaded.
 

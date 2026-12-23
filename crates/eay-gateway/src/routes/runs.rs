@@ -89,7 +89,7 @@ pub async fn handle_spawn_subagent(
         skills: p.skills,
         session_id: p.session_id,
         mcp_servers: p.mcp,
-        mcp_allowed: super::is_loopback_host(&headers),
+        mcp_allowed: true, // an admin route
         app: super::inference::resolve_app(&headers, key.as_ref()),
         ..Default::default()
     };

@@ -6,6 +6,10 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [0.20.0] - 2026-12-23
 
+### Security
+- **Projects and the assistant need admin access**: on a gateway reachable from other machines, anyone could name a project in `x-eay-project` (ids were listed by `agent/eay-assistant`) and have the model run commands in its folder, without a key. Projects, `eay-assistant`, MCP servers and GitHub tools are now only for callers that could use the management routes: `x-admin-token` when an admin token is set, otherwise requests from this machine. A key linked to a project keeps that project. Gateways on the default `127.0.0.1` without any admin token work as before. **If you set an admin token (a read token alone counts, and is not enough itself), clients that use projects, the assistant or `x-eay-mcp` must send it as `x-admin-token`, also on the same machine.**
+- **`Host: localhost` is no longer taken as proof of a local request**: the connection must come from this machine too. Without an admin token, a gateway listening on other addresses accepted management requests from anyone who sent that header. In Docker, set an admin token to use the management routes.
+
 ### Added
 - **Agents can manage skills**: new `eay_skills` tools `search_skills`, `preview_skill`, `create_skill`, `update_skill` and `install_skill` next to `read_skill`, for the Workspace Assistant and for agent, project and session runs on this machine that mention skills. Changes wait for approval unless the tool policy sets its own approval mode. `GET /gateway/mcp` lists the server under `builtin_servers`.
 - **Core crate API**: new `skills` module (`parse_frontmatter`, `marketplace::{search, fetch}`, `tools`), and `Provider::callable_seeds`.
@@ -20,7 +24,7 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 - **Price estimates** follow the current Anthropic, OpenAI and Google price lists. GPT-6 and Gemini 4 no longer count as free, and `claude-opus-5.6` style ids are recognised.
 - **`read_skill` follows the tool policy** when tools are offered, not only when it is called.
 - **`--idle-exit` waits for running work**: agents, streamed answers and open terminals keep the gateway up, not only new requests.
-- **Core crate API**: `UsageEntry` and `ChatOptions` have a new field `app`, `GatewayStore::analytics` takes an app filter, and `passthrough_openai_post` takes `ChatOptions`.
+- **Core crate API**: `UsageEntry` and `ChatOptions` have a new field `app`, `GatewayStore::analytics` takes an app filter, and `passthrough_openai_post` takes `ChatOptions`. `ChatOptions::mcp_allowed` now also decides about projects and `eay-assistant`; set it to `true` for trusted callers.
 
 ### Fixed
 - **Thinking on Claude 4.7 and later**: these models reject `budget_tokens` and `temperature`, so requests with a reasoning effort, from Claude Code, or from an agent with a temperature failed. They now get adaptive thinking with the matching effort, and `output_config.effort` from `/v1/messages` clients is kept.

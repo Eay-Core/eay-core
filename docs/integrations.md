@@ -139,7 +139,7 @@ Add these headers to any request; SDKs let you set default headers on the client
 |---|---|
 | `x-eay-session-id: <id>` | The gateway remembers the conversation; send only new messages |
 | `x-eay-skills: rust,reviewer` | Adds saved [skills](api.md) to the system prompt |
-| `x-eay-mcp: *` (or server names) | Gives the model your MCP tools and runs them for it |
+| `x-eay-mcp: *` (or server names) | Gives the model your MCP tools and runs them for it. Needs [admin access](api.md#admin-callers-on-v1) |
 | `x-eay-redact: true` | Strips API keys and tokens from messages and tool results before they leave |
 | `x-eay-max-context-chars: 200000` | Drops the oldest messages beyond this size |
 | `x-eay-app: my-app` | Shows your app by name in [usage per app](api.md#usage-per-app) |
@@ -212,6 +212,10 @@ curl http://127.0.0.1:20129/v1/chat/completions -H 'content-type: application/js
 Every agent in that request, and every subagent it starts, gets the project's instructions, and
 `GET /gateway/projects/prj_…/usage` shows what the project spent. See [Projects](api.md#projects).
 
+`x-eay-project` and `x-eay-mcp` work from the gateway's own machine. If an admin token is set, also
+send it as `x-admin-token`; from other machines, prefer a key linked to the project. See
+[Admin callers](api.md#admin-callers-on-v1).
+
 ## Agents and orchestration
 
 Permission modes in coding tools (Claude Code's plan mode, Codex's approval modes, Cursor's
@@ -257,7 +261,7 @@ curl http://127.0.0.1:20129/v1/chat/completions -H 'content-type: application/js
 ```
 
 Give a specialist its tools with
-`mcp` (used when the request comes from this machine):
+`mcp` (used for callers with [admin access](api.md#admin-callers-on-v1)):
 
 ```sh
 curl -X POST http://127.0.0.1:20129/gateway/agents -H 'content-type: application/json' \

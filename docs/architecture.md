@@ -75,7 +75,7 @@ A subagent is a background run with its own id, `parent_id` and `parent_session`
 every run under it. A request that delegates is stored as the root of that tree. A saved agent
 delegates only when its own policy sets `max_subagents`. The lead and its workers share one
 in-memory thread (`eay_say`); other runs cannot read it. An agent's `mcp` list is added only when
-the request is allowed to run local MCP (loopback, same rule as `x-eay-mcp`).
+the caller has [admin access](api.md#admin-callers-on-v1), same rule as `x-eay-mcp`.
 
 A saved **team** is a roster of agent names (`x-eay-team`), separate from that thread and from the
 subagents an agent starts. Its id (`tm_…`) stays put when the name changes. A session stores the

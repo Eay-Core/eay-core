@@ -53,6 +53,12 @@ impl GatewayEngine {
                 .get_agent(agent_name)
                 .filter(|a| a.enabled)
                 .ok_or_else(|| ChatError::NotFound(format!("Agent profile '{agent_name}' not found or disabled")))?;
+            // It reads and changes the whole gateway, like the admin API.
+            if agent.name == crate::control::ASSISTANT_AGENT && !opts.mcp_allowed {
+                return Err(ChatError::Forbidden(format!(
+                    "Agent '{agent_name}' needs admin access (`x-admin-token`, or a local request when no admin token is set)"
+                )));
+            }
             base_model = agent.model.clone();
             running_agent = Some(agent.name.clone());
             combined_skills.extend(agent.skills);

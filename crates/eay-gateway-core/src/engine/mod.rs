@@ -34,8 +34,9 @@ pub struct ChatOptions {
     /// `x-eay-redact`: mask known key patterns in messages and tool results sent upstream. Inherited by subagents.
     pub redact_secrets: bool,
     pub mcp_servers: Vec<String>,
-    /// The caller may start local MCP servers (a loopback request, or a parent run that could).
-    /// An agent's own MCP list is ignored when this is false, so a remote key cannot start a process.
+    /// The caller may use what this machine offers: local MCP servers, any project, the assistant,
+    /// the skill library and GitHub (an admin caller, or a parent run that was one). When false, an
+    /// agent's own MCP list is ignored and only the project the key is bound to can be used.
     pub mcp_allowed: bool,
     pub run_id: Option<String>,
     pub agent_label: Option<String>,

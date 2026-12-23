@@ -14,7 +14,7 @@ pub mod skills;
 pub mod tasks;
 
 use axum::{
-    extract::Request,
+    extract::{ConnectInfo, Request},
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -23,6 +23,7 @@ use axum::{
 };
 use eay_gateway_core::engine::GatewayEngine;
 use serde_json::json;
+use std::net::SocketAddr;
 
 /// `/`: the gateway has no UI of its own; point people at EAY Workspace and the API.
 async fn handle_root() -> Json<serde_json::Value> {
@@ -134,6 +135,22 @@ fn add_cors_origin(h: &mut axum::http::HeaderMap, origin: &str) {
     }
 }
 
+/// `Host` is written by the caller, so a caller on another machine may not claim a loopback one.
+/// Requests without a peer address (in-process calls) are left alone. HTTP/2 names the host in the
+/// URI, which is copied to `Host` so the checks below see it.
+async fn peer_middleware(mut req: Request, next: Next) -> Response {
+    if !req.headers().contains_key(header::HOST) {
+        if let Some(host) = req.uri().authority().and_then(|a| axum::http::HeaderValue::from_str(a.as_str()).ok()) {
+            req.headers_mut().insert(header::HOST, host);
+        }
+    }
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip().to_canonical());
+    if peer.is_some_and(|ip| !ip.is_loopback()) && is_loopback_host(req.headers()) {
+        req.headers_mut().insert(header::HOST, axum::http::HeaderValue::from_static("remote.invalid"));
+    }
+    next.run(req).await
+}
+
 /// Without an admin token, only loopback Host headers may reach admin routes: blocks DNS rebinding
 /// from a browser tab (which could otherwise register a stdio MCP server = arbitrary command).
 pub(crate) fn is_loopback_host(headers: &axum::http::HeaderMap) -> bool {
@@ -185,20 +202,27 @@ fn ws_query_token(req: &Request) -> Option<&str> {
     req.uri().query()?.split('&').find_map(|kv| kv.strip_prefix("admin_token="))
 }
 
-async fn admin_auth_middleware(req: Request, next: Next) -> Response {
+fn env_admin_access(headers: &axum::http::HeaderMap, provided: Option<&str>, is_get: bool) -> AdminAccess {
     let env_token = |name: &str| std::env::var(name).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
     let (full, read) = (env_token("EAY_GATEWAY_ADMIN_TOKEN"), env_token("EAY_GATEWAY_ADMIN_READ_TOKEN"));
+    admin_access(full.as_deref(), read.as_deref(), provided.map(str::trim), is_get, is_loopback_host(headers))
+}
+
+/// Whether a `/v1` caller could also use the admin API, and so may use this machine's projects, MCP
+/// servers and assistant. Only `x-admin-token` counts: `Authorization` carries the virtual key here.
+pub(crate) fn is_admin_caller(headers: &axum::http::HeaderMap) -> bool {
+    env_admin_access(headers, headers.get("x-admin-token").and_then(|v| v.to_str().ok()), false) == AdminAccess::Allow
+}
+
+async fn admin_auth_middleware(req: Request, next: Next) -> Response {
     let provided = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer ").or(v.strip_prefix("bearer ")))
         .or_else(|| req.headers().get("x-admin-token").and_then(|v| v.to_str().ok()))
-        .or_else(|| ws_query_token(&req))
-        .map(str::trim);
-    let access =
-        admin_access(full.as_deref(), read.as_deref(), provided, req.method() == axum::http::Method::GET, is_loopback_host(req.headers()));
-    let (status, detail) = match access {
+        .or_else(|| ws_query_token(&req));
+    let (status, detail) = match env_admin_access(req.headers(), provided, req.method() == axum::http::Method::GET) {
         AdminAccess::Allow => return next.run(req).await,
         AdminAccess::ReadOnly => (StatusCode::FORBIDDEN, "This admin token is read-only"),
         AdminAccess::Unauthorized => (StatusCode::UNAUTHORIZED, "Admin token required"),
@@ -463,7 +487,7 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .layer(middleware::from_fn(admin_auth_middleware));
 
     // CORS sits outside every other layer so preflights never reach auth or concurrency checks.
-    public.merge(admin_routes).with_state(engine).layer(middleware::from_fn(cors_middleware))
+    public.merge(admin_routes).with_state(engine).layer(middleware::from_fn(cors_middleware)).layer(middleware::from_fn(peer_middleware))
 }
 
 /// The gateway as a service: the router, with legacy `/gateway/admin/*` paths rewritten first.
