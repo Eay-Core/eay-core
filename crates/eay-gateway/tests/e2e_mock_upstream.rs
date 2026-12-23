@@ -877,6 +877,23 @@ async fn manual_approval_holds_a_tool_until_someone_answers() {
         // Answering twice is refused.
         assert_eq!(post_raw(&gw.app, &format!("/gateway/approvals/{id}"), json!({ "approve": true }), &[]).await.0, StatusCode::NOT_FOUND);
     }
+
+    // The client leaves while the call waits: nothing is left to approve, and the run is reported over.
+    let leaves = post_raw(
+        &gw.app,
+        "/v1/chat/completions",
+        json!({ "model": "agent/careful", "messages": hello() }),
+        &[("x-eay-mcp", "files"), ("x-eay-run-id", "run_left")],
+    );
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(2), leaves).await.is_err(), "the call should still be waiting");
+    let (_, list) = get_json(&gw.app, "/gateway/approvals").await;
+    assert_eq!(list["approvals"], json!([]));
+    let (_, activity) = get_json(&gw.app, "/gateway/activity").await;
+    let phases: Vec<&str> =
+        activity["events"].as_array().unwrap().iter().filter(|e| e["id"] == "run_left").filter_map(|e| e["phase"].as_str()).collect();
+    assert!(phases.contains(&"awaiting_approval"), "{phases:?}");
+    assert_eq!(phases.iter().filter(|p| **p == "cancelled").count(), 1, "{phases:?}");
+    assert_eq!(phases.last(), Some(&"cancelled"));
 }
 
 #[tokio::test]

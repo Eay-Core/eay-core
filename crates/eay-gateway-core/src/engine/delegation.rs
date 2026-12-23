@@ -78,6 +78,35 @@ impl Drop for TeamRoot {
     }
 }
 
+/// Tells the event stream that a chat run ended early because its client left. Without it a console
+/// that reconnects shows the last phase (a tool call, an approval) as still running.
+pub(super) struct ClientLeft {
+    pub(super) activity: ActivityHub,
+    pub(super) id: String,
+    pub(super) parent_id: Option<String>,
+    pub(super) agent: Option<String>,
+    /// The run reached its reply or its error.
+    pub(super) ended: bool,
+}
+
+impl Drop for ClientLeft {
+    fn drop(&mut self) {
+        // A run in the tree that is already cancelled has sent this event itself.
+        if self.ended || self.activity.get_run(&self.id).is_some_and(|r| r.is_finished()) {
+            return;
+        }
+        self.activity.emit_phase(
+            &self.id,
+            self.parent_id.as_deref(),
+            self.agent.as_deref(),
+            "cancelled",
+            "Cancelled: the client disconnected",
+            None,
+            None,
+        );
+    }
+}
+
 /// Cancels the subagent (and everything it started) if this is dropped while the run is still going.
 /// That covers a client disconnect and a delegate wait that gives up.
 pub(super) struct StopOnDrop {

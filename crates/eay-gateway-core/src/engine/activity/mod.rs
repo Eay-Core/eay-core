@@ -147,6 +147,19 @@ type QuestionSlot = (PendingQuestion, tokio::sync::oneshot::Sender<Value>);
 type TeamNote = (String, String);
 type TeamLog = HashMap<String, Vec<TeamNote>>;
 
+/// Takes an approval or question off the pending list once nobody waits for its answer. Also when
+/// the client leaves and the run is dropped: an answer could not reach it any more.
+struct Waiting<'a, T> {
+    list: &'a Mutex<HashMap<String, T>>,
+    id: &'a str,
+}
+
+impl<T> Drop for Waiting<'_, T> {
+    fn drop(&mut self) {
+        self.list.lock().remove(self.id);
+    }
+}
+
 /// How long a tool call waits for approval before it counts as denied.
 pub const APPROVAL_TIMEOUT_SECS: u64 = 300;
 /// How long `eay_ask_user` waits for the user to submit answers before timing out.
@@ -313,6 +326,7 @@ impl ActivityHub {
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.approvals.lock().insert(id.clone(), (pending, tx));
+        let waiting = Waiting { list: &self.approvals, id: &id };
         self.emit_with_meta(
             run_id,
             parent,
@@ -324,7 +338,7 @@ impl ActivityHub {
             None,
         );
         let approved = matches!(tokio::time::timeout(timeout, rx).await, Ok(Ok(true)));
-        self.approvals.lock().remove(&id);
+        drop(waiting);
         let (phase, msg) =
             if approved { ("approved", format!("Approved `{tool}`")) } else { ("denied", format!("Did not run `{tool}`: not approved")) };
         self.emit_phase(run_id, parent, agent, phase, msg, None, Some(tool));
@@ -360,6 +374,7 @@ impl ActivityHub {
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.questions.lock().insert(id.clone(), (pending, tx));
+        let waiting = Waiting { list: &self.questions, id: &id };
         self.emit_with_meta(
             run_id,
             parent,
@@ -374,7 +389,7 @@ impl ActivityHub {
             Ok(Ok(val)) => Some(val),
             _ => None,
         };
-        self.questions.lock().remove(&id);
+        drop(waiting);
         if let Some(ref val) = answer {
             let preview = summarize_user_answers(val);
             let skipped = val.get("_skipped").is_some();
