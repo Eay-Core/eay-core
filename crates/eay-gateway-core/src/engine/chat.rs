@@ -1,4 +1,4 @@
-use super::delegation::TeamRoot;
+use super::delegation::{ClientLeft, TeamRoot};
 use super::live::{stream_while_running, LiveReply};
 use super::routing::{cool_key, filter_multimodal_targets};
 use super::stream::{hold_until_answer, sse_error, sse_frames, HeldReply, UsageGuard};
@@ -86,13 +86,21 @@ impl GatewayEngine {
         key: Option<VirtualKeyRecord>,
         mut body: Value,
         opts: ChatOptions,
-        mut live: Option<LiveReply>,
+        live: Option<LiveReply>,
     ) -> Result<ChatReply, ChatError> {
         let prep = self.prepare_chat(key.as_ref(), &mut body, &opts)?;
 
         let run_id = opts.run_id.clone().unwrap_or_else(|| format!("req_{}", uuid::Uuid::new_v4().simple()));
         // A subagent's events point at the run that started it. A client request points at its session.
         let parent_id = self.activity.get_run(&run_id).and_then(|r| r.parent_id).or_else(|| opts.session_id.clone());
+        // Declared before `team`, so it is dropped after it and sees what `team` cancelled.
+        let mut client = ClientLeft {
+            activity: self.activity.clone(),
+            id: run_id.clone(),
+            parent_id: parent_id.clone(),
+            agent: prep.agent_label.clone(),
+            ended: false,
+        };
         let mut team = TeamRoot { engine: self.clone(), id: run_id.clone(), active: false, settled: false };
         self.activity.emit_phase(
             &run_id,
@@ -105,12 +113,24 @@ impl GatewayEngine {
         );
         let caller_stream = body.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
         let call = ChatCall { key: key.as_ref(), opts: &opts, prep: &prep, run_id, parent_id };
+        let reply = self.answer(&call, body, &mut team, live, caller_stream).await;
+        client.ended = true;
+        reply
+    }
 
-        let mut plan = self.plan_tools(&call, &body).await;
+    async fn answer(
+        &self,
+        call: &ChatCall<'_>,
+        mut body: Value,
+        team: &mut TeamRoot,
+        mut live: Option<LiveReply>,
+        caller_stream: bool,
+    ) -> Result<ChatReply, ChatError> {
+        let mut plan = self.plan_tools(call, &body).await;
         if !plan.tools.is_empty() {
             body["tools"] = Value::Array(std::mem::take(&mut plan.tools));
             body["stream"] = json!(false);
-            match self.run_tool_loop(&call, &plan, &mut body, &mut team, live.as_mut()).await? {
+            match self.run_tool_loop(call, &plan, &mut body, team, live.as_mut()).await? {
                 ToolLoopEnd::Answered(reply) => return Ok(reply),
                 ToolLoopEnd::Paused(reason) => {
                     Self::disable_tools_for_wrap_up(&mut body, reason, caller_stream);
@@ -120,7 +140,7 @@ impl GatewayEngine {
                 }
             }
         }
-        self.finish_chat(&call, &body, &mut team).await
+        self.finish_chat(call, &body, team).await
     }
 
     pub(super) fn append_session_turn(&self, sid: &str, incoming_turns: &[Value], reply_json: &Value) {
