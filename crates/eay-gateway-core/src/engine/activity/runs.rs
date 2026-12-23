@@ -8,6 +8,17 @@ impl ActivityHub {
         self.tasks.lock().insert(id.to_string(), handle);
     }
 
+    /// Marks the gateway as busy until the guard is dropped.
+    pub fn begin_work(&self) -> WorkGuard {
+        self.working.fetch_add(1, Ordering::SeqCst);
+        WorkGuard(self.working.clone())
+    }
+
+    /// Whether stopping the gateway now would cut off an agent, a request or a terminal.
+    pub fn is_busy(&self) -> bool {
+        self.working.load(Ordering::SeqCst) > 0 || self.tasks.lock().values().any(|t| !t.is_finished())
+    }
+
     /// Stops this run and every run it started. Returns the ids that were still going.
     /// Leaves go first, so aborting a parent cannot leave its children running.
     pub fn cancel_tree(&self, id: &str) -> Vec<String> {

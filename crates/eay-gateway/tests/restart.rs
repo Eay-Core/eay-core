@@ -1,0 +1,65 @@
+//! Starts the real binary with its own folder and port, and checks how it switches to an updated one.
+#![cfg(unix)]
+#![allow(clippy::unwrap_used)]
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+fn request(port: u16, text: &str) -> TcpStream {
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.write_all(text.as_bytes()).unwrap();
+    s
+}
+
+#[test]
+fn an_updated_gateway_restarts_only_after_running_work_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("eay-gateway");
+    std::fs::copy(env!("CARGO_BIN_EXE_eay-gateway"), &exe).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut gateway = Command::new(&exe)
+        .args(["--port", &port.to_string(), "--data-dir"])
+        .arg(dir.path().join("data"))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (tx, started) = mpsc::channel();
+    let stderr = gateway.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok).filter(|l| l.contains(" listening on ")) {
+            let _ = tx.send(line);
+        }
+    });
+    started.recv_timeout(Duration::from_secs(60)).unwrap();
+
+    // An app that stays connected, and a request whose provider takes its time.
+    let _events = request(port, "GET /gateway/events HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let provider = TcpListener::bind("127.0.0.1:0").unwrap();
+    let body = format!(r#"{{"api_key":"sk-test","base_url":"http://{}/v1"}}"#, provider.local_addr().unwrap());
+    let mut working = request(
+        port,
+        &format!(
+            "POST /gateway/providers/openai/connect HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    let (upstream, _) = provider.accept().unwrap();
+
+    std::fs::write(dir.path().join("eay-gateway.restart"), "").unwrap();
+    assert!(started.recv_timeout(Duration::from_secs(8)).is_err(), "it restarted while a request was running");
+
+    drop((upstream, provider));
+    let mut answer = String::new();
+    working.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 "), "the request got its answer: {answer}");
+    started.recv_timeout(Duration::from_secs(60)).unwrap();
+    assert!(gateway.try_wait().unwrap().is_none(), "it keeps its process id, so launchd and systemd do not see an exit");
+    // It must not restart again because of the same marker.
+    assert!(started.recv_timeout(Duration::from_secs(8)).is_err());
+
+    gateway.kill().unwrap();
+    gateway.wait().unwrap();
+}

@@ -681,6 +681,24 @@ mod guardrails_tests {
 mod activity_tests {
     use super::*;
 
+    #[tokio::test]
+    async fn is_busy_while_a_request_or_a_detached_run_is_going() {
+        let hub = ActivityHub::default();
+        assert!(!hub.is_busy());
+        let work = hub.begin_work();
+        assert!(hub.is_busy());
+        drop(work);
+        assert!(!hub.is_busy());
+
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let run = tokio::spawn(stopped);
+        hub.attach_task("run", run.abort_handle());
+        assert!(hub.is_busy());
+        stop.send(()).unwrap();
+        run.await.unwrap().unwrap();
+        assert!(!hub.is_busy(), "a finished run left in the list does not count");
+    }
+
     #[test]
     fn tracks_subagent_lifecycle_and_rich_phases() {
         let hub = ActivityHub::default();

@@ -11,6 +11,9 @@ brew services start eay-gateway     # start now and at login
 
 **Prebuilt binary:** download `eay-gateway-<platform>` from the
 [releases page](https://github.com/Eay-Core/eay-core/releases) and check it against `SHA256SUMS.txt`.
+Save it as `~/.eay-gateway/bin/eay-gateway` (`.exe` on Windows) so every EAY app finds it, and update it
+later with `eay-gateway update`. On macOS, a file downloaded with a browser is blocked until you run
+`xattr -d com.apple.quarantine <file>`, because the binaries are not notarized.
 
 | Platform | File |
 |---|---|

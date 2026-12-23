@@ -3,6 +3,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 
@@ -106,6 +107,8 @@ pub struct ActivityHub {
     recent: Arc<Mutex<VecDeque<ActivityEvent>>>,
     runs: Arc<Mutex<HashMap<String, SubagentRun>>>,
     tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
+    /// Requests and terminals being served right now; see `begin_work`.
+    working: Arc<AtomicUsize>,
     /// Caps concurrent subagents so one prompt cannot fan out into hundreds of upstream calls.
     pub slots: Arc<tokio::sync::Semaphore>,
     done: Arc<tokio::sync::Notify>,
@@ -165,6 +168,15 @@ pub const APPROVAL_TIMEOUT_SECS: u64 = 300;
 /// How long `eay_ask_user` waits for the user to submit answers before timing out.
 pub const QUESTION_TIMEOUT_SECS: u64 = 600;
 
+/// Held while a request or terminal is being served.
+pub struct WorkGuard(Arc<AtomicUsize>);
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Default for ActivityHub {
     fn default() -> Self {
         let (tx, _) = broadcast::channel(256);
@@ -173,6 +185,7 @@ impl Default for ActivityHub {
             recent: Arc::new(Mutex::new(VecDeque::with_capacity(100))),
             runs: Default::default(),
             tasks: Default::default(),
+            working: Default::default(),
             slots: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_SUBAGENTS)),
             done: Default::default(),
             approvals: Default::default(),
