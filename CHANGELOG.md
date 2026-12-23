@@ -4,6 +4,8 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-23
+
 ### Added
 - **Agents can manage skills**: new `eay_skills` tools `search_skills`, `preview_skill`, `create_skill`, `update_skill` and `install_skill` next to `read_skill`, for the Workspace Assistant and for agent, project and session runs on this machine that mention skills. Changes wait for approval unless the tool policy sets its own approval mode. `GET /gateway/mcp` lists the server under `builtin_servers`.
 - **Core crate API**: new `skills` module (`parse_frontmatter`, `marketplace::{search, fetch}`, `tools`), and `Provider::callable_seeds`.
