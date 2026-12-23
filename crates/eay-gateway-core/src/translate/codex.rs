@@ -120,7 +120,8 @@ pub fn openai_to_codex(body: &Value, upstream_model: &str) -> Value {
         }
     }
     if let Some(effort) = super::reasoning_effort(body) {
-        out["reasoning"] = json!({ "effort": effort, "summary": "auto" });
+        // No current Codex model takes `minimal`.
+        out["reasoning"] = json!({ "effort": if effort == "minimal" { "low" } else { effort }, "summary": "auto" });
     }
 
     out

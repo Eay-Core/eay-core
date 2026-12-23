@@ -10,6 +10,12 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+/// The Codex CLI the gateway presents itself as. The backend offers a model only from its minimum CLI version
+/// on (0.177.0 for `gpt-6.3-astra`).
+/// shortcut: pinned; bump it when a new Codex model is missing from the synced list.
+pub const CODEX_CLI_VERSION: &str = "0.180.0";
+pub const CLAUDE_USER_AGENT: &str = "claude-cli/2.1.280 (external, sdk-cli)";
+
 /// Builds the upstream streaming request for one subscription account.
 /// Returns the request plus the stream format: "codex", "claude", "gemini", or "openai" (pass-through).
 pub fn subscription_request(
@@ -33,26 +39,33 @@ pub fn subscription_request(
                 .bearer_auth(tok)
                 .header("Accept", "text/event-stream")
                 .header("originator", "codex_cli_rs")
-                .header("User-Agent", "codex_cli_rs/0.101.0")
+                .header("User-Agent", format!("codex_cli_rs/{CODEX_CLI_VERSION}"))
                 .json(&crate::translate::openai_to_codex(body, model));
             if let Some(aid) = cred["account_id"].as_str() {
                 r = r.header("chatgpt-account-id", aid);
             }
             (r, "codex")
         }
-        "claude" => (
-            client
-                .post("https://api.anthropic.com/v1/messages?beta=true")
-                .bearer_auth(tok)
-                .header("anthropic-version", "2023-06-01")
-                .header("anthropic-beta", "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14")
-                .header("anthropic-dangerous-direct-browser-access", "true")
-                .header("x-app", "cli")
-                .header("User-Agent", "claude-cli/2.1.280 (external, sdk-cli)")
-                .header("Accept", "text/event-stream")
-                .json(&crate::translate::openai_to_claude_oauth(body, model)),
-            "claude",
-        ),
+        "claude" => {
+            let mut b = crate::translate::openai_to_claude_oauth(body, model);
+            let mut beta = "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14".to_string();
+            if crate::translate::drop_stale_thinking(&mut b) {
+                beta = format!("{beta},{}", crate::translate::THINKING_BINDING_BETA);
+            }
+            (
+                client
+                    .post("https://api.anthropic.com/v1/messages?beta=true")
+                    .bearer_auth(tok)
+                    .header("anthropic-version", "2023-06-01")
+                    .header("anthropic-beta", beta)
+                    .header("anthropic-dangerous-direct-browser-access", "true")
+                    .header("x-app", "cli")
+                    .header("User-Agent", CLAUDE_USER_AGENT)
+                    .header("Accept", "text/event-stream")
+                    .json(&b),
+                "claude",
+            )
+        }
         "gemini-cli" => (
             client
                 .post("https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse")
@@ -261,7 +274,29 @@ pub fn subscription_models_request(client: &Client, provider: &str, cred: &Value
         "zed" => zed::models_request(client, cred),
         "opencode" => opencode::models_request(client, cred),
         "nous" => client.get("https://inference-api.nousresearch.com/v1/models").bearer_auth(cred["api_key"].as_str().unwrap_or(tok)),
-        // Claude, Codex, Gemini CLI and Muse have no model list for subscription tokens.
+        "claude" => client
+            .get("https://api.anthropic.com/v1/models?limit=1000")
+            .bearer_auth(tok)
+            .header("anthropic-version", "2023-06-01")
+            .header("anthropic-beta", "oauth-2025-04-20")
+            .header("User-Agent", CLAUDE_USER_AGENT),
+        "codex" => {
+            let r = client
+                .get(format!("https://chatgpt.com/backend-api/codex/models?client_version={CODEX_CLI_VERSION}"))
+                .bearer_auth(tok)
+                .header("originator", "codex_cli_rs")
+                .header("User-Agent", format!("codex_cli_rs/{CODEX_CLI_VERSION}"));
+            match cred["account_id"].as_str() {
+                Some(aid) => r.header("chatgpt-account-id", aid),
+                None => r,
+            }
+        }
+        // Gemini CLI has no list either, but its quota names every model the account may use.
+        "gemini-cli" => client
+            .post("https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuota")
+            .bearer_auth(tok)
+            .json(&json!({ "project": cred["project_id"].as_str()? })),
+        // Muse has no model list for subscription tokens.
         _ => return None,
     })
 }

@@ -58,6 +58,12 @@ fn gemini_user_parts(content: &Value) -> Vec<Value> {
     out
 }
 
+/// Gemini 3 replaced `thinkingBudget` with `thinkingLevel`, and Gemini 4 rejects the budget. Up to 2.5 it is
+/// the other way around.
+fn takes_thinking_level(model: &str) -> bool {
+    model.to_ascii_lowercase().split_once("gemini-").is_some_and(|(_, v)| !v.starts_with(['1', '2']))
+}
+
 pub fn openai_to_gemini(body: &Value, model: &str, project: Option<&str>) -> Value {
     let msgs = body.get("messages").and_then(|m| m.as_array()).cloned().unwrap_or_default();
     let name_of = |id: &str| -> String {
@@ -126,8 +132,18 @@ pub fn openai_to_gemini(body: &Value, model: &str, project: Option<&str>) -> Val
         request["generationConfig"]["temperature"] = t.clone();
     }
     if let Some(effort) = super::reasoning_effort(body) {
-        let budget = body["thinking_budget_tokens"].as_u64().unwrap_or_else(|| super::effort_to_budget(effort));
-        request["generationConfig"]["thinkingConfig"] = json!({ "thinkingBudget": budget.min(24_576), "includeThoughts": true });
+        request["generationConfig"]["thinkingConfig"] = if takes_thinking_level(model) {
+            // LOW to HIGH is the range every one of these models accepts.
+            let level = match effort {
+                "minimal" | "low" => "LOW",
+                "medium" => "MEDIUM",
+                _ => "HIGH",
+            };
+            json!({ "thinkingLevel": level, "includeThoughts": true })
+        } else {
+            let budget = body["thinking_budget_tokens"].as_u64().unwrap_or_else(|| super::effort_to_budget(effort));
+            json!({ "thinkingBudget": budget.min(24_576), "includeThoughts": true })
+        };
     }
     let decls: Vec<Value> = body
         .get("tools")
