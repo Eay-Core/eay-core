@@ -76,6 +76,13 @@ pub fn openai_to_gemini(body: &Value, model: &str, project: Option<&str>) -> Val
         }
         "tool".into()
     };
+    // Antigravity also serves Claude in this format, and Claude requires the call ids that Gemini does without.
+    let with_id = |mut part: Value, id: &Value| {
+        if model.contains("claude") {
+            part["id"] = id.clone();
+        }
+        part
+    };
     let mut sys = Vec::new();
     let mut contents: Vec<Value> = Vec::new();
     for m in &msgs {
@@ -90,10 +97,8 @@ pub fn openai_to_gemini(body: &Value, model: &str, project: Option<&str>) -> Val
             }
             "tool" => {
                 let resp = serde_json::from_str::<Value>(&text).ok().filter(|v| v.is_object()).unwrap_or(json!({ "result": text }));
-                (
-                    "user",
-                    vec![json!({ "functionResponse": { "name": name_of(m["tool_call_id"].as_str().unwrap_or("")), "response": resp } })],
-                )
+                let part = json!({ "name": name_of(m["tool_call_id"].as_str().unwrap_or("")), "response": resp });
+                ("user", vec![json!({ "functionResponse": with_id(part, &m["tool_call_id"]) })])
             }
             "assistant" => {
                 let mut p = Vec::new();
@@ -102,7 +107,7 @@ pub fn openai_to_gemini(body: &Value, model: &str, project: Option<&str>) -> Val
                 }
                 for c in m.get("tool_calls").and_then(|t| t.as_array()).into_iter().flatten() {
                     let args: Value = serde_json::from_str(c["function"]["arguments"].as_str().unwrap_or("{}")).unwrap_or(json!({}));
-                    p.push(json!({ "functionCall": { "name": c["function"]["name"], "args": args } }));
+                    p.push(json!({ "functionCall": with_id(json!({ "name": c["function"]["name"], "args": args }), &c["id"]) }));
                 }
                 ("model", p)
             }

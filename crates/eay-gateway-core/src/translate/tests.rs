@@ -87,6 +87,20 @@ mod openai_to_gemini {
     use serde_json::json;
 
     #[test]
+    fn only_claude_gets_the_tool_call_ids() {
+        let body = json!({"messages":[
+            {"role":"assistant","tool_calls":[{"id":"c1","function":{"name":"ls","arguments":"{}"}}]},
+            {"role":"tool","tool_call_id":"c1","content":"ok"}]});
+        let ids = |model: &str| {
+            let g = openai_to_gemini(&body, model, None);
+            let c = &g["request"]["contents"];
+            (c[0]["parts"][0]["functionCall"]["id"].clone(), c[1]["parts"][0]["functionResponse"]["id"].clone())
+        };
+        assert_eq!(ids("claude-sonnet-5-5-medium"), (json!("c1"), json!("c1")));
+        assert_eq!(ids("gemini-4-neon-medium"), (json!(null), json!(null)));
+    }
+
+    #[test]
     fn merges_consecutive_same_role_turns() {
         let g = openai_to_gemini(
             &json!({"messages":[{"role":"user","content":"a"},{"role":"user","content":"b"}]}),
