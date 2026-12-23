@@ -6,6 +6,7 @@ use eay_gateway::core::{GatewayEngine, GatewayStore};
 use eay_gateway::{gateway_router, gateway_service};
 use serde_json::{json, Value};
 use std::env;
+use std::future::IntoFuture;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -128,6 +129,9 @@ async fn root_health() -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
     }))
 }
+
+/// How long running requests may take to finish after a stop. EAY Workspace kills the process after 5 s.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
 async fn shutdown_signal() {
     let ctrl_c = async {
@@ -255,18 +259,34 @@ async fn main() {
         format_args!("eay-gateway v{} listening on http://{} (data: {})\n", env!("CARGO_PKG_VERSION"), addr, cfg.data_dir.display()),
     );
 
-    if let Err(e) = axum::serve(listener, tower::make::Shared::new(gateway_service(app)))
-        .with_graceful_shutdown(async move {
-            match cfg.idle_exit {
-                Some(limit) => tokio::select! { _ = shutdown_signal() => {}, _ = idle_timeout(last_request, limit) => {} },
-                None => shutdown_signal().await,
+    let stopping = std::sync::Arc::new(tokio::sync::Notify::new());
+    let stop = stopping.clone();
+    let server = axum::serve(listener, tower::make::Shared::new(gateway_service(app))).with_graceful_shutdown(async move {
+        match cfg.idle_exit {
+            Some(limit) => tokio::select! { _ = shutdown_signal() => {}, _ = idle_timeout(last_request, limit) => {} },
+            None => shutdown_signal().await,
+        }
+        stop.notify_one();
+    });
+    tokio::select! {
+        result = server.into_future() => {
+            if let Err(e) = result {
+                eprintln!("server error: {e}");
+                std::process::exit(1);
             }
-        })
-        .await
-    {
-        eprintln!("server error: {e}");
-        std::process::exit(1);
+        }
+        // Event streams never end by themselves, so open connections only get a short time to finish.
+        _ = async {
+            stopping.notified().await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => {}
     }
+    // Returning stops the runtime, which kills the commands it started but also waits for blocking
+    // work such as a git clone, without a limit.
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::process::exit(0);
+    });
 }
 
 #[cfg(test)]

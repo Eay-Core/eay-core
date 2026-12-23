@@ -25,6 +25,7 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 - **Importing local skills** with `overwrite` keeps a disabled skill disabled, keeps its name's case, and remembers its repository.
 - **A client that disconnects no longer leaves a ghost run**: its waiting approvals and questions are removed, and a `cancelled` event is sent. Previously the approval stayed listed but could not be answered, and consoles showed the run as active.
 - **Saving a skill** without a `source` returns the source that is stored, not `null`.
+- **Stopping the gateway while an app is connected**: SIGTERM, Ctrl-C and `--idle-exit` now end the process within about 4 seconds. Previously an open `GET /gateway/events` stream kept it alive without a port but still holding `gateway.lock`, so no new gateway could start on that data folder. Running requests get 3 seconds to finish.
 
 ## [0.19.0] - 2026-12-22
 

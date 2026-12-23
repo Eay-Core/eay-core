@@ -86,6 +86,9 @@ To run a separate, isolated gateway on purpose, give it its own `--port` and `--
 | 2 | Bad command-line arguments or bind address |
 | 3 | Another gateway already uses this data folder |
 
+After a stop, running requests get 3 seconds to finish. Connections still open then, such as event
+streams, are closed.
+
 ## Background work
 
 - **Model lists:** every hour the gateway re-fetches the model list of each connected provider whose
