@@ -66,14 +66,9 @@ impl GatewayStore {
             params![name, description.trim(), prompt_trimmed, i64::from(enabled), updated_at, src_clean],
         )
         .map_err(|e| e.to_string())?;
-        Ok(SkillRecord {
-            name: name.to_string(),
-            description: description.trim().to_string(),
-            prompt: prompt_trimmed.to_string(),
-            enabled,
-            updated_at,
-            source: src_clean.map(String::from),
-        })
+        drop(conn);
+        // Read back: the saved row keeps its earlier source when none is given.
+        self.get_skill(name).ok_or_else(|| "Skill not found".to_string())
     }
 
     /// Seeds standard Matt Pocock planning & engineering skills (`github.com/mattpocock/skills`)

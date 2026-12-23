@@ -3,6 +3,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use eay_gateway_core::engine::ChatError;
 use serde_json::json;
 use std::fmt;
 
@@ -31,6 +32,17 @@ impl std::error::Error for GatewayError {}
 impl From<String> for GatewayError {
     fn from(msg: String) -> Self {
         Self::Internal(msg)
+    }
+}
+
+impl From<ChatError> for GatewayError {
+    fn from(e: ChatError) -> Self {
+        let msg = e.to_string();
+        match e {
+            ChatError::NotFound(_) => Self::NotFound(msg),
+            ChatError::BadGateway(_) => Self::BadGateway(msg),
+            _ => Self::BadRequest(msg),
+        }
     }
 }
 

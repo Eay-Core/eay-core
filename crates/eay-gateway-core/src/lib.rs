@@ -18,6 +18,7 @@ pub mod pricing;
 pub mod providers;
 pub mod quota;
 pub mod search;
+pub mod skills;
 pub mod store;
 pub mod translate;
 pub mod workspace;

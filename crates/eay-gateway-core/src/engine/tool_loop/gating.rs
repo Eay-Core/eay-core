@@ -118,6 +118,11 @@ pub(super) fn wants_media_tools(user_text: &str, body: &Value) -> bool {
     KEYWORDS.iter().any(|kw| user_text.contains(kw))
 }
 
+/// "skil" also catches the common misspelling "skils".
+pub(super) fn wants_skill_tools(user_text: &str, body: &Value) -> bool {
+    user_text.contains("skil") || messages_used_tool_prefix(body, "mcp__eay_skills__")
+}
+
 /// Adds the tools every policy permits to `merged`, and remembers how to route calls to them.
 pub(super) fn offer_permitted(
     (tools, index): (Vec<Value>, crate::mcp::McpToolIndex),

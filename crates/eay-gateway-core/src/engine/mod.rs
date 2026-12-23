@@ -24,9 +24,7 @@ pub use tools::{DELEGATE_TOOL, MAX_DELEGATE_DEPTH, SAY_TOOL};
 
 use self::delegation::{roster_agents, TeamRoot};
 use self::policy::{clip_chars, combine_policies, delegation_limit, merge_mcp};
-use self::tools::{
-    ask_user_tool, delegate_tool_schema, say_tool_schema, skill_tools, split_model_and_skills, ASK_USER_TOOL, SKILLS_SERVER,
-};
+use self::tools::{ask_user_tool, delegate_tool_schema, say_tool_schema, split_model_and_skills, ASK_USER_TOOL};
 
 #[derive(Default, Clone)]
 pub struct ChatOptions {

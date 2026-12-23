@@ -57,8 +57,6 @@ pub(super) fn say_tool_schema() -> Value {
     })
 }
 
-pub(super) const SKILLS_SERVER: &str = "eay_skills";
-
 pub(super) const ASK_USER_TOOL: &str = "eay_ask_user";
 
 /// Built-in interactive follow-up question tool (renders a structured UI card in eay-workspace and waits for user answers).
@@ -100,27 +98,6 @@ pub(super) fn ask_user_tool() -> Value {
             }
         }
     })
-}
-
-/// Built-in read-only `eay_skills__read_skill` tool for progressive disclosure of Gateway Skills.
-pub(super) fn skill_tools() -> (Vec<Value>, crate::mcp::McpToolIndex) {
-    let mut index = crate::mcp::McpToolIndex::default();
-    let read_name = index.insert_with(SKILLS_SERVER, "read_skill", true);
-    let defs = vec![json!({
-        "type": "function",
-        "function": {
-            "name": read_name,
-            "description": "Load the full instructions of an enabled Gateway Skill by name from [Available Gateway Skills]. Call this before applying a specialized skill.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string", "description": "Exact skill name from [Available Gateway Skills]" }
-                },
-                "required": ["name"]
-            }
-        }
-    })];
-    (defs, index)
 }
 
 pub(super) fn split_model_and_skills(raw: &str) -> (&str, Vec<String>) {
