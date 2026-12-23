@@ -111,10 +111,11 @@ fn chat_options_from_headers(headers: &HeaderMap, key: Option<&VirtualKeyRecord>
     let max_context_chars =
         headers.get("x-eay-max-context-chars").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
     let redact_secrets = headers.get("x-eay-redact").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "true" || v == "1");
-    // MCP runs local commands, so a rebound browser origin must not be able to trigger it.
+    // MCP and projects run local commands, so only callers who may use the admin API get them.
+    let admin = super::is_admin_caller(headers);
     let mcp_servers = headers
         .get("x-eay-mcp")
-        .filter(|_| super::is_loopback_host(headers))
+        .filter(|_| admin)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
         .unwrap_or_default();
@@ -159,7 +160,7 @@ fn chat_options_from_headers(headers: &HeaderMap, key: Option<&VirtualKeyRecord>
         max_context_chars,
         redact_secrets,
         mcp_servers,
-        mcp_allowed: super::is_loopback_host(headers),
+        mcp_allowed: admin,
         run_id,
         no_failover,
         web_search,

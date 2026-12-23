@@ -69,7 +69,7 @@ impl GatewayEngine {
         let in_team = opts.depth > 0 || delegate_budget > 0;
         let last_user_text = latest_user_text(body);
         let github_connected = crate::github::is_connected(&self.store)
-            && (project_root.is_some() || opts.session_id.is_some())
+            && (project_root.is_some() || (opts.mcp_allowed && opts.session_id.is_some()))
             && wants_github_tools(&last_user_text, body);
         let has_project_tasks = prep
             .usage_tags

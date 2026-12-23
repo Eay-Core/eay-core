@@ -1573,6 +1573,22 @@ async fn agents_can_save_skills_after_a_person_approves() {
     assert!(!saved("made-by-stranger").await);
 }
 
+/// The GitHub tools use the owner's account, so a session id from another machine does not bring them.
+#[tokio::test]
+async fn github_tools_need_an_admin_caller() {
+    let gw = gateway(false).await;
+    let store = GatewayStore::new(gw._dir.path()).unwrap();
+    let auth = json!({ "token": "t", "login": "me", "name": null, "avatar_url": null, "auth_method": "pat", "scopes": [] });
+    store.set_setting("github_integration_v1", &store.cipher.encrypt(&auth.to_string()).unwrap()).unwrap();
+    for (host, offered) in [("localhost", true), ("gw.example.com", false)] {
+        let body = json!({ "model": "auto", "messages": [{ "role": "user", "content": "list my github issues" }] });
+        let (st, reply) = post_raw(&gw.app, "/v1/chat/completions", body, &[("host", host), ("x-eay-session-id", host)]).await;
+        assert_eq!(st, StatusCode::OK, "{reply}");
+        let tools = gw.seen.lock().unwrap().last().unwrap()["tools"].to_string();
+        assert_eq!(tools.contains("mcp__eay_github__"), offered, "{host}: {tools}");
+    }
+}
+
 /// Every way a request can be logged names the app that sent it.
 #[tokio::test]
 async fn every_usage_row_carries_the_app() {

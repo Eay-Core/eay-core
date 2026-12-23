@@ -69,6 +69,8 @@ def ask(model, question, cortex_on):
         "x-eay-session-id": f"bench-{uuid.uuid4().hex[:10]}",
         "x-eay-source": "cortex-bench",
     }
+    if os.environ.get("EAY_GATEWAY_ADMIN_TOKEN"):
+        headers["x-admin-token"] = os.environ["EAY_GATEWAY_ADMIN_TOKEN"]
     if not cortex_on:
         headers["x-eay-cortex"] = "off"
     body = json.dumps({"model": model, "stream": False, "messages": [{"role": "user", "content": question}]}).encode()

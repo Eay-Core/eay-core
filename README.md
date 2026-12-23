@@ -114,7 +114,7 @@ npm run docs:dev    # http://localhost:5173
 
 ## Security
 
-- By default `eay-core` binds to `127.0.0.1` and admin routes accept only loopback `Host` headers (preventing DNS rebinding). If you expose it beyond localhost, pass `--admin-token <TOKEN>` (or set `EAY_GATEWAY_ADMIN_TOKEN`) to protect management routes. Add `--admin-read-token <TOKEN>` for read-only dashboards.
+- By default `eay-core` binds to `127.0.0.1` and admin routes accept only requests from this machine (a loopback connection and `Host`, which also stops DNS rebinding). If you expose it beyond localhost, pass `--admin-token <TOKEN>` (or set `EAY_GATEWAY_ADMIN_TOKEN`) to protect management routes. Projects, MCP servers and the assistant on `/v1` then need it too, as `x-admin-token` ([details](docs/api.md#admin-callers-on-v1)). Add `--admin-read-token <TOKEN>` for read-only dashboards.
 - Browser pages can only call the daemon from `http://localhost:<port>`, `http://127.0.0.1:<port>`, or origins explicitly allowed via `--console-origin`; other origins receive `403`.
 - API keys and OAuth tokens are encrypted on disk with **AES-256-GCM** using a local `0600` key file (`gateway.key`).
 - Clients of `/v1/*` can authenticate with virtual keys (`gw-sk-…`) enforcing per-key provider allowlists, rate limits, concurrency caps, token/USD budgets, and tool policies.

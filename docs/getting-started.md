@@ -114,7 +114,8 @@ What is different in a container:
   Use remote (`http`) MCP servers, or run the gateway natively.
 - **Reaching it from other machines:** publish the port on all interfaces (`-p 20129:20129`) only
   behind your firewall or a reverse proxy with TLS. Give each person a [virtual key](api.md#virtual-keys)
-  with its own limits.
+  with its own limits. Projects, MCP servers and the assistant are only for callers with the admin
+  token; see [Admin callers](api.md#admin-callers-on-v1).
 
 ## Use it from your tools
 

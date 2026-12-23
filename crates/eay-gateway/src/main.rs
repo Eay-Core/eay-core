@@ -348,7 +348,10 @@ async fn serve(exe: Option<PathBuf>) -> bool {
     let idled = std::sync::Arc::new(tokio::sync::Notify::new());
     let idling = idled.clone();
     let hub_after = hub.clone();
-    let server = axum::serve(listener, tower::make::Shared::new(gateway_service(app))).with_graceful_shutdown(async move {
+    // The peer address tells callers on this machine from remote ones that claim `Host: localhost`.
+    let service =
+        axum::ServiceExt::<axum::extract::Request>::into_make_service_with_connect_info::<std::net::SocketAddr>(gateway_service(app));
+    let server = axum::serve(listener, service).with_graceful_shutdown(async move {
         let idle = async {
             match cfg.idle_exit {
                 Some(limit) => idle_timeout(last_request, limit, hub.clone()).await,

@@ -124,6 +124,7 @@ pub async fn handle_generate_tasks(
 
     let opts = ChatOptions {
         project: Some(project_id),
+        mcp_allowed: true, // an admin route
         source: Some("task-generator".into()),
         app: resolve_app(&headers, None),
         ..Default::default()

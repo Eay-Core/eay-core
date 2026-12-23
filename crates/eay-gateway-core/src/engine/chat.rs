@@ -17,6 +17,7 @@ impl GatewayEngine {
     /// The project a request runs in. A key bound to a project always wins, so a key cannot reach
     /// another project by sending a header; otherwise `x-eay-project`, then the session's binding.
     /// The first request that names a project binds its session to it. An unknown id is an error.
+    /// A project brings file and terminal tools, so a remote caller only gets the one its key is bound to.
     pub(super) fn resolve_project(
         &self,
         key: Option<&VirtualKeyRecord>,
@@ -30,8 +31,15 @@ impl GatewayEngine {
                 return Err(ChatError::Forbidden(format!("This key belongs to project {bound}, not {asked}")));
             }
         }
+        let by_key = from_key.is_some();
         let id = from_key.or(asked).or_else(|| session_storage.and_then(|s| self.store.session_project(s)));
         let Some(id) = id else { return Ok(None) };
+        if !by_key && !opts.mcp_allowed {
+            return Err(ChatError::Forbidden(
+                "Projects need a key linked to the project, or admin access (`x-admin-token`, or a local request when no admin token is set)"
+                    .into(),
+            ));
+        }
         let project = self.store.get_project(&id).ok_or_else(|| ChatError::NotFound(format!("Project '{id}' not found")))?;
         if let Some(sid) = session_storage {
             match self.store.session_project(sid) {
