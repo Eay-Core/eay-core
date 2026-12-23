@@ -2,7 +2,7 @@
 //! (PDF, DOCX, HTML, CSV, Markdown). Tools are intent-gated in `engine/tool_loop.rs` so they add
 //! zero tokens on normal coding turns.
 
-use crate::engine::{GatewayEngine, PassthroughPayload};
+use crate::engine::{ChatOptions, GatewayEngine, PassthroughPayload};
 use crate::mcp::McpToolIndex;
 use crate::store::{GatewayStore, VirtualKeyRecord};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -128,13 +128,14 @@ pub fn tools() -> (Vec<Value>, McpToolIndex) {
 pub async fn call_tool(
     engine: &GatewayEngine,
     key: Option<&VirtualKeyRecord>,
+    opts: &ChatOptions,
     project_root: Option<&str>,
     tool_name: &str,
     args: &Value,
 ) -> String {
     match tool_name {
-        "generate_image" => run_generate_image(engine, key, project_root, args).await,
-        "generate_audio" => run_generate_audio(engine, key, project_root, args).await,
+        "generate_image" => run_generate_image(engine, key, opts, project_root, args).await,
+        "generate_audio" => run_generate_audio(engine, key, opts, project_root, args).await,
         "generate_document" => run_generate_document(&engine.store, project_root, args),
         other => format!("Error: unknown eay_media tool '{other}'"),
     }
@@ -205,7 +206,13 @@ fn format_tool_result(card: &Value, saved_path: &Path, mirrored_path: Option<&Pa
     out
 }
 
-async fn run_generate_image(engine: &GatewayEngine, key: Option<&VirtualKeyRecord>, project_root: Option<&str>, args: &Value) -> String {
+async fn run_generate_image(
+    engine: &GatewayEngine,
+    key: Option<&VirtualKeyRecord>,
+    opts: &ChatOptions,
+    project_root: Option<&str>,
+    args: &Value,
+) -> String {
     let prompt = args["prompt"].as_str().unwrap_or("").trim();
     if prompt.is_empty() {
         return "Error: 'prompt' is required for generate_image.".into();
@@ -219,7 +226,10 @@ async fn run_generate_image(engine: &GatewayEngine, key: Option<&VirtualKeyRecor
         "size": size,
     });
 
-    let reply = match engine.passthrough_openai_post(key.cloned(), "images/generations", model, PassthroughPayload::Json(payload)).await {
+    let reply = match engine
+        .passthrough_openai_post(key.cloned(), "images/generations", model, PassthroughPayload::Json(payload), opts)
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return format!(
@@ -306,7 +316,13 @@ fn detect_image_ext(bytes: &[u8]) -> &'static str {
     }
 }
 
-async fn run_generate_audio(engine: &GatewayEngine, key: Option<&VirtualKeyRecord>, project_root: Option<&str>, args: &Value) -> String {
+async fn run_generate_audio(
+    engine: &GatewayEngine,
+    key: Option<&VirtualKeyRecord>,
+    opts: &ChatOptions,
+    project_root: Option<&str>,
+    args: &Value,
+) -> String {
     let text = args["text"].as_str().unwrap_or("").trim();
     if text.is_empty() {
         return "Error: 'text' is required for generate_audio.".into();
@@ -325,7 +341,7 @@ async fn run_generate_audio(engine: &GatewayEngine, key: Option<&VirtualKeyRecor
         "response_format": format,
     });
 
-    let reply = match engine.passthrough_openai_post(key.cloned(), "audio/speech", model, PassthroughPayload::Json(payload)).await {
+    let reply = match engine.passthrough_openai_post(key.cloned(), "audio/speech", model, PassthroughPayload::Json(payload), opts).await {
         Ok(r) => r,
         Err(e) => {
             return format!(

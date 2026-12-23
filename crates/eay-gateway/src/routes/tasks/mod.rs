@@ -1,5 +1,6 @@
 //! HTTP routes for project-scoped Tasks & Tickets (`/gateway/projects/:id/tasks*`).
 
+use super::inference::resolve_app;
 use crate::error::GatewayError;
 use axum::{
     extract::{Path, Query, State},

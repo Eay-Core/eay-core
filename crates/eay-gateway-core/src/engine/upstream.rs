@@ -93,6 +93,7 @@ impl GatewayEngine {
             team: tags.team.as_deref(),
             project: tags.project.as_deref(),
             source: tags.source.as_deref(),
+            app: tags.app.as_deref(),
             cortex: tags.cortex,
         });
         let mut msg = format!("{} HTTP {}: {}", target.public(), status, err_text.chars().take(300).collect::<String>());
@@ -168,19 +169,26 @@ impl GatewayEngine {
     }
 
     /// Forwards an OpenAI-compatible endpoint (`/images/generations`, `/audio/speech`, `/audio/transcriptions`)
-    /// to connected OpenAI-family API-key providers with failover and cooldowns.
+    /// to connected OpenAI-family API-key providers with failover and cooldowns. Only `source` and
+    /// `app` of `opts` apply here.
     pub async fn passthrough_openai_post(
         &self,
         key: Option<VirtualKeyRecord>,
         path: &str,
         req_model: &str,
         payload: PassthroughPayload,
+        opts: &ChatOptions,
     ) -> Result<PassthroughReply, ChatError> {
         self.admit_rate(key.as_ref())?;
         let (targets, settings, key_name) = self.check_key_and_resolve(key.as_ref(), req_model)?;
         let mut last_error = format!("no connected OpenAI-compatible provider can serve '{req_model}'");
         // Embeddings, images and audio count toward the key's project too.
-        let passthrough_tags = UsageTags { project: key.as_ref().and_then(|k| k.project.clone()), ..Default::default() };
+        let passthrough_tags = UsageTags {
+            project: key.as_ref().and_then(|k| k.project.clone()),
+            source: opts.source.clone(),
+            app: opts.app.clone(),
+            ..Default::default()
+        };
 
         for (target, acc) in self.plan_attempts(&targets, &settings) {
             if target.kind != "apikey" || !self.store.is_provider_enabled(&target.provider) {
@@ -219,7 +227,8 @@ impl GatewayEngine {
                             agent: None,
                             team: None,
                             project: passthrough_tags.project.as_deref(),
-                            source: None,
+                            source: passthrough_tags.source.as_deref(),
+                            app: passthrough_tags.app.as_deref(),
                             cortex: None,
                         });
                         return Ok(PassthroughReply { status: 200, content_type, body });
@@ -294,7 +303,8 @@ impl GatewayEngine {
                 agent: None,
                 team: None,
                 project: passthrough_tags.project.as_deref(),
-                source: None,
+                source: passthrough_tags.source.as_deref(),
+                app: passthrough_tags.app.as_deref(),
                 cortex: None,
             });
             return Ok(PassthroughReply { status: status.as_u16(), content_type, body: resp_bytes });

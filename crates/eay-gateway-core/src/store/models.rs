@@ -28,6 +28,8 @@ pub struct UsageEntry<'a> {
     pub project: Option<&'a str>,
     /// Optional caller tag from `x-eay-source` (e.g. "workspace", "battle", "benchmark").
     pub source: Option<&'a str>,
+    /// App that sent the request. Self-declared, so it is for reporting, never for limits.
+    pub app: Option<&'a str>,
     /// Whether Project Cortex was active for this request (`None` outside a project folder).
     pub cortex: Option<bool>,
 }

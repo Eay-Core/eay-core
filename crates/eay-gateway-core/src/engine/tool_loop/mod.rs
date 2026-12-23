@@ -338,6 +338,7 @@ impl GatewayEngine {
                         &opts.skills,
                         opts.cortex_off,
                         opts.redact_secrets,
+                        opts.app.as_deref(),
                     );
                     runs.push(async move { (call_id.clone(), fut.await) });
                 }
@@ -452,7 +453,7 @@ impl GatewayEngine {
                                 crate::github::call_tool(&self.store, project_root.as_deref(), tool_name, &args).await
                             }
                             _ if srv_name == crate::media_tools::MEDIA_SERVER => {
-                                crate::media_tools::call_tool(self, key, project_root.as_deref(), tool_name, &args).await
+                                crate::media_tools::call_tool(self, key, opts, project_root.as_deref(), tool_name, &args).await
                             }
                             _ if srv_name == crate::store::TASKS_SERVER => match usage_tags.project.as_deref() {
                                 Some(pid) => {

@@ -60,6 +60,8 @@ pub struct ChatOptions {
     pub no_failover: bool,
     /// Optional caller tag from `x-eay-source` (e.g. "workspace", "battle", "benchmark").
     pub source: Option<String>,
+    /// App that sent the request, for usage reports only. Inherited by subagents.
+    pub app: Option<String>,
     /// When true (`x-eay-web-search: true`), attach built-in `eay_web` (`web_search` & `web_fetch`) tools.
     pub web_search: bool,
     /// `x-eay-web-search: deep`: web search plus a research protocol (several queries, several
@@ -81,6 +83,8 @@ pub(crate) struct UsageTags {
     pub project: Option<String>,
     /// Caller tag from `x-eay-source`.
     pub source: Option<String>,
+    /// App that sent the request.
+    pub app: Option<String>,
     /// Project Cortex on/off for this run; `None` when there is no project folder.
     pub cortex: Option<bool>,
 }

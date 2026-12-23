@@ -2,6 +2,7 @@ use super::*;
 use crate::error::GatewayError;
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use eay_gateway_core::{
@@ -82,6 +83,7 @@ pub(super) fn parse_generated_task_drafts(raw_text: &str) -> Result<Vec<CreateTa
 /// `POST /gateway/projects/:id/tasks/generate`
 pub async fn handle_generate_tasks(
     State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
     Path(project_id): Path<String>,
     Json(p): Json<GenerateTasksPayload>,
 ) -> Result<Json<Value>, GatewayError> {
@@ -120,7 +122,12 @@ pub async fn handle_generate_tasks(
         ]
     });
 
-    let opts = ChatOptions { project: Some(project_id), source: Some("task-generator".into()), ..Default::default() };
+    let opts = ChatOptions {
+        project: Some(project_id),
+        source: Some("task-generator".into()),
+        app: resolve_app(&headers, None),
+        ..Default::default()
+    };
 
     let reply = engine
         .chat_completions_with_options(None, body, opts)

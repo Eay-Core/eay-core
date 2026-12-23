@@ -90,6 +90,7 @@ pub async fn handle_spawn_subagent(
         session_id: p.session_id,
         mcp_servers: p.mcp,
         mcp_allowed: super::is_loopback_host(&headers),
+        app: super::inference::resolve_app(&headers, key.as_ref()),
         ..Default::default()
     };
     let run = engine.spawn_subagent(key, p.role, p.model, p.prompt, p.system, p.parent_id, opts);
