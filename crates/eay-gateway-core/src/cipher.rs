@@ -3,7 +3,6 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use rand::RngCore;
 use std::fs;
 use std::path::Path;
 
@@ -28,7 +27,7 @@ impl Cipher {
             k
         } else {
             let mut k = [0u8; 32];
-            rand::thread_rng().fill_bytes(&mut k);
+            rand::fill(&mut k);
 
             #[cfg(unix)]
             {
@@ -55,7 +54,7 @@ impl Cipher {
         let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|e| format!("Cipher init error: {}", e))?;
 
         let mut nonce_bytes = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut nonce_bytes);
+        rand::fill(&mut nonce_bytes);
         let nonce = Nonce::from_slice(&nonce_bytes);
 
         let ciphertext = cipher.encrypt(nonce, plaintext.as_bytes()).map_err(|e| format!("Encryption error: {}", e))?;

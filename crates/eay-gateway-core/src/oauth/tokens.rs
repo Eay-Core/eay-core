@@ -5,7 +5,6 @@ use super::error::OAuthError;
 use crate::store::GatewayStore;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use rand::RngCore;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -13,7 +12,7 @@ use super::parse_callback_code_or_token;
 
 pub fn generate_pkce_verifier() -> String {
     let mut bytes = [0u8; 32];
-    rand::thread_rng().fill_bytes(&mut bytes);
+    rand::fill(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
 }
 

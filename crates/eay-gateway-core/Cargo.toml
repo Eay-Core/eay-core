@@ -16,7 +16,7 @@ aes-gcm = "0.10"
 base64 = "0.22"
 sha2 = "0.10"
 # Zed signs in by encrypting its token to a keypair we generate.
-rsa = "0.9"
+rsa = { version = "0.9", features = ["getrandom"] }
 serde.workspace = true
 serde_json.workspace = true
 # rustls instead of the system OpenSSL, so Linux builds are static and run on any distro.
@@ -27,7 +27,7 @@ reqwest = { version = "0.12", default-features = false, features = [
   "rustls-tls-native-roots", "rustls-tls-webpki-roots",
 ] }
 tokio.workspace = true
-rand = "0.8"
+rand = "0.10"
 chrono = "0.4"
 tracing.workspace = true
 thiserror = "2"

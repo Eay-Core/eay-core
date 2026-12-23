@@ -29,7 +29,7 @@ pub async fn start_zed_flow(
     account_id: Option<String>,
 ) -> Result<Value, OAuthError> {
     // 2048-bit keygen takes a moment; keep it off the async workers.
-    let key = tokio::task::spawn_blocking(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048))
+    let key = tokio::task::spawn_blocking(|| RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048))
         .await
         .map_err(|e| OAuthError::provider("Zed", e.to_string()))?
         .map_err(|e| OAuthError::provider("Zed", e.to_string()))?;
@@ -223,14 +223,14 @@ mod tests {
 
     #[test]
     fn decrypts_a_token_encrypted_to_our_key() {
-        let key = RsaPrivateKey::new(&mut rand::thread_rng(), 1024).unwrap();
+        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024).unwrap();
         let pem = key.to_pkcs1_pem(LineEnding::LF).unwrap().to_string();
         let public = RsaPublicKey::from(&key);
         for oaep in [true, false] {
             let enc = if oaep {
-                public.encrypt(&mut rand::thread_rng(), Oaep::new::<sha2::Sha256>(), b"tok-123").unwrap()
+                public.encrypt(&mut rsa::rand_core::OsRng, Oaep::new::<sha2::Sha256>(), b"tok-123").unwrap()
             } else {
-                public.encrypt(&mut rand::thread_rng(), Pkcs1v15Encrypt, b"tok-123").unwrap()
+                public.encrypt(&mut rsa::rand_core::OsRng, Pkcs1v15Encrypt, b"tok-123").unwrap()
             };
             assert_eq!(decrypt_token(&pem, &URL_SAFE.encode(&enc)).unwrap(), "tok-123");
         }
