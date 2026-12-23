@@ -2,6 +2,7 @@ use super::*;
 use crate::error::GatewayError;
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use eay_gateway_core::{engine::GatewayEngine, store::UpdateTaskPatch};
@@ -50,6 +51,7 @@ pub struct RequestChangesPayload {
 /// `POST /gateway/projects/:id/tasks/:task_id/approve`
 pub async fn handle_approve_task(
     State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
     Path((project_id, task_id)): Path<(String, String)>,
     payload: Option<Json<ApproveTaskPayload>>,
 ) -> Result<Json<Value>, GatewayError> {
@@ -140,7 +142,8 @@ pub async fn handle_approve_task(
                 if let Ok(frontier) = engine.store.list_frontier_tasks(&project_id) {
                     for candidate in frontier.into_iter().filter(|t| t.assignee_kind != "none").take(slots) {
                         let key = candidate.key.clone();
-                        if dispatch_task_run(engine.clone(), project_id.clone(), candidate, None, None).is_ok() {
+                        if dispatch_task_run(engine.clone(), project_id.clone(), candidate, None, None, resolve_app(&headers, None)).is_ok()
+                        {
                             auto_dispatched.push(key);
                         }
                     }
@@ -252,6 +255,7 @@ pub async fn handle_create_task_pr(
 /// `POST /gateway/projects/:id/tasks/:task_id/request-changes`
 pub async fn handle_request_task_changes(
     State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
     Path((project_id, task_id)): Path<(String, String)>,
     Json(p): Json<RequestChangesPayload>,
 ) -> Result<Json<Value>, GatewayError> {
@@ -265,7 +269,8 @@ pub async fn handle_request_task_changes(
         .map_err(map_store_err)?
         .ok_or_else(|| GatewayError::NotFound(format!("Task '{task_id}' not found")))?;
     let _ = engine.store.add_task_comment(&project_id, &task_id, "user", "reviewer", feedback);
-    let (task, run_id, session_id) = dispatch_task_run(engine, project_id, detail.task, Some(feedback.to_string()), None)?;
+    let (task, run_id, session_id) =
+        dispatch_task_run(engine, project_id, detail.task, Some(feedback.to_string()), None, resolve_app(&headers, None))?;
     Ok(Json(json!({ "task": task, "run_id": run_id, "session_id": session_id })))
 }
 

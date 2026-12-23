@@ -67,7 +67,40 @@ fn extract_multipart_field(body: &[u8], field_name: &str) -> Option<String> {
     }
 }
 
-fn chat_options_from_headers(headers: &HeaderMap) -> ChatOptions {
+/// A short caller tag such as `x-eay-app`. Blank, oversized or non-ASCII values count as not sent.
+fn tag_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name).and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64)
+}
+
+/// Which app sent this request: `x-eay-app`, an `x-eay-source` only one app sends, the virtual
+/// key's name, then a known User-Agent. Self-declared, so use it for reports, never for limits.
+pub(super) fn resolve_app(headers: &HeaderMap, key: Option<&VirtualKeyRecord>) -> Option<String> {
+    let from_source = || match tag_header(headers, "x-eay-source")? {
+        app @ ("eay-workspace" | "eay-notch" | "eay-code" | "eay-battle" | "eay-sweep") => Some(app),
+        "workspace" | "eay-workspace-git" => Some("eay-workspace"),
+        "battle" | "debate" | "benchmark" => Some("eay-battle"),
+        _ => None,
+    };
+    let from_user_agent = || {
+        let ua = headers.get(header::USER_AGENT)?.to_str().ok()?.to_ascii_lowercase();
+        if ua.starts_with("claude-cli/") || ua.starts_with("claude-code/") {
+            Some("claude-code")
+        } else if ua.starts_with("codex") {
+            Some("codex")
+        } else if ua.contains("cursor/") {
+            Some("cursor")
+        } else {
+            None
+        }
+    };
+    tag_header(headers, "x-eay-app")
+        .or_else(from_source)
+        .or_else(|| key.map(|k| k.name.trim()).filter(|n| !n.is_empty()))
+        .or_else(from_user_agent)
+        .map(String::from)
+}
+
+fn chat_options_from_headers(headers: &HeaderMap, key: Option<&VirtualKeyRecord>) -> ChatOptions {
     let skills = headers
         .get("x-eay-skills")
         .and_then(|v| v.to_str().ok())
@@ -100,12 +133,7 @@ fn chat_options_from_headers(headers: &HeaderMap) -> ChatOptions {
     let web_header = headers.get("x-eay-web-search").and_then(|v| v.to_str().ok()).map(str::trim).unwrap_or("");
     let deep_research = web_header.eq_ignore_ascii_case("deep");
     let web_search = deep_research || web_header.eq_ignore_ascii_case("true") || web_header == "1";
-    let source = headers
-        .get("x-eay-source")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-        .map(String::from);
+    let source = tag_header(headers, "x-eay-source").map(String::from);
     let header_tool_mode = headers
         .get("x-eay-tool-mode")
         .and_then(|v| v.to_str().ok())
@@ -138,6 +166,7 @@ fn chat_options_from_headers(headers: &HeaderMap) -> ChatOptions {
         deep_research,
         cortex_off,
         source,
+        app: resolve_app(headers, key),
         inherited_policy,
         ..Default::default()
     }
@@ -153,7 +182,7 @@ pub async fn handle_chat_completions(
         Ok(k) => k,
         Err(e) => return e.into_response(),
     };
-    let opts = chat_options_from_headers(&headers);
+    let opts = chat_options_from_headers(&headers, key.as_ref());
     let echo_run_id = opts.run_id.clone();
     match engine.chat_completions_with_options(key, payload, opts).await {
         Ok(ChatReply::Stream(frames)) => {
@@ -188,7 +217,10 @@ pub async fn handle_images_generations(State(engine): State<GatewayEngine>, head
         Err(e) => return e.into_response(),
     };
     let req_model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("openai/dall-e-3").to_string();
-    passthrough_response(engine.passthrough_openai_post(key, "images/generations", &req_model, PassthroughPayload::Json(payload)).await)
+    let opts = chat_options_from_headers(&headers, key.as_ref());
+    passthrough_response(
+        engine.passthrough_openai_post(key, "images/generations", &req_model, PassthroughPayload::Json(payload), &opts).await,
+    )
 }
 
 pub async fn handle_audio_speech(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
@@ -197,7 +229,8 @@ pub async fn handle_audio_speech(State(engine): State<GatewayEngine>, headers: H
         Err(e) => return e.into_response(),
     };
     let req_model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("openai/tts-1").to_string();
-    passthrough_response(engine.passthrough_openai_post(key, "audio/speech", &req_model, PassthroughPayload::Json(payload)).await)
+    let opts = chat_options_from_headers(&headers, key.as_ref());
+    passthrough_response(engine.passthrough_openai_post(key, "audio/speech", &req_model, PassthroughPayload::Json(payload), &opts).await)
 }
 
 #[derive(Deserialize)]
@@ -212,7 +245,10 @@ async fn handle_audio_multipart(engine: GatewayEngine, headers: HeaderMap, query
     };
     let content_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("multipart/form-data").to_string();
     let req_model = query.model.or_else(|| extract_multipart_field(&body, "model")).unwrap_or_else(|| "openai/whisper-1".to_string());
-    passthrough_response(engine.passthrough_openai_post(key, endpoint, &req_model, PassthroughPayload::Raw { content_type, body }).await)
+    let opts = chat_options_from_headers(&headers, key.as_ref());
+    passthrough_response(
+        engine.passthrough_openai_post(key, endpoint, &req_model, PassthroughPayload::Raw { content_type, body }, &opts).await,
+    )
 }
 
 pub async fn handle_audio_transcriptions(
@@ -239,7 +275,8 @@ pub async fn handle_embeddings(State(engine): State<GatewayEngine>, headers: Hea
         Err(e) => return e.into_response(),
     };
     let req_model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("openai/text-embedding-3-small").to_string();
-    passthrough_response(engine.passthrough_openai_post(key, "embeddings", &req_model, PassthroughPayload::Json(payload)).await)
+    let opts = chat_options_from_headers(&headers, key.as_ref());
+    passthrough_response(engine.passthrough_openai_post(key, "embeddings", &req_model, PassthroughPayload::Json(payload), &opts).await)
 }
 
 /// Web search across connected search providers (Tavily, Exa, Brave, Serper, …), normalized results.
@@ -288,7 +325,7 @@ pub async fn handle_anthropic_messages(State(engine): State<GatewayEngine>, head
         Ok(k) => k,
         Err(e) => return e.into_response(),
     };
-    let opts = chat_options_from_headers(&headers);
+    let opts = chat_options_from_headers(&headers, key.as_ref());
 
     let requested_model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("auto").to_string();
     let mut oa_payload = anthropic_to_openai(&payload);
@@ -340,7 +377,7 @@ pub async fn handle_responses(State(engine): State<GatewayEngine>, headers: Head
         Ok(k) => k,
         Err(e) => return e.into_response(),
     };
-    let opts = chat_options_from_headers(&headers);
+    let opts = chat_options_from_headers(&headers, key.as_ref());
     let requested_model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("auto").to_string();
     let oa_payload = responses_to_openai(&payload);
     match engine.chat_completions_with_options(key, oa_payload, opts).await {
@@ -417,4 +454,49 @@ pub async fn handle_list_models_v1(State(engine): State<GatewayEngine>) -> Json<
         data.push(json!({ "id": format!("agent/{}", agent.name), "object": "model", "owned_by": "eay-gateway" }));
     }
     Json(json!({ "object": "list", "data": data }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(sent: &[(&'static str, &str)], key_name: Option<&str>) -> Option<String> {
+        let headers = sent.iter().map(|(k, v)| (header::HeaderName::from_static(k), v.parse().unwrap())).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let store = eay_gateway_core::store::GatewayStore::new(dir.path()).unwrap();
+        let key = key_name.map(|n| store.create_virtual_key(n, None, None).unwrap().0);
+        resolve_app(&headers, key.as_ref())
+    }
+
+    const CLAUDE: (&str, &str) = ("user-agent", "claude-cli/2.1.280 (external, cli)");
+
+    #[test]
+    fn the_app_is_the_header_then_the_source_then_the_key_then_the_user_agent() {
+        let all = [("x-eay-app", " my-app "), ("x-eay-source", "battle"), CLAUDE];
+        assert_eq!(app(&all, Some("ci")).as_deref(), Some("my-app"));
+        assert_eq!(app(&all[1..], Some("ci")).as_deref(), Some("eay-battle"));
+        assert_eq!(app(&all[2..], Some("ci")).as_deref(), Some("ci"));
+        assert_eq!(app(&all[2..], None).as_deref(), Some("claude-code"));
+        assert_eq!(app(&[], None), None);
+    }
+
+    #[test]
+    fn a_source_that_only_names_a_feature_is_not_an_app() {
+        assert_eq!(app(&[("x-eay-source", "task-runner")], None), None);
+        assert_eq!(app(&[("x-eay-source", "cortex"), CLAUDE], None).as_deref(), Some("claude-code"));
+        assert_eq!(app(&[("x-eay-source", "eay-workspace-git")], None).as_deref(), Some("eay-workspace"));
+    }
+
+    #[test]
+    fn a_blank_or_oversized_app_header_is_ignored() {
+        assert_eq!(app(&[("x-eay-app", "  ")], Some("ci")).as_deref(), Some("ci"));
+        assert_eq!(app(&[("x-eay-app", &"x".repeat(65))], None), None);
+    }
+
+    #[test]
+    fn known_user_agents_are_recognised() {
+        assert_eq!(app(&[("user-agent", "codex_cli_rs/0.101.0 (Mac OS)")], None).as_deref(), Some("codex"));
+        assert_eq!(app(&[("user-agent", "Mozilla/5.0 Cursor/1.7 Electron/34")], None).as_deref(), Some("cursor"));
+        assert_eq!(app(&[("user-agent", "curl/8.7.1")], None), None);
+    }
 }

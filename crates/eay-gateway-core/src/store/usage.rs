@@ -7,7 +7,7 @@ impl GatewayStore {
     // ---- Usage & Stats ---------------------------------------------
     pub fn list_usage(&self, limit: i64) -> Vec<Value> {
         let conn = self.conn.lock();
-        query_rows(&conn, "SELECT id, ts, key_id, key_name, provider, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, agent, team, source, cached_tokens, account_id FROM usage ORDER BY ts DESC LIMIT ?1", params![limit], |r| {
+        query_rows(&conn, "SELECT id, ts, key_id, key_name, provider, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, agent, team, source, cached_tokens, account_id, app FROM usage ORDER BY ts DESC LIMIT ?1", params![limit], |r| {
                 Ok(json!({
                     "id": r.get::<_, String>(0)?,
                     "ts": r.get::<_, f64>(1)?,
@@ -27,6 +27,7 @@ impl GatewayStore {
                     "source": r.get::<_, Option<String>>(15)?,
                     "cached_tokens": r.get::<_, Option<i64>>(16)?.unwrap_or(0),
                     "account_id": r.get::<_, Option<String>>(17)?,
+                    "app": r.get::<_, Option<String>>(18)?,
                 }))
             })
     }
@@ -45,13 +46,14 @@ impl GatewayStore {
         let team = clip_usage_label(u.team);
         let project = clip_usage_label(u.project);
         let source = clip_usage_label(u.source);
+        let app = clip_usage_label(u.app);
         let _ = conn.execute(
-            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex, cache_write_tokens, cache_write_1h_tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
+            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex, cache_write_tokens, cache_write_1h_tokens, app) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
             params![
                 id, now(), u.key_id, u.key_name, u.provider, u.account_id, u.model,
                 u.input_tokens, u.output_tokens, u.duration_ms, u.status, u.status_code, u.error,
                 i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source, u.cortex.map(i64::from),
-                u.cache_write_tokens.0, u.cache_write_tokens.1
+                u.cache_write_tokens.0, u.cache_write_tokens.1, app
             ],
         );
     }
@@ -173,8 +175,9 @@ impl GatewayStore {
     }
 
     /// Request log rollup for charts: per-day totals, latest requests and top models.
-    /// `days` None covers all history; days are local per `utc_offset_secs`.
-    pub fn analytics(&self, days: Option<u32>, utc_offset_secs: i64) -> Value {
+    /// `days` None covers all history; days are local per `utc_offset_secs`. `app` narrows every list
+    /// except `apps` to one app; an empty string means the rows with no known app.
+    pub fn analytics(&self, days: Option<u32>, utc_offset_secs: i64, app: Option<&str>) -> Value {
         let conn = self.conn.lock();
         let since = days.map_or(0.0, |d| {
             let today = (now() as i64 + utc_offset_secs).div_euclid(86_400);
@@ -184,8 +187,8 @@ impl GatewayStore {
             &conn,
             "SELECT CAST((ts + ?1) / 86400 AS INTEGER) AS d, COUNT(*), SUM(COALESCE(input_tokens,0)), SUM(COALESCE(output_tokens,0)),
                     SUM(COALESCE(cached_tokens,0)), SUM(COALESCE(cost,0))
-             FROM usage WHERE ts >= ?2 GROUP BY d ORDER BY d",
-            params![utc_offset_secs, since],
+             FROM usage WHERE ts >= ?2 AND (?3 IS NULL OR COALESCE(app,'') = ?3) GROUP BY d ORDER BY d",
+            params![utc_offset_secs, since, app],
             |r| {
                 Ok(json!({
                     "date": chrono::DateTime::from_timestamp(r.get::<_, i64>(0)? * 86_400, 0).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default(),
@@ -198,8 +201,8 @@ impl GatewayStore {
             &conn,
             "SELECT ts, COALESCE(model,'auto'), COALESCE(provider,''), COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(status_code,200),
                     COALESCE(cost,0)
-             FROM usage ORDER BY ts DESC LIMIT 20",
-            [],
+             FROM usage WHERE (?1 IS NULL OR COALESCE(app,'') = ?1) ORDER BY ts DESC LIMIT 20",
+            params![app],
             |r| {
                 Ok(json!({
                     "ts": r.get::<_, f64>(0)?, "model": r.get::<_, String>(1)?, "provider": r.get::<_, String>(2)?,
@@ -212,15 +215,15 @@ impl GatewayStore {
         let top = query_rows(
             &conn,
             "SELECT COALESCE(model,'auto'), COALESCE(provider,''), SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)) AS tok, SUM(COALESCE(cost,0))
-             FROM usage WHERE ts >= ?1 GROUP BY model, provider ORDER BY tok DESC LIMIT 8",
-            params![today_start],
+             FROM usage WHERE ts >= ?1 AND (?2 IS NULL OR COALESCE(app,'') = ?2) GROUP BY model, provider ORDER BY tok DESC LIMIT 8",
+            params![today_start, app],
             |r| Ok(json!({ "model": r.get::<_, String>(0)?, "provider": r.get::<_, String>(1)?, "tokens": r.get::<_, i64>(2)?, "cost": r.get::<_, f64>(3)? })),
         );
         let models = query_rows(
             &conn,
             "SELECT COALESCE(model,'auto'), COALESCE(provider,''), SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)) AS tok, SUM(COALESCE(cost,0))
-             FROM usage WHERE ts >= ?1 GROUP BY model, provider ORDER BY tok DESC LIMIT 12",
-            params![since],
+             FROM usage WHERE ts >= ?1 AND (?2 IS NULL OR COALESCE(app,'') = ?2) GROUP BY model, provider ORDER BY tok DESC LIMIT 12",
+            params![since, app],
             |r| Ok(json!({ "model": r.get::<_, String>(0)?, "provider": r.get::<_, String>(1)?, "tokens": r.get::<_, i64>(2)?, "cost": r.get::<_, f64>(3)? })),
         );
         // `top_models` covers today only; `models` covers the requested range.
@@ -229,9 +232,9 @@ impl GatewayStore {
             &conn,
             "SELECT agent, COALESCE(provider,''), COALESCE(model,'auto'), COUNT(*),
                     SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)), SUM(COALESCE(cost,0))
-             FROM usage WHERE ts >= ?1 AND agent IS NOT NULL AND agent != ''
+             FROM usage WHERE ts >= ?1 AND agent IS NOT NULL AND agent != '' AND (?2 IS NULL OR COALESCE(app,'') = ?2)
              GROUP BY agent, provider, model",
-            params![since],
+            params![since, app],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -243,13 +246,22 @@ impl GatewayStore {
                 ))
             },
         );
+        // Every app of the range, so a client can list them while the rest is filtered to one.
+        let app_rows = query_rows(
+            &conn,
+            "SELECT COALESCE(app,''), COALESCE(provider,''), COALESCE(model,'auto'), COUNT(*),
+                    SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)), SUM(COALESCE(cost,0))
+             FROM usage WHERE ts >= ?1 GROUP BY 1, 2, 3",
+            params![since],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+        );
         let team_rows = query_rows(
             &conn,
             "SELECT team, COALESCE(agent,''), COALESCE(provider,''), COALESCE(model,'auto'), COUNT(*),
                     SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)), SUM(COALESCE(cost,0))
-             FROM usage WHERE ts >= ?1 AND team IS NOT NULL AND team != ''
+             FROM usage WHERE ts >= ?1 AND team IS NOT NULL AND team != '' AND (?2 IS NULL OR COALESCE(app,'') = ?2)
              GROUP BY team, agent, provider, model",
-            params![since],
+            params![since, app],
             |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -262,9 +274,10 @@ impl GatewayStore {
                 ))
             },
         );
-        let agents = fold_agents(agent_rows);
+        let agents = fold_named("agent", agent_rows);
+        let apps = fold_named("app", app_rows);
         let teams = fold_teams(&conn, team_rows);
-        json!({ "days": days_json, "recent": recent, "top_models": top, "models": models, "agents": agents, "teams": teams })
+        json!({ "days": days_json, "recent": recent, "top_models": top, "models": models, "agents": agents, "teams": teams, "apps": apps })
     }
 
     /// One project's usage since `since` (unix seconds, 0 = all time): totals, plus per model,
@@ -438,12 +451,13 @@ fn model_json(models: &mut Vec<ModelUse>) -> Vec<Value> {
         .collect()
 }
 
-fn fold_agents(rows: Vec<(String, String, String, i64, i64, f64)>) -> Vec<Value> {
+/// Groups rows by their first column, written as `field` (null when blank).
+fn fold_named(field: &str, rows: Vec<(String, String, String, i64, i64, f64)>) -> Vec<Value> {
     let mut names: Vec<String> = Vec::new();
     let mut groups: HashMap<String, (i64, i64, f64, Vec<ModelUse>)> = HashMap::new();
-    for (agent, provider, model, requests, tokens, cost) in rows {
-        let entry = groups.entry(agent.clone()).or_insert_with(|| {
-            names.push(agent);
+    for (name, provider, model, requests, tokens, cost) in rows {
+        let entry = groups.entry(name.clone()).or_insert_with(|| {
+            names.push(name);
             (0, 0, 0.0, Vec::new())
         });
         entry.0 += requests;
@@ -453,10 +467,12 @@ fn fold_agents(rows: Vec<(String, String, String, i64, i64, f64)>) -> Vec<Value>
     }
     let mut ranked: Vec<_> = names
         .into_iter()
-        .filter_map(|agent| {
-            let (requests, tokens, cost, mut models) = groups.remove(&agent)?;
+        .filter_map(|name| {
+            let (requests, tokens, cost, mut models) = groups.remove(&name)?;
             let models = model_json(&mut models);
-            Some((tokens, agent.clone(), json!({ "agent": agent, "requests": requests, "tokens": tokens, "cost": cost, "models": models })))
+            let label = Some(&name).filter(|n| !n.is_empty());
+            let row = json!({ (field): label, "requests": requests, "tokens": tokens, "cost": cost, "models": models });
+            Some((tokens, name, row))
         })
         .collect();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));

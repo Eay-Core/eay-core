@@ -232,6 +232,7 @@ mod virtual_keys {
             team: None,
             project: None,
             source: None,
+            app: None,
             cortex: None,
         });
         assert_eq!(s.key_requests_since(&rec.id, now() - 60.0), 1);
@@ -317,6 +318,7 @@ mod analytics {
             team: None,
             project: None,
             source: None,
+            app: None,
             cortex: None,
         });
     }
@@ -340,21 +342,21 @@ mod analytics {
         let (s, _d) = store();
         log(&s, "codex", 1, 200);
         log(&s, "codex", 1, 200);
-        assert_eq!(s.analytics(Some(7), 0)["days"][0]["requests"], 2);
+        assert_eq!(s.analytics(Some(7), 0, None)["days"][0]["requests"], 2);
     }
 
     #[test]
     fn analytics_marks_failed_requests() {
         let (s, _d) = store();
         log(&s, "codex", 1, 429);
-        assert_eq!(s.analytics(None, 0)["recent"][0]["ok"], false);
+        assert_eq!(s.analytics(None, 0, None)["recent"][0]["ok"], false);
     }
 
     #[test]
     fn analytics_lists_models_for_the_whole_range() {
         let (s, _d) = store();
         log(&s, "codex", 5, 200);
-        assert_eq!(s.analytics(None, 0)["models"][0]["provider"], "codex");
+        assert_eq!(s.analytics(None, 0, None)["models"][0]["provider"], "codex");
     }
 
     #[test]
@@ -379,9 +381,10 @@ mod analytics {
             team: None,
             project: None,
             source: None,
+            app: None,
             cortex: None,
         });
-        assert_eq!(s.analytics(Some(1), 0)["days"][0]["cost"], 2.0);
+        assert_eq!(s.analytics(Some(1), 0, None)["days"][0]["cost"], 2.0);
     }
 
     #[test]
@@ -406,16 +409,17 @@ mod analytics {
             team: None,
             project: None,
             source: None,
+            app: None,
             cortex: None,
         });
-        assert_eq!(s.analytics(Some(1), 0)["days"][0]["cached"], 6);
+        assert_eq!(s.analytics(Some(1), 0, None)["days"][0]["cached"], 6);
     }
 
     #[test]
     fn analytics_ranks_todays_models_by_tokens() {
         let (s, _d) = store();
         log(&s, "codex", 5, 200);
-        assert_eq!(s.analytics(Some(1), 0)["top_models"][0]["tokens"], 5);
+        assert_eq!(s.analytics(Some(1), 0, None)["top_models"][0]["tokens"], 5);
     }
 
     fn log_who(s: &GatewayStore, agent: Option<&str>, team: Option<&str>, provider: &str, model: &str, tokens: i64) {
@@ -438,6 +442,7 @@ mod analytics {
             team,
             project: None,
             source: None,
+            app: None,
             cortex: None,
         });
     }
@@ -456,7 +461,7 @@ mod analytics {
         log_who(&s, Some("reviewer"), None, "claude", "claude-sonnet-4.5", 7);
         log_who(&s, None, None, "codex", "m", 1);
 
-        let report = s.analytics(None, 0);
+        let report = s.analytics(None, 0, None);
         let agents = report["agents"].as_array().unwrap();
         assert_eq!(agents[0]["agent"], "reviewer");
         assert_eq!(agents[0]["tokens"], 47);
@@ -472,6 +477,87 @@ mod analytics {
         assert_eq!(teams["agents"][0]["agent"], "reviewer");
         assert_eq!(teams["agents"][0]["tokens"], 40);
         assert_eq!(teams["models"].as_array().unwrap().len(), 3);
+    }
+
+    fn log_app(s: &GatewayStore, app: Option<&str>, provider: &str, model: &str, tokens: i64) {
+        s.record_usage(&UsageEntry {
+            key_id: None,
+            key_name: None,
+            provider: Some(provider),
+            account_id: None,
+            model: Some(model),
+            input_tokens: tokens,
+            output_tokens: 0,
+            cached_tokens: 0,
+            cache_write_tokens: (0, 0),
+            duration_ms: 1,
+            status: "success",
+            status_code: 200,
+            error: None,
+            streaming: false,
+            agent: Some("reviewer"),
+            team: None,
+            project: None,
+            source: None,
+            app,
+            cortex: None,
+        });
+    }
+
+    #[test]
+    fn analytics_groups_usage_by_app_and_filters_to_one() {
+        let (s, _d) = store();
+        log_app(&s, Some("eay-code"), "claude", "claude-sonnet-4.5", 30);
+        log_app(&s, Some("eay-code"), "codex", "gpt-5.5", 10);
+        log_app(&s, Some("eay-notch"), "codex", "gpt-5.5", 5);
+        log_app(&s, None, "codex", "gpt-5.5", 1);
+
+        let all = s.analytics(None, 0, None);
+        let apps = all["apps"].as_array().unwrap();
+        let totals: Vec<_> = apps.iter().map(|a| (a["app"].as_str(), a["requests"].as_i64(), a["tokens"].as_i64())).collect();
+        assert_eq!(totals, [(Some("eay-code"), Some(2), Some(40)), (Some("eay-notch"), Some(1), Some(5)), (None, Some(1), Some(1))]);
+        assert_eq!(apps[0]["models"][0]["provider"], "claude");
+        assert!(apps[0]["cost"].as_f64().unwrap() > 0.0);
+        assert_eq!(all["days"][0]["requests"], 4);
+
+        let one = s.analytics(None, 0, Some("eay-code"));
+        assert_eq!(one["days"][0]["requests"], 2);
+        assert_eq!(one["recent"].as_array().unwrap().len(), 2);
+        assert_eq!(one["models"].as_array().unwrap().len(), 2);
+        assert_eq!(one["top_models"].as_array().unwrap().len(), 2);
+        assert_eq!(one["agents"][0]["tokens"], 40);
+        assert_eq!(one["apps"], all["apps"], "the app list stays complete so a client can switch");
+
+        assert_eq!(s.analytics(None, 0, Some(""))["days"][0]["requests"], 1, "an empty app means unknown");
+    }
+
+    #[test]
+    fn a_database_from_before_the_app_column_opens_and_its_rows_stay_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        {
+            let conn = rusqlite::Connection::open(dir.path().join("gateway.db")).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE usage (
+                    id TEXT PRIMARY KEY, ts REAL NOT NULL, key_id TEXT, key_name TEXT, provider TEXT, model TEXT,
+                    input_tokens INTEGER, output_tokens INTEGER, duration_ms INTEGER, status TEXT, status_code INTEGER,
+                    error TEXT, streaming INTEGER, source TEXT
+                );
+                INSERT INTO usage VALUES ('usg_old', 1, NULL, 'ci', 'codex', 'm', 9, 0, 1, 'success', 200, NULL, 0, 'battle');",
+            )
+            .unwrap();
+        }
+        drop(GatewayStore::new(dir.path()).unwrap());
+        // A second start must not trip over the column it added.
+        let s = GatewayStore::new(dir.path()).unwrap();
+        log_app(&s, Some("eay-code"), "codex", "m", 1);
+        let rows = s.list_usage(10);
+        assert_eq!((&rows[0]["app"], &rows[1]["app"]), (&json!("eay-code"), &json!(null)));
+        assert_eq!(rows[1]["source"], "battle");
+        assert_eq!(
+            s.analytics(None, 0, None)["apps"][0],
+            json!({ "app": null, "requests": 1, "tokens": 9, "cost": 0.0,
+            "models": [{ "provider": "codex", "model": "m", "requests": 1, "tokens": 9, "cost": 0.0 }] })
+        );
     }
 }
 
@@ -498,6 +584,7 @@ mod stats {
             team: None,
             project: None,
             source: None,
+            app: None,
             cortex: None,
         });
     }

@@ -142,6 +142,7 @@ Add these headers to any request; SDKs let you set default headers on the client
 | `x-eay-mcp: *` (or server names) | Gives the model your MCP tools and runs them for it |
 | `x-eay-redact: true` | Strips API keys and tokens from messages and tool results before they leave |
 | `x-eay-max-context-chars: 200000` | Drops the oldest messages beyond this size |
+| `x-eay-app: my-app` | Shows your app by name in [usage per app](api.md#usage-per-app) |
 | `x-eay-run-id: <id>` | Follow this request live on `GET /gateway/events` |
 
 ```python

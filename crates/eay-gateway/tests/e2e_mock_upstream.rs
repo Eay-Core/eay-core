@@ -286,6 +286,7 @@ async fn start_upstream() -> (String, Seen) {
     let app = Router::new()
         .route("/ok/v1/chat/completions", post(chat))
         .route("/ok/v1/models", get(models))
+        .route("/ok/v1/embeddings", post(|| async { Json(json!({ "data": [] })) }))
         .route("/limited/v1/chat/completions", post(rate_limited))
         .route("/limited/v1/models", get(models))
         .with_state(seen.clone());
@@ -1570,4 +1571,55 @@ async fn agents_can_save_skills_after_a_person_approves() {
         assert!(!offered(&gw).contains("eay_skills"), "{model}");
     }
     assert!(!saved("made-by-stranger").await);
+}
+
+/// Every way a request can be logged names the app that sent it.
+#[tokio::test]
+async fn every_usage_row_carries_the_app() {
+    let gw = gateway(true).await;
+    let app = [("x-eay-app", "my-app"), ("x-eay-source", "chat")];
+    let chat = json!({ "model": "auto", "messages": hello() });
+    // `auto` tries the rate-limited provider first, so this logs a failed attempt too.
+    post_raw(&gw.app, "/v1/chat/completions", chat.clone(), &app).await;
+    post_raw(&gw.app, "/v1/messages", json!({ "model": "auto", "max_tokens": 9, "messages": hello() }), &app).await;
+    post_raw(&gw.app, "/v1/responses", json!({ "model": "auto", "input": "ping" }), &app).await;
+    let (st, body) = post_raw(&gw.app, "/v1/embeddings", json!({ "model": "deepseek/mock-model", "input": "x" }), &app).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    post_raw(&gw.app, "/gateway/agents", json!({ "name": "lead", "model": "auto", "tool_policy": { "max_subagents": 2 } }), &[]).await;
+    post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "agent/lead", "messages": hello() }), &app).await;
+    let (_, run) = send_json(&gw.app, "GET", "/gateway/usage?limit=100", json!(null)).await;
+    let rows = run["usage"].as_array().unwrap();
+    assert!(rows.iter().all(|r| r["app"] == "my-app"), "{rows:?}");
+    assert!(rows.iter().any(|r| r["status"] == "error"), "{rows:?}");
+    assert!(rows.iter().any(|r| r["status"] == "ok" && r["source"] == "chat"), "passthrough keeps the source: {rows:?}");
+    assert!(rows.iter().any(|r| r["agent"] == "Helper"), "{rows:?}");
+
+    // Runs started through a management route: a spawned subagent and a project task.
+    let before = rows.len();
+    let (_, sub) = post_raw(&gw.app, "/gateway/subagents", json!({ "role": "r", "model": "auto", "prompt": "SUB: hi" }), &app).await;
+    let id = serde_json::from_str::<Value>(&sub).unwrap()["subagent"]["id"].as_str().unwrap().to_string();
+    get_json(&gw.app, &format!("/gateway/subagents/{id}?wait=10")).await;
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "P" })).await;
+    let pid = p["project"]["id"].as_str().unwrap().to_string();
+    let (st, t) = send_json(&gw.app, "POST", &format!("/gateway/projects/{pid}/tasks"), json!({ "title": "T" })).await;
+    assert_eq!(st, StatusCode::OK, "{t}");
+    let tid = t["task"]["id"].as_str().unwrap();
+    let (st, body) = post_raw(&gw.app, &format!("/gateway/projects/{pid}/tasks/{tid}/run"), json!({}), &app).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        let (_, all) = get_json(&gw.app, "/gateway/usage?limit=100").await;
+        rows = all["usage"].as_array().unwrap().clone();
+        if rows.iter().any(|r| r["source"] == "task-runner" && r["status"] == "success") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(rows.iter().any(|r| r["source"] == "task-runner"), "{rows:?}");
+    assert!(rows.len() > before + 1 && rows.iter().all(|r| r["app"] == "my-app"), "{rows:?}");
+
+    let (_, report) = get_json(&gw.app, "/gateway/analytics?app=my-app").await;
+    assert_eq!(report["apps"][0]["requests"], rows.len(), "{report}");
+    let (_, other) = get_json(&gw.app, "/gateway/analytics?app=other").await;
+    assert_eq!(other["days"], json!([]));
 }

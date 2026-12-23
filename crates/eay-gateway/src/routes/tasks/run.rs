@@ -2,6 +2,7 @@ use super::*;
 use crate::error::GatewayError;
 use axum::{
     extract::{Path, State},
+    http::HeaderMap,
     Json,
 };
 use eay_gateway_core::{
@@ -140,6 +141,7 @@ pub(super) fn dispatch_task_run(
     task: ProjectTaskRecord,
     extra_prompt: Option<String>,
     model_override: Option<String>,
+    app: Option<String>,
 ) -> Result<(ProjectTaskRecord, String, String), GatewayError> {
     if task.active_run_id.as_deref().is_some_and(|r| !r.is_empty()) {
         return Err(GatewayError::BadRequest(format!("Task {} already has an active run", task.key)));
@@ -255,6 +257,7 @@ pub(super) fn dispatch_task_run(
             project: Some(project_id_bg.clone()),
             project_root_override: worktree_root_override,
             source: Some("task-runner".into()),
+            app,
             ..Default::default()
         };
 
@@ -423,6 +426,7 @@ pub async fn handle_cancel_task(
 /// `POST /gateway/projects/:id/tasks/:task_id/run`
 pub async fn handle_run_task(
     State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
     Path((project_id, task_id)): Path<(String, String)>,
     payload: Option<Json<RunTaskPayload>>,
 ) -> Result<Json<Value>, GatewayError> {
@@ -432,7 +436,8 @@ pub async fn handle_run_task(
         .get_task_detail(&project_id, &task_id)
         .map_err(map_store_err)?
         .ok_or_else(|| GatewayError::NotFound(format!("Task '{task_id}' not found")))?;
-    let (task, run_id, session_id) = dispatch_task_run(engine, project_id, detail.task, p.prompt_override, p.model_override)?;
+    let (task, run_id, session_id) =
+        dispatch_task_run(engine, project_id, detail.task, p.prompt_override, p.model_override, resolve_app(&headers, None))?;
     Ok(Json(json!({ "task": task, "run_id": run_id, "session_id": session_id })))
 }
 

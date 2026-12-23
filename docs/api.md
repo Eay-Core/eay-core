@@ -101,6 +101,8 @@ Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/
 | `x-eay-approval` | Override gateway tool approval policy for this request: `auto`, `manual_for_writes`, or `manual` |
 | `x-eay-session-id` | Works with streaming and non-streaming requests. Persist and replay conversation history for this session id in SQLite. Sessions are private to the caller: each virtual key (and the no-key local caller) has its own namespace, so the same id under two keys is two different sessions. The whole conversation is stored. Send only the new messages, or repeat the conversation: messages already stored are recognised and not added twice. The prompt gets the latest 40-59 messages, cut at a turn boundary, after a note that lists the user's latest requests from the omitted part |
 | `x-eay-project` | Run this request in a project (`prj_…`): the project's instructions are added as a system prompt, and the request, its subagents and their usage belong to the project. With a session id, the session is bound to the project on first use; sending a different project for that session later is `409`. A key linked to a project always uses that project, and naming another one is `403` |
+| `x-eay-app` | Name of the app sending the request (≤64 characters), for usage reports. See [Usage per app](#usage-per-app) |
+| `x-eay-source` | Feature inside the app, such as `battle` or `git` (≤64 characters). Kept on the usage row as `source` |
 | `x-eay-team` | Use this roster. Send the team id (`tm_…`), or its name when exactly one team has that name. The speaker must be one of its agents (`model: agent/<lead>`), and `eay_delegate` may name only the other members. Sent with a session id, the session stores the team id. Renaming the team does not drop the chat. A new session id starts an empty chat on the same roster. Two sessions may use one roster and do not share messages |
 | `x-eay-run-id` | Your own id for this request (≤64 chars, `[A-Za-z0-9_-]`), so you can follow it on `/gateway/events` |
 | `x-eay-max-context-chars` | Trim older non-system messages when total characters exceed this limit |
@@ -246,6 +248,9 @@ are a different call: `GET /gateway/accounts/usage`.
 `tz_offset_min` is minutes east of UTC, the same rule as account quotas. A day with no traffic is
 left out of `days`.
 
+Add `app=<name>` to show one app: every list below except `apps` is narrowed to it. An empty `app=`
+selects the requests with no known app.
+
 | Field | Meaning |
 |---|---|
 | `days` | One object per local day that had traffic: `date` (`YYYY-MM-DD`), `requests`, `input`, `output`, `cached`, `cost` |
@@ -254,8 +259,25 @@ left out of `days`.
 | `recent` | The last 20 rows of the whole log, not cut by `days`: `ts` (unix seconds), `model`, `provider`, `input`, `output`, `ok` (`status_code` below 400), `cost` |
 | `agents` | Up to 30 speakers in that range, busiest first. A row is the saved agent, or a worker's role when it has no profile. Each has `agent`, `requests`, `tokens`, `cost`, and `models` (up to 8 upstream models: `provider`, `model`, `requests`, `tokens`, `cost`) |
 | `teams` | Up to 30 rosters in that range, busiest first: `id` (`tm_…`), `name` (the label now; the id if the roster was deleted), `requests`, `tokens`, `cost`, `agents` (who spent it: `agent`, `requests`, `tokens`, `cost`), `models` (every upstream model that roster used, same shape as an agent's `models`, up to 8) |
+| `apps` | Up to 30 apps in that range, busiest first, same shape as `agents` with `app` instead of `agent`. `app` is null for requests with no known app. Always lists every app, also when `app=` is set |
 
 A request with a raw model and no agent is left out of `agents`. If that request was bound to a roster, its tokens still count in that team's total and in the team's `models`. The gap between the team's tokens and the sum of its `agents` is those direct calls. Rows logged before these columns existed stay out of both lists.
+
+### Usage per app
+
+The gateway names the app behind each request from the first of these that is present:
+
+1. the `x-eay-app` header
+2. an `x-eay-source` value that only one app sends (`eay-code`, `eay-workspace-git`, `battle`, …)
+3. the virtual key's name
+4. the `User-Agent` of a known client: `claude-code`, `codex`, `cursor`
+
+Otherwise the app is null. Subagents keep the app of the request that started them. Task runs, Cortex
+summaries and other work started from a management route use that route's headers. Rows logged before
+this column existed stay null.
+
+The app is whatever the client says it is, so it is for reporting only. Budgets, rate limits and
+provider limits work on [virtual keys](#virtual-keys), never on the app name.
 
 `GET /gateway/usage?limit=100` returns `{ "usage": [ … ] }`, newest first. `limit` defaults to 100.
 
@@ -265,6 +287,7 @@ A request with a raw model and no agent is left out of `agents`. If that request
 | `ts` | Unix seconds |
 | `key_id`, `key_name` | Virtual key, when the request used one |
 | `provider`, `model` | The upstream that was tried |
+| `app`, `source` | The [app](#usage-per-app) that sent the request, and its `x-eay-source` tag. Null when unknown |
 | `agent` | Saved agent, or a worker's role. Null for a raw model call |
 | `team` | Roster id (`tm_…`) when the request was bound to one, including a worker the lead started. Null otherwise |
 | `input_tokens`, `output_tokens` | |
