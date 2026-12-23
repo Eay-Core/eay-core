@@ -508,7 +508,7 @@ mod root_and_cors {
             &[
                 ("origin", origin),
                 ("access-control-request-method", "POST"),
-                ("access-control-request-headers", "content-type,x-admin-token"),
+                ("access-control-request-headers", "content-type,x-admin-token,x-eay-app"),
                 ("access-control-request-private-network", "true"),
             ],
         )
@@ -516,7 +516,7 @@ mod root_and_cors {
         assert_eq!(pre.status(), StatusCode::NO_CONTENT);
         let h = pre.headers();
         assert_eq!(h["access-control-allow-origin"], origin);
-        assert_eq!(h["access-control-allow-headers"], "content-type,x-admin-token");
+        assert_eq!(h["access-control-allow-headers"], "content-type,x-admin-token,x-eay-app");
         assert_eq!(h["access-control-allow-private-network"], "true");
 
         let get = send(&app, "GET", "/gateway/combos", &[("origin", origin)]).await;

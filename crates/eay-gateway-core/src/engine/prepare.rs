@@ -168,6 +168,7 @@ impl GatewayEngine {
             team: team_id.clone(),
             project: project.as_ref().map(|p| p.id.clone()),
             source: opts.source.clone(),
+            app: opts.app.clone(),
             cortex: None,
         };
         // The project's instructions come first, so an agent's personality and skills refine them.

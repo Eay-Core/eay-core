@@ -157,6 +157,7 @@ fn rate_limit_counts_admitted_requests_not_attempts() {
             team: None,
             project: None,
             source: None,
+            app: None,
             cortex: None,
         });
     }

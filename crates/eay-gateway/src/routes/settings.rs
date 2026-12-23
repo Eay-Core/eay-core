@@ -101,10 +101,12 @@ pub struct AnalyticsQuery {
     days: Option<u32>,
     /// Caller's offset from UTC in minutes (east positive).
     tz_offset_min: Option<i64>,
+    /// Show one app only; empty means requests with no known app.
+    app: Option<String>,
 }
 
 pub async fn handle_analytics(State(engine): State<GatewayEngine>, Query(q): Query<AnalyticsQuery>) -> Json<Value> {
-    Json(engine.store.analytics(q.days, q.tz_offset_min.unwrap_or(0) * 60))
+    Json(engine.store.analytics(q.days, q.tz_offset_min.unwrap_or(0) * 60, q.app.as_deref()))
 }
 
 pub async fn handle_get_settings(State(engine): State<GatewayEngine>) -> Json<Value> {

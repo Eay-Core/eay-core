@@ -3,6 +3,7 @@
 use crate::GatewayError;
 use axum::{
     extract::{Path, Query, State},
+    http::HeaderMap,
     Json,
 };
 use eay_gateway_core::cortex::{self, KnowledgeInput};
@@ -269,7 +270,11 @@ pub async fn handle_reject_all_proposals(State(engine): State<GatewayEngine>, Pa
 
 /// `POST /gateway/projects/:id/cortex/bootstrap` — 1-click Auto-Scan Architecture that proposes 3-5
 /// project-specific knowledge entries into the review inbox (using LLM synthesis with heuristic fallback).
-pub async fn handle_bootstrap_cortex(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
+pub async fn handle_bootstrap_cortex(
+    State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, GatewayError> {
     let root = root_of(&engine, &id)?;
     let settings = cortex::load_settings(&root);
     let r = root.clone();
@@ -281,7 +286,12 @@ pub async fn handle_bootstrap_cortex(State(engine): State<GatewayEngine>, Path(i
         "max_tokens": 900,
         "messages": [{ "role": "user", "content": prompt }],
     });
-    let opts = ChatOptions { source: Some("cortex".into()), cortex_off: true, ..Default::default() };
+    let opts = ChatOptions {
+        source: Some("cortex".into()),
+        app: super::inference::resolve_app(&headers, None),
+        cortex_off: true,
+        ..Default::default()
+    };
     let raw_llm = match engine.chat_completions_with_options(None, body, opts).await {
         Ok(ChatReply::Json(v)) => v["choices"][0]["message"]["content"].as_str().unwrap_or("").trim().to_string(),
         _ => String::new(),
@@ -318,6 +328,7 @@ pub struct GenerateQuery {
 /// batch limit or the daily cap. Requires `summaries_enabled`.
 pub async fn handle_summaries_generate(
     State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Query(q): Query<GenerateQuery>,
 ) -> Result<Json<Value>, GatewayError> {
@@ -351,7 +362,12 @@ pub async fn handle_summaries_generate(
         });
         // No project tag: summaries must not be indexed by the very Cortex they build (and stay out
         // of the on/off comparison), but they are still logged with source "cortex".
-        let opts = ChatOptions { source: Some("cortex".into()), cortex_off: true, ..Default::default() };
+        let opts = ChatOptions {
+            source: Some("cortex".into()),
+            app: super::inference::resolve_app(&headers, None),
+            cortex_off: true,
+            ..Default::default()
+        };
         let text = match engine.chat_completions_with_options(None, body, opts).await {
             Ok(ChatReply::Json(v)) => {
                 let used = v["usage"]["total_tokens"].as_u64().unwrap_or(cost);
