@@ -862,6 +862,24 @@ mod thinking {
     }
 
     #[test]
+    fn unsigned_reasoning_of_another_model_is_not_sent_to_claude() {
+        let body = json!({ "messages": [
+            { "role": "user", "content": "q" },
+            { "role": "assistant", "content": "a", "thinking_blocks": [
+                { "type": "thinking", "thinking": "other model", "signature": "" },
+                { "type": "thinking", "thinking": "claude", "signature": "SIG" },
+                { "type": "redacted_thinking", "data": "D" }] },
+            { "role": "assistant", "content": "", "thinking_blocks": [{ "type": "thinking", "thinking": "only this" }] },
+            { "role": "user", "content": "q2" }] });
+        let out = openai_to_anthropic(&body, "claude-sonnet-5-5");
+        let kinds: Vec<_> = out["messages"][1]["content"].as_array().unwrap().iter().map(|b| b["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["thinking", "redacted_thinking", "text"]);
+        assert_eq!(out["messages"].as_array().unwrap().len(), 3, "a turn left without content is dropped");
+        // Other upstreams with this format do not check signatures.
+        assert_eq!(openai_to_anthropic(&body, "MiniMax-M3")["messages"][1]["content"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
     fn signed_thinking_blocks_survive_a_tool_round_trip() {
         let sig_block = json!({ "type": "thinking", "thinking": "plan", "signature": "SIG" });
         let oa = anthropic_to_openai(&json!({ "messages": [

@@ -14,7 +14,7 @@ pub use anthropic::{
 };
 pub use codex::{openai_completion_to_responses, openai_to_codex, responses_to_openai, CodexStreamTranslator, OpenAiToResponsesSse};
 pub use commandcode::openai_to_commandcode;
-pub use gemini::{antigravity_envelope, openai_to_gemini};
+pub use gemini::{antigravity_envelope, openai_to_gemini, sign_function_calls};
 pub use media::{detect_media_requirements, normalize_text_documents, MediaRequirements};
 pub use sse::{aggregate_sse, SseToOpenAi};
 

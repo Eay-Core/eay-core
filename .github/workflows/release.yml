@@ -136,6 +136,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # On "re-run all jobs" keep the files people may have installed; the jobs below use those.
+          if [ "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft,assets --jq '(.isDraft | not) and any(.assets[]; .name == "SHA256SUMS.txt")' 2>/dev/null)" = true ]; then
+            echo "::notice::$GITHUB_REF_NAME is already published; keeping its files"
+            exit 0
+          fi
           if [ -s release-notes.md ]; then
             gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes
           else
@@ -144,7 +149,8 @@ jobs:
 
   docker:
     name: Container image (ghcr.io)
-    needs: signing-key
+    # After the release: an image must not exist for a version that was never published.
+    needs: macos-universal
     runs-on: ubuntu-latest
     permissions:
       contents: read

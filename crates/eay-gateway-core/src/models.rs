@@ -101,9 +101,13 @@ pub fn parse_model_ids(body: &Value) -> Vec<String> {
     // Antigravity keys models by id: {models: {<id>: {isInternal, ...}}}.
     if let Some(map) = body["models"].as_object() {
         // `-disabled` and editor-only `tab_*` entries are listed but refuse chat requests.
+        // Image models answer with a picture, which a chat reply here cannot carry.
+        let images = body["imageGenerationModelIds"].as_array().cloned().unwrap_or_default();
         let mut out: Vec<String> = map
             .iter()
-            .filter(|(id, m)| m["isInternal"] != true && !id.ends_with("-disabled") && !id.starts_with("tab_"))
+            .filter(|(id, m)| {
+                m["isInternal"] != true && !id.ends_with("-disabled") && !id.starts_with("tab_") && !images.contains(&json!(id))
+            })
             .map(|(id, _)| id.clone())
             .collect();
         out.sort();
@@ -285,7 +289,8 @@ mod tests {
         fn reads_antigravity_model_maps_without_internal_models() {
             assert_eq!(
                 parse_model_ids(
-                    &json!({"models":{"gemini-4-hydrogen-medium":{},"gemini-4-neon-disabled":{},"tab_flash":{"isInternal":true}}})
+                    &json!({"models":{"gemini-4-hydrogen-medium":{},"gemini-4-neon-disabled":{},"tab_flash":{"isInternal":true},
+                        "gemini-nano-banana-3":{}},"imageGenerationModelIds":["gemini-nano-banana-3"]})
                 ),
                 vec!["gemini-4-hydrogen-medium"]
             );

@@ -44,6 +44,17 @@ mod new_subscription_providers {
             assert!(crate::providers::find_oauth_by_id(p).is_some(), "{p}");
         }
     }
+
+    #[test]
+    fn gemini_cli_signs_the_first_tool_call_of_a_turn() {
+        let body = json!({"messages":[{"role":"user","content":"hi"},{"role":"assistant","tool_calls":[
+            {"id":"1","function":{"name":"x","arguments":"{}"}},{"id":"2","function":{"name":"y","arguments":"{}"}}]}]});
+        let (r, _) = subscription_request(&Client::new(), "gemini-cli", &json!({"access_token":"t"}), "gemini-3-flash", &body).unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(r.build().unwrap().body().unwrap().as_bytes().unwrap()).unwrap();
+        let parts = &sent["request"]["contents"][1]["parts"];
+        assert_eq!(parts[0]["thoughtSignature"], "skip_thought_signature_validator");
+        assert!(parts[1].get("thoughtSignature").is_none());
+    }
 }
 
 mod extract_jwt_claims {
@@ -125,6 +136,21 @@ mod device_polling {
         mgr.poll_allowed("s");
         mgr.remove_session("s");
         assert!(mgr.poll_allowed("s"));
+    }
+}
+
+mod ag_plan {
+    use super::super::antigravity::ag_plan;
+    use serde_json::json;
+
+    #[test]
+    fn reads_the_paid_tier_and_is_free_without_one() {
+        // A Google AI Pro account as Google reports it: `currentTier` says free.
+        let plan = |d| ag_plan(&d);
+        assert_eq!(plan(json!({"currentTier":{"id":"free-tier"},"paidTier":{"id":"g1-pro-tier"}})).as_deref(), Some("pro"));
+        assert_eq!(plan(json!({"currentTier":{"id":"free-tier"},"paidTier":{"id":"free-tier"}})).as_deref(), Some("free"));
+        assert_eq!(plan(json!({"currentTier":{"id":"free-tier"}})).as_deref(), Some("free"));
+        assert_eq!(plan(json!({"error":{"code":503}})), None, "a failed call must not end a paid plan");
     }
 }
 

@@ -112,6 +112,10 @@ pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
             } else if role == "assistant" {
                 // Signed thinking from an earlier Claude turn must come first, unchanged.
                 let mut blocks: Vec<Value> = m["thinking_blocks"].as_array().cloned().unwrap_or_default();
+                if cache.claude {
+                    // Reasoning from another model in the same chat has no signature, and Claude rejects it.
+                    blocks.retain(|b| b["type"] != "thinking" || b["signature"].as_str().is_some_and(|s| !s.is_empty()));
+                }
                 let txt = extract_text(m.get("content").unwrap_or(&Value::Null));
                 if !txt.is_empty() {
                     let mut block = json!({ "type": "text", "text": txt });
@@ -133,7 +137,9 @@ pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {
                         blocks.push(block);
                     }
                 }
-                turns.push(json!({ "role": "assistant", "content": blocks }));
+                if !blocks.is_empty() {
+                    turns.push(json!({ "role": "assistant", "content": blocks }));
+                }
             } else {
                 turns.push(json!({
                     "role": "user",

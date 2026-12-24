@@ -29,7 +29,7 @@ class EayGateway < Formula
   end
 
   service do
-    run [opt_bin/"eay-gateway"]
+    run [opt_bin/"eay-gateway", "--wait"]
     keep_alive successful_exit: false
     log_path var/"log/eay-gateway.log"
     error_log_path var/"log/eay-gateway.log"

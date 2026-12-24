@@ -258,6 +258,13 @@ pub async fn fresh_credential(client: &Client, store: &GatewayStore, acc: &Accou
         }
         _ => false,
     };
+    // With every new token, so an upgrade or an ended subscription shows within the hour.
+    if acc.provider == "antigravity" && changed {
+        let account = super::antigravity::ag_load(client, c["access_token"].as_str().unwrap_or("")).await;
+        if let Some(plan) = account.as_ref().and_then(super::antigravity::ag_plan) {
+            c["plan"] = json!(plan);
+        }
+    }
     // Gemini routes through Cloud Code Assist, which needs the account's project id.
     let mut changed = changed;
     if acc.provider == "gemini-cli" && c["project_id"].as_str().is_none() {
