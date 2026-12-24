@@ -4,6 +4,8 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+## [0.20.2] - 2026-12-24
+
 ### Fixed
 - **Start at login on Windows** failed with "Access is denied" without admin rights. The scheduled task is now for your user only, as documented. It also no longer stops after three days and starts on battery power too. To get this for a task that already works, run `eay-gateway service install` once more with the same options.
 - **Start at login on Windows** no longer opens a terminal window that stops the gateway when closed. The task starts a small launcher (`eay-gateway-login.exe`, built into `eay-gateway.exe`) that runs the gateway hidden and keeps its output since the last login in `%USERPROFILE%\.eay-gateway\bin\eay-gateway-login.log`. `service uninstall` stops the gateway also after it has updated itself, and lets running requests finish for a few seconds. To get this for an existing task, run `eay-gateway service install` once more with the same options.
