@@ -46,7 +46,8 @@ eay-gateway service uninstall
 
 This is per user and needs no admin rights: a LaunchAgent on macOS (log in
 `~/Library/Logs/eay-gateway.log`), a systemd user unit on Linux (`journalctl --user -u eay-gateway`),
-and a scheduled task at logon on Windows. Running `install` again replaces the old setup. With
+and a scheduled task at logon on Windows, without a window (log since the last login in
+`%USERPROFILE%\.eay-gateway\bin\eay-gateway-login.log`). Running `install` again replaces the old setup. With
 Homebrew, use `brew services` instead.
 
 ## Connect an API key

@@ -1,6 +1,6 @@
 //! `eay-gateway service install|uninstall|status`: start the gateway at login, for the current user
 //! only (no admin rights). macOS uses a LaunchAgent, Linux a systemd user unit, Windows a scheduled
-//! task that runs at logon.
+//! task that runs at logon, through a small launcher that keeps the gateway's window hidden.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -210,6 +210,13 @@ fn task_xml(sid: &str, exe: &Path, args: &[String]) -> String {
 
 // Built on every OS so it is unit-tested everywhere; only Windows uses it.
 #[cfg_attr(not(test), allow(dead_code))]
+/// What the task passes to the launcher: the gateway to start, then its options.
+fn launcher_args(gateway: &Path, args: &[String]) -> Vec<String> {
+    [&[gateway.display().to_string()], args].concat()
+}
+
+// Built on every OS so it is unit-tested everywhere; only Windows uses it.
+#[cfg_attr(not(test), allow(dead_code))]
 /// The SID in the output of `whoami /user /fo csv /nh`: `"pc\name","S-1-5-21-…"`.
 fn sid_from_whoami(out: &str) -> Option<&str> {
     out.trim().rsplit(',').next().map(|s| s.trim_matches('"')).filter(|s| s.starts_with("S-1-"))
@@ -325,22 +332,71 @@ fn status() -> Result<String, String> {
 
 // ---- Windows ---------------------------------------------------------------
 
+/// Starts the gateway without a window, see launcher.rs. Embedded so a release and an update stay one file.
+#[cfg(windows)]
+const LAUNCHER: &[u8] = include_bytes!(env!("EAY_GATEWAY_LAUNCHER"));
+
+/// Always the same place, so any copy of the gateway can uninstall it.
+#[cfg(windows)]
+fn launcher_path() -> Result<PathBuf, String> {
+    let home = std::env::var("USERPROFILE").map_err(|_| "cannot find your user folder")?;
+    Ok(PathBuf::from(home).join(r".eay-gateway\bin\eay-gateway-login.exe"))
+}
+
+/// The gateway and its launcher keep the log open for as long as they run, so nobody can have it alone
+/// until both are gone.
+#[cfg(windows)]
+fn wait_until_stopped(log: &Path, limit: std::time::Duration) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    let start = std::time::Instant::now();
+    loop {
+        match std::fs::OpenOptions::new().write(true).share_mode(0).open(log) {
+            Ok(_) => return true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return true,
+            Err(_) if start.elapsed() >= limit => return false,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Ends the task. That ends the launcher, and the gateway stops as soon as it notices; running requests
+/// get a few seconds to finish.
+#[cfg(windows)]
+fn stop(launcher: &Path) -> Result<(), String> {
+    let _ = sh("schtasks", &["/End", "/TN", TASK]);
+    let log = launcher.with_extension("log");
+    if wait_until_stopped(&log, std::time::Duration::from_secs(10)) {
+        Ok(())
+    } else {
+        Err(format!("the gateway that was started at logon does not stop ({} is still in use)", log.display()))
+    }
+}
+
 #[cfg(windows)]
 fn install(args: &[String]) -> Result<String, String> {
     warn_about_secrets(args);
+    let launcher = launcher_path()?;
     // By full path: Git for Windows puts another `whoami` on PATH.
     let whoami = std::env::var("SystemRoot").map_or("whoami".into(), |root| format!(r"{root}\System32\whoami.exe"));
     let user = sh(&whoami, &["/user", "/fo", "csv", "/nh"])?;
     let sid = sid_from_whoami(&user).ok_or("cannot find your Windows user id")?;
+    // Replace an older install so changed options take effect; a running launcher cannot be overwritten.
+    stop(&launcher)?;
+    std::fs::create_dir_all(launcher.parent().unwrap_or(Path::new("."))).map_err(|e| e.to_string())?;
+    std::fs::write(&launcher, LAUNCHER).map_err(|e| format!("cannot write {}: {e}", launcher.display()))?;
     // schtasks reads UTF-16 with a byte order mark.
-    let xml: Vec<u8> = format!("\u{feff}{}", task_xml(sid, &current_exe()?, args)).encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let xml = format!("\u{feff}{}", task_xml(sid, &launcher, &launcher_args(&current_exe()?, args)));
+    let xml: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let file = std::env::temp_dir().join(format!("eay-gateway-task-{}.xml", std::process::id()));
     std::fs::write(&file, xml).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
     let created = sh("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()]);
     let _ = std::fs::remove_file(&file); // the options may hold a token
     created?;
     let _ = sh("schtasks", &["/Run", "/TN", TASK]);
-    Ok(format!("Installed: eay-gateway starts at logon and is running now (task \"{TASK}\")."))
+    Ok(format!(
+        "Installed: eay-gateway starts at logon and is running now (task \"{TASK}\").\n  log: {}",
+        launcher.with_extension("log").display()
+    ))
 }
 
 #[cfg(windows)]
@@ -348,8 +404,16 @@ fn uninstall() -> Result<String, String> {
     if sh("schtasks", &["/Query", "/TN", TASK]).is_err() {
         return Ok("Not installed.".into());
     }
-    let _ = sh("schtasks", &["/End", "/TN", TASK]);
+    let launcher = launcher_path()?;
+    let stopped = stop(&launcher);
     sh("schtasks", &["/Delete", "/F", "/TN", TASK])?;
+    stopped?;
+    let _ = std::fs::remove_file(&launcher);
+    let _ = std::fs::remove_file(launcher.with_extension("log"));
+    // Only removes the folders when nothing else is in them.
+    for dir in launcher.ancestors().skip(1).take(2) {
+        let _ = std::fs::remove_dir(dir);
+    }
     Ok("Uninstalled: eay-gateway no longer starts at logon.".into())
 }
 
@@ -426,6 +490,27 @@ mod tests {
         assert!(x.contains(r"<Command>C:\a &amp; b\eay-gateway.exe</Command>"), "{x}");
         assert!(x.contains(r"<Arguments>--data-dir &quot;C:\my data&quot; --wait</Arguments>"), "{x}");
         assert!(x.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+    }
+
+    #[test]
+    fn windows_task_starts_the_gateway_through_the_launcher() {
+        let gateway = Path::new(r"C:\my apps\eay-gateway.exe");
+        let x = task_xml("S-1-5-21-1", Path::new(r"C:\u\eay-gateway-login.exe"), &launcher_args(gateway, &args(&["--port", "1"])));
+        assert!(x.contains(r"<Command>C:\u\eay-gateway-login.exe</Command>"), "{x}");
+        assert!(x.contains(r"<Arguments>&quot;C:\my apps\eay-gateway.exe&quot; --port 1</Arguments>"), "{x}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_gateway_counts_as_stopped_once_its_log_is_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("x.log");
+        let short = std::time::Duration::from_millis(300);
+        assert!(wait_until_stopped(&log, short), "never started");
+        let open = std::fs::File::create(&log).unwrap();
+        assert!(!wait_until_stopped(&log, short));
+        drop(open);
+        assert!(wait_until_stopped(&log, short));
     }
 
     #[test]

@@ -22,7 +22,13 @@ struct Config {
     idle_exit: Option<std::time::Duration>,
     /// Wait for another gateway on the same data folder instead of exiting.
     wait: bool,
+    /// Started by the Windows login launcher: stop when stdin closes, and leave restarts to it.
+    supervised: bool,
 }
+
+const SUPERVISED: &str = "--supervised";
+/// Tells the login launcher to start the gateway again. Same as in launcher.rs.
+const RESTART_EXIT_CODE: i32 = 75;
 
 /// Per-user data folder, plus the folder older versions (Notchi Gateway) used.
 fn data_dirs() -> (PathBuf, Option<PathBuf>) {
@@ -99,6 +105,7 @@ fn parse_args() -> Result<Config, String> {
     let mut data_dir = env_var("DATA_DIR").map(PathBuf::from).unwrap_or_else(default_data_dir);
     let mut idle_exit = None;
     let mut wait = false;
+    let mut supervised = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -139,11 +146,13 @@ fn parse_args() -> Result<Config, String> {
                 idle_exit = (mins > 0).then(|| std::time::Duration::from_secs(mins * 60));
             }
             "--wait" => wait = true,
+            // Not in the help: only the login launcher passes it.
+            SUPERVISED => supervised = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
 
-    Ok(Config { host, port, data_dir, idle_exit, wait })
+    Ok(Config { host, port, data_dir, idle_exit, wait, supervised })
 }
 
 async fn root_health() -> Json<Value> {
@@ -157,7 +166,22 @@ async fn root_health() -> Json<Value> {
 /// How long running requests may take to finish after a stop. EAY Workspace kills the process after 5 s.
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
 
-async fn shutdown_signal() {
+/// Resolves once stdin closes, or never when the gateway is not `supervised`. The login launcher holds
+/// the other end, so this is how the gateway learns that its scheduled task was ended.
+async fn launcher_gone(supervised: bool) {
+    if !supervised {
+        return std::future::pending().await;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    // A plain thread: the runtime would wait for a blocked read when it shuts down.
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
+async fn shutdown_signal(supervised: bool) {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -177,6 +201,7 @@ async fn shutdown_signal() {
     tokio::select! {
         _ = ctrl_c => {},
         _ = terminate => {},
+        _ = launcher_gone(supervised) => {},
     }
 }
 
@@ -232,8 +257,12 @@ fn main() {
 }
 
 /// Runs the updated binary with the same options. On Unix it keeps this process id, so launchd and
-/// systemd see one uninterrupted service.
+/// systemd see one uninterrupted service. On Windows the login launcher does it, so that the scheduled
+/// task keeps running with the gateway.
 fn relaunch(exe: &std::path::Path) {
+    if env::args_os().any(|a| a == SUPERVISED) {
+        std::process::exit(RESTART_EXIT_CODE);
+    }
     let mut cmd = std::process::Command::new(exe);
     cmd.args(env::args_os().skip(1));
     #[cfg(unix)]
@@ -293,8 +322,12 @@ async fn serve(exe: Option<PathBuf>) -> bool {
             eprintln!("{e}; waiting for it to stop");
             let marker = exe.as_deref().map(update::restart_marker);
             let at_start = marker.as_deref().and_then(touched);
+            let mut stopped = std::pin::pin!(launcher_gone(cfg.supervised));
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {},
+                    _ = &mut stopped => return false,
+                }
                 // Updated meanwhile: start afresh, which also lets go of the old file on Windows.
                 if marker.as_deref().and_then(touched) != at_start {
                     return true;
@@ -402,7 +435,7 @@ async fn serve(exe: Option<PathBuf>) -> bool {
             }
         };
         tokio::select! {
-            _ = shutdown_signal() => {},
+            _ = shutdown_signal(cfg.supervised) => {},
             _ = idle => idling.notify_one(),
             _ = new_binary => restarting.store(true, Ordering::Relaxed),
         }
@@ -420,7 +453,7 @@ async fn serve(exe: Option<PathBuf>) -> bool {
         // Listens for the signal itself, so a stop also works while a restart waits for running work.
         _ = async {
             tokio::select! {
-                _ = shutdown_signal() => {},
+                _ = shutdown_signal(cfg.supervised) => {},
                 _ = idled.notified() => {},
             }
             tokio::time::sleep(SHUTDOWN_GRACE).await;
