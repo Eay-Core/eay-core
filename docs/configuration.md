@@ -12,6 +12,7 @@
 | `--console-origin <O>` | `EAY_GATEWAY_CONSOLE_ORIGINS` | off | Browser origin(s), comma-separated, allowed to call the gateway (see below) |
 | | `EAY_GATEWAY_LOG` | `warn` | Log level on stderr: `off`, `error`, `warn`, `info`, `debug` or `trace` (see below) |
 | `--idle-exit <MIN>` | | off | Exit after MIN minutes with no HTTP requests |
+| `--wait` | | off | While another gateway uses the data folder, wait for it to stop, then start. Login items use this |
 | `-V`, `--version` | | | Print the version |
 | `service install\|uninstall\|status` | | | Start at login (see [Getting started](getting-started.md#start-at-login)) |
 | `update` | | | Replace this binary with the latest signed release (see [Updating](#updating)) |
@@ -117,7 +118,7 @@ Apps should run this command instead of replacing the binary themselves.
 | 0 | Stopped normally (signal or `--idle-exit`) |
 | 1 | Couldn't open the database, bind the port, or the server failed |
 | 2 | Bad command-line arguments or bind address |
-| 3 | Another gateway already uses this data folder |
+| 3 | Another gateway already uses this data folder (never with `--wait`) |
 
 After a stop, running requests get 3 seconds to finish. Connections still open then, such as event
 streams, are closed.

@@ -58,23 +58,39 @@ pub async fn start_antigravity_flow(client: &Client, mgr: &OAuthManager, store: 
     json!({ "kind": "redirect", "session_id": session_id, "auth_url": auth_url, "redirect_uri": redirect, "auto_callback": true })
 }
 
-/// Finds (or onboards) the Cloud Code project the account chats through.
-async fn ag_project(client: &Client, token: &str) -> Option<String> {
-    let meta = json!({ "ideType": 9, "platform": ag_platform(), "pluginType": 2 });
-    let d: Value = client
+fn ag_metadata() -> Value {
+    json!({ "ideType": 9, "platform": ag_platform(), "pluginType": 2 })
+}
+
+/// The account's Cloud Code project and plan.
+pub(super) async fn ag_load(client: &Client, token: &str) -> Option<Value> {
+    client
         .post("https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist")
         .bearer_auth(token)
         .header("User-Agent", AG_USER_AGENT)
         .header("x-request-source", "local")
-        .json(&json!({ "metadata": meta }))
+        .json(&json!({ "metadata": ag_metadata() }))
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .ok()?
         .json()
         .await
-        .ok()?;
+        .ok()
+}
+
+/// `g1-pro-tier` is "pro". `currentTier` stays `free-tier` for paying accounts, so only `paidTier` counts.
+/// None for an error answer, or an account that has no tier yet.
+pub(super) fn ag_plan(d: &Value) -> Option<String> {
+    d["currentTier"].as_object()?;
+    let id = d["paidTier"]["id"].as_str().unwrap_or("free-tier");
+    Some(id.trim_start_matches("g1-").trim_end_matches("-tier").to_string())
+}
+
+/// Finds (or onboards) the Cloud Code project the account chats through.
+async fn ag_project(client: &Client, token: &str, d: &Value) -> Option<String> {
     let pick = |d: &Value| d["cloudaicompanionProject"]["id"].as_str().or(d["cloudaicompanionProject"].as_str()).map(String::from);
-    if let Some(p) = pick(&d) {
+    if let Some(p) = pick(d) {
         return Some(p);
     }
     let tier = d["allowedTiers"]
@@ -88,7 +104,7 @@ async fn ag_project(client: &Client, token: &str) -> Option<String> {
             .post("https://cloudcode-pa.googleapis.com/v1internal:onboardUser")
             .bearer_auth(token)
             .header("User-Agent", AG_USER_AGENT)
-            .json(&json!({ "tierId": tier, "metadata": meta }))
+            .json(&json!({ "tierId": tier, "metadata": ag_metadata() }))
             .send()
             .await
             .ok()?
@@ -136,10 +152,14 @@ pub async fn complete_antigravity_flow(
         Ok(r) => r.json::<Value>().await.ok().and_then(|u| u["email"].as_str().map(String::from)),
         Err(_) => None,
     };
+    let (project_id, plan) = match ag_load(client, access).await {
+        Some(d) => (ag_project(client, access, &d).await, ag_plan(&d)),
+        None => (None, None),
+    };
     let cred = json!({
         "access_token": access, "refresh_token": t["refresh_token"],
         "expires_at": t["expires_in"].as_i64().map(|s| now_ms() + s * 1000),
-        "project_id": ag_project(client, access).await, "email": email,
+        "project_id": project_id, "plan": plan, "email": email,
     });
     store.update_or_save_account("antigravity", &cred, None, email.as_deref(), target_account_id).map_err(OAuthError::Store)?;
     mgr.remove_session(session_id);
@@ -153,7 +173,9 @@ pub fn ag_upstream_model(model: &str) -> String {
     match model {
         // 3.8 Flash is now one tiered model; the level comes from the thinking config.
         m if m == "gemini-3.8-flash" || m.starts_with("gemini-3.8-flash-") => "gemini-3.8-flash-tiered".into(),
-        "gemini-4-carbon" | "gemini-4-hydrogen" | "gemini-4-neon" | "claude-sonnet-5-5" | "claude-opus-5-5" => format!("{model}-medium"),
+        "gemini-4-carbon" | "gemini-4-hydrogen" | "gemini-4-neon" | "gemini-helium" | "claude-sonnet-5-5" | "claude-opus-5-5" => {
+            format!("{model}-medium")
+        }
         _ => model.into(),
     }
 }

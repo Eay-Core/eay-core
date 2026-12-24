@@ -297,8 +297,14 @@ pub fn antigravity_envelope(b: &mut Value, default_signature: &str) {
             d["name"] = json!(clean);
         }
     }
-    // The first function call of each model turn must carry a thought signature.
-    for turn in r["contents"].as_array_mut().into_iter().flatten() {
+    sign_function_calls(b, default_signature);
+}
+
+/// Gemini 3 and later reject a model turn whose first function call has no thought signature.
+/// shortcut: always a stand-in, which Google says costs some quality; keep the real signatures from the
+/// replies if tool runs turn out worse than in the official client.
+pub fn sign_function_calls(b: &mut Value, default_signature: &str) {
+    for turn in b["request"]["contents"].as_array_mut().into_iter().flatten() {
         let mut first = true;
         for part in turn["parts"].as_array_mut().into_iter().flatten() {
             if part.get("functionCall").is_some() {

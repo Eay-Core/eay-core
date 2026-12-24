@@ -66,16 +66,21 @@ pub fn subscription_request(
                 "claude",
             )
         }
-        "gemini-cli" => (
-            client
-                .post("https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse")
-                .bearer_auth(tok)
-                .header("User-Agent", format!("GeminiCLI/0.34.0/{model} (darwin; arm64)"))
-                .header("X-Goog-Api-Client", "google-genai-sdk/1.41.0 gl-node/v22.19.0")
-                .header("Accept", "text/event-stream")
-                .json(&crate::translate::openai_to_gemini(body, model, cred["project_id"].as_str())),
-            "gemini",
-        ),
+        "gemini-cli" => {
+            let mut b = crate::translate::openai_to_gemini(body, model, cred["project_id"].as_str());
+            // Google's documented value for function calls that come without their signature.
+            crate::translate::sign_function_calls(&mut b, "skip_thought_signature_validator");
+            (
+                client
+                    .post("https://cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse")
+                    .bearer_auth(tok)
+                    .header("User-Agent", format!("GeminiCLI/0.34.0/{model} (darwin; arm64)"))
+                    .header("X-Goog-Api-Client", "google-genai-sdk/1.41.0 gl-node/v22.19.0")
+                    .header("Accept", "text/event-stream")
+                    .json(&b),
+                "gemini",
+            )
+        }
         "kiro" => {
             let msgs = body["messages"].as_array().cloned().unwrap_or_default();
             let seed = msgs.iter().find(|m| m["role"] == "user").map(|m| m["content"].to_string()).unwrap_or_default();

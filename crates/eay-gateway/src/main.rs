@@ -20,6 +20,8 @@ struct Config {
     data_dir: PathBuf,
     /// Exit after this long without HTTP requests; None runs until stopped.
     idle_exit: Option<std::time::Duration>,
+    /// Wait for another gateway on the same data folder instead of exiting.
+    wait: bool,
 }
 
 /// Per-user data folder, plus the folder older versions (Notchi Gateway) used.
@@ -96,13 +98,14 @@ fn parse_args() -> Result<Config, String> {
     let mut port: u16 = env_var("PORT").and_then(|v| v.parse().ok()).unwrap_or(20129);
     let mut data_dir = env_var("DATA_DIR").map(PathBuf::from).unwrap_or_else(default_data_dir);
     let mut idle_exit = None;
+    let mut wait = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  -V, --version          Print version\n  -h, --help             Print help\n\nENVIRONMENT:\n  EAY_GATEWAY_LOG        Log level on stderr: off, error, warn (default), info, debug, trace\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)\n  update                     Replace this binary with the latest signed release (not for Homebrew installs)",
+                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  --wait                 While another gateway uses the data folder, wait for it to stop (for login items)\n  -V, --version          Print version\n  -h, --help             Print help\n\nENVIRONMENT:\n  EAY_GATEWAY_LOG        Log level on stderr: off, error, warn (default), info, debug, trace\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)\n  update                     Replace this binary with the latest signed release (not for Homebrew installs)",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -135,11 +138,12 @@ fn parse_args() -> Result<Config, String> {
                 let mins: u64 = val.parse().map_err(|_| format!("invalid --idle-exit value: {val}"))?;
                 idle_exit = (mins > 0).then(|| std::time::Duration::from_secs(mins * 60));
             }
+            "--wait" => wait = true,
             other => return Err(format!("unknown argument: {other}")),
         }
     }
 
-    Ok(Config { host, port, data_dir, idle_exit })
+    Ok(Config { host, port, data_dir, idle_exit, wait })
 }
 
 async fn root_health() -> Json<Value> {
@@ -193,22 +197,36 @@ async fn idle_timeout(last_request: std::sync::Arc<std::sync::Mutex<std::time::I
     }
 }
 
+fn touched(marker: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(marker).and_then(|m| m.modified()).ok()
+}
+
 /// Resolves once `eay-gateway update` has touched the marker and nothing has been running for five
 /// seconds, so an agent between two requests is not cut off either.
 async fn replaced(marker: PathBuf, hub: ActivityHub) {
-    let touched = || std::fs::metadata(&marker).and_then(|m| m.modified()).ok();
-    let at_start = touched();
+    let at_start = touched(&marker);
     let mut quiet = 0;
     while quiet < 5 {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        let updated = touched().is_some_and(|t| Some(t) != at_start);
+        let updated = touched(&marker).is_some_and(|t| Some(t) != at_start);
         quiet = if updated && !hub.is_busy() { quiet + 1 } else { 0 };
     }
 }
 
 fn main() {
     let exe = update::this_exe();
-    if let (true, Some(exe)) = (serve(exe.clone()), exe) {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("cannot start: {e}");
+            std::process::exit(1);
+        }
+    };
+    let restart = runtime.block_on(serve(exe.clone()));
+    // Ends the commands the gateway started. Blocking work such as a git clone cannot be ended and would
+    // hold up the stop or the restart for as long as it takes, so it only gets a moment.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    if let (true, Some(exe)) = (restart, exe) {
         relaunch(&exe);
     }
 }
@@ -228,9 +246,8 @@ fn relaunch(exe: &std::path::Path) {
     }
 }
 
-/// Runs the command line. Returns true when the gateway stopped to be started again from an
-/// updated binary; by then the port and the data folder are free.
-#[tokio::main]
+/// Runs the command line. Returns true when this program is to be started again, from a binary that
+/// may have been updated; by then the port and the data folder are free.
 async fn serve(exe: Option<PathBuf>) -> bool {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("service") {
@@ -272,6 +289,26 @@ async fn serve(exe: Option<PathBuf>) -> bool {
     // other's; hold an exclusive lock for the life of the process (released by the OS on exit).
     let _lock = match lock_data_dir(&cfg.data_dir) {
         Ok(f) => f,
+        Err(e) if cfg.wait => {
+            eprintln!("{e}; waiting for it to stop");
+            let marker = exe.as_deref().map(update::restart_marker);
+            let at_start = marker.as_deref().and_then(touched);
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                // Updated meanwhile: start afresh, which also lets go of the old file on Windows.
+                if marker.as_deref().and_then(touched) != at_start {
+                    return true;
+                }
+                if let Ok(f) = lock_data_dir(&cfg.data_dir) {
+                    // A new process would no longer belong to the scheduled task, so `/End` could not stop it.
+                    if cfg!(windows) {
+                        break f;
+                    }
+                    // Homebrew updates do not touch the marker, so start afresh here too.
+                    return true;
+                }
+            }
+        }
         Err(e) => {
             eprintln!("{e}");
             std::process::exit(3);
@@ -370,7 +407,7 @@ async fn serve(exe: Option<PathBuf>) -> bool {
             _ = new_binary => restarting.store(true, Ordering::Relaxed),
         }
     });
-    let restart = tokio::select! {
+    tokio::select! {
         result = server.into_future() => {
             if let Err(e) = result {
                 eprintln!("server error: {e}");
@@ -397,16 +434,7 @@ async fn serve(exe: Option<PathBuf>) -> bool {
                 }
             }
         } => true,
-    };
-    if !restart {
-        // Returning stops the runtime, which kills the commands it started but also waits for blocking
-        // work such as a git clone, without a limit. Not on a restart: this would end the new gateway.
-        std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            std::process::exit(0);
-        });
     }
-    restart
 }
 
 #[cfg(test)]

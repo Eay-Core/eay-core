@@ -4,6 +4,14 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Fixed
+- **Antigravity with a paid Google plan** was always treated as a free account, so `ag/auto` never used the models of the plan. The plan is now read from Google at login and with every new token; existing logins pick it up within about an hour.
+- **Antigravity's image models** no longer show up as chat models (once the list is fetched again, within a day). Their picture was lost and another model silently answered. Gemini Helium is in the built-in list.
+- **Gemini CLI with Gemini 3** keeps working after a tool call. The follow-up was rejected for a missing thought signature, and `auto` fell back to Gemini 2.5.
+- **Switching to Claude in the middle of a chat** no longer fails on unsigned reasoning of the model before it (Gemini, Codex and OpenAI-style models), for clients that send it back.
+- **Start at login while a gateway already runs** no longer tries again every few seconds. The login gateway waits until the other one stops, then takes over (new `--wait` option). To get this, run `eay-gateway service install` once more with the same options as before (it replaces the old setup), or `brew services restart eay-gateway`.
+- **A restart after `eay-gateway update`** no longer waits for a slow background job such as a git clone; it gets one second.
+
 ## [0.20.0] - 2026-12-23
 
 ### Security

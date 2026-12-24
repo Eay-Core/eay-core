@@ -20,7 +20,8 @@ pub fn run(args: &[String]) -> i32 {
         None => ("help", &[][..]),
     };
     let result = match action {
-        "install" => install(rest),
+        // An app's gateway may already run. Exiting would make the system start this one again and again.
+        "install" => install(&[&["--wait".to_string()], rest].concat()),
         "uninstall" => uninstall(),
         "status" => status(),
         _ => {

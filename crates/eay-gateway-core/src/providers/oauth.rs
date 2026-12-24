@@ -210,6 +210,8 @@ pub static OAUTH_PROVIDERS: &[OAuthProviderMeta] = &[
             "gemini-4-carbon-high",
             "gemini-4-neon-medium",
             "gemini-4-neon-high",
+            "gemini-helium-medium",
+            "gemini-helium-high",
             "claude-sonnet-5-5-medium",
             "claude-opus-5-5-medium",
             "gemini-3.8-flash-tiered",
