@@ -4,6 +4,9 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Fixed
+- **Start at login on Windows** failed with "Access is denied" without admin rights. The scheduled task is now for your user only, as documented. It also no longer stops after three days and starts on battery power too. To get this for a task that already works, run `eay-gateway service install` once more with the same options.
+
 ## [0.20.1] - 2026-12-24
 
 ### Fixed

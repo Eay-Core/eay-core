@@ -167,6 +167,54 @@ fn windows_quote(a: &str) -> String {
     out
 }
 
+// Built on every OS so each platform's file format is unit-tested everywhere; only one is used per build.
+#[cfg_attr(not(test), allow(dead_code))]
+/// Task Scheduler definition. The trigger names the user: one for every user, which is all that
+/// `schtasks /SC ONLOGON` can make, needs admin rights. The settings replace defaults that would stop
+/// the gateway after three days and keep it from starting on battery power.
+fn task_xml(sid: &str, exe: &Path, args: &[String]) -> String {
+    let user = xml_escape(sid);
+    let args: Vec<String> = args.iter().map(|a| windows_quote(a)).collect();
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{}</Command>
+      <Arguments>{}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"#,
+        xml_escape(&exe.display().to_string()),
+        xml_escape(&args.join(" "))
+    )
+}
+
+// Built on every OS so it is unit-tested everywhere; only Windows uses it.
+#[cfg_attr(not(test), allow(dead_code))]
+/// The SID in the output of `whoami /user /fo csv /nh`: `"pc\name","S-1-5-21-…"`.
+fn sid_from_whoami(out: &str) -> Option<&str> {
+    out.trim().rsplit(',').next().map(|s| s.trim_matches('"')).filter(|s| s.starts_with("S-1-"))
+}
+
 fn sh(cmd: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(cmd).args(args).output().map_err(|e| format!("cannot run {cmd}: {e}"))?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string();
@@ -280,13 +328,17 @@ fn status() -> Result<String, String> {
 #[cfg(windows)]
 fn install(args: &[String]) -> Result<String, String> {
     warn_about_secrets(args);
-    let mut words = vec![windows_quote(&current_exe()?.display().to_string())];
-    words.extend(args.iter().map(|a| windows_quote(a)));
-    let tr = words.join(" ");
-    if tr.len() > 261 {
-        return Err("the command is longer than Task Scheduler allows (261 characters); use fewer options or set them as EAY_GATEWAY_* environment variables".into());
-    }
-    sh("schtasks", &["/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", TASK, "/TR", &tr])?;
+    // By full path: Git for Windows puts another `whoami` on PATH.
+    let whoami = std::env::var("SystemRoot").map_or("whoami".into(), |root| format!(r"{root}\System32\whoami.exe"));
+    let user = sh(&whoami, &["/user", "/fo", "csv", "/nh"])?;
+    let sid = sid_from_whoami(&user).ok_or("cannot find your Windows user id")?;
+    // schtasks reads UTF-16 with a byte order mark.
+    let xml: Vec<u8> = format!("\u{feff}{}", task_xml(sid, &current_exe()?, args)).encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let file = std::env::temp_dir().join(format!("eay-gateway-task-{}.xml", std::process::id()));
+    std::fs::write(&file, xml).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    let created = sh("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &file.display().to_string()]);
+    let _ = std::fs::remove_file(&file); // the options may hold a token
+    created?;
     let _ = sh("schtasks", &["/Run", "/TN", TASK]);
     Ok(format!("Installed: eay-gateway starts at logon and is running now (task \"{TASK}\")."))
 }
@@ -363,6 +415,23 @@ mod tests {
         assert_eq!(windows_quote(r"trail\"), r"trail\");
         assert_eq!(windows_quote(r"sp ace\"), r#""sp ace\\""#);
         assert_eq!(windows_quote(""), r#""""#);
+    }
+
+    #[test]
+    fn windows_task_is_for_one_user_and_keeps_running() {
+        let x = task_xml("S-1-5-21-1", Path::new(r"C:\a & b\eay-gateway.exe"), &args(&["--data-dir", r"C:\my data", "--wait"]));
+        // A logon trigger without a user is for every user, and Windows allows that to admins only.
+        let trigger = x.split("<LogonTrigger>").nth(1).unwrap().split("</LogonTrigger>").next().unwrap();
+        assert!(trigger.contains("<UserId>S-1-5-21-1</UserId>"), "{x}");
+        assert!(x.contains(r"<Command>C:\a &amp; b\eay-gateway.exe</Command>"), "{x}");
+        assert!(x.contains(r"<Arguments>--data-dir &quot;C:\my data&quot; --wait</Arguments>"), "{x}");
+        assert!(x.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+    }
+
+    #[test]
+    fn sid_is_read_from_whoami() {
+        assert_eq!(sid_from_whoami("\"pc\\a, b\",\"S-1-5-21-1-2-1001\"\r\n"), Some("S-1-5-21-1-2-1001"));
+        assert_eq!(sid_from_whoami("pc\\name"), None);
     }
 
     #[test]
