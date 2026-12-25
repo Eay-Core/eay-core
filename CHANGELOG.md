@@ -6,6 +6,7 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ### Added
 - **`POST /v1/messages/count_tokens`** counts tokens with a connected Claude subscription or Anthropic API key.
+- **Token saver**, off by default: shortens the output of `git status`, `git diff`, searches, file lists, logs and test runs in tool results before they go to the provider. Turn it on with the `token_saver` setting or the `x-eay-token-saver` header. Files, errors and signed content are never changed. Usage rows have `saved_chars`, analytics an estimate in tokens. Some filters come from [RTK](https://github.com/rtk-ai/rtk).
 
 ### Changed
 - **Claude requests on `/v1/messages` are no longer translated** when they go to a Claude subscription or Anthropic API key. Server tools, `tool_choice`, `metadata`, the client's `anthropic-beta` values and fields the gateway does not know now reach Claude, and its events and errors come back as they are. Requests that use gateway features, or go to another provider, are translated as before. The gateway no longer adds cache breakpoints or shortens old tool results in requests it passes through.

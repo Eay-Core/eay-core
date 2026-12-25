@@ -131,6 +131,7 @@ Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/
 | `x-eay-run-id` | Your own id for this request (≤64 chars, `[A-Za-z0-9_-]`), so you can follow it on `/gateway/events` |
 | `x-eay-max-context-chars` | Trim older non-system messages when total characters exceed this limit |
 | `x-eay-redact` | Set to `true` or `1` to redact common API keys/tokens in messages and in the results of gateway-run tools (subagents included) before forwarding upstream. System prompts are not masked |
+| `x-eay-token-saver` | `true` or `false`: shorten command output in tool results for this request, whatever the gateway setting says. See [Token saver](/configuration#token-saver) |
 | `x-eay-mcp` | Comma-separated external MCP server names (or `*` for all enabled) to attach and execute MCP tools automatically. Needs [admin access](#admin-callers-on-v1) |
 | `x-eay-web-search` | Set to `true` or `1` to attach built-in `eay_web` (`web_search` & `web_fetch`) tools and current-date context for live web & deep search |
 
@@ -244,7 +245,7 @@ provider id.
 | | |
 |---|---|
 | `GET /gateway/settings` | `settings` + `auto_order` |
-| `POST /gateway/settings` | Any of `routing_strategy`, `fallback_order`, `provider_priority`, `auto_models_per_provider`, `cooldown_secs`, `gemini_oauth_client_id`, `gemini_oauth_client_secret`, `clear_gemini_secret`. Unknown values are **400** |
+| `POST /gateway/settings` | Any of `routing_strategy`, `fallback_order`, `provider_priority`, `auto_models_per_provider`, `cooldown_secs`, `token_saver`, `gemini_oauth_client_id`, `gemini_oauth_client_secret`, `clear_gemini_secret`. Unknown values are **400** |
 | `GET /gateway/combos` | `{"combos":{"coding":["cx/gpt-6.2-sol","cc/auto"]}}` |
 | `POST /gateway/combos` | `{"name":"coding","targets":[…]}` |
 | `PUT /gateway/combos/:name` | `{"targets":[…]}` |
@@ -277,7 +278,7 @@ selects the requests with no known app.
 
 | Field | Meaning |
 |---|---|
-| `days` | One object per local day that had traffic: `date` (`YYYY-MM-DD`), `requests`, `input`, `output`, `cached`, `cost` |
+| `days` | One object per local day that had traffic: `date` (`YYYY-MM-DD`), `requests`, `input`, `output`, `cached`, `cost`, `saved_estimate` (input tokens the [token saver](/configuration#token-saver) left out of successful requests, at four characters a token) |
 | `models` | Up to 12 model/provider pairs in that range, busiest first: `model`, `provider`, `tokens` (input + output), `cost` |
 | `top_models` | Same shape as `models`, but today only, up to 8 |
 | `recent` | The last 20 rows of the whole log, not cut by `days`: `ts` (unix seconds), `model`, `provider`, `input`, `output`, `ok` (`status_code` below 400), `cost` |
@@ -320,6 +321,7 @@ provider limits work on [virtual keys](#virtual-keys), never on the app name.
 | `status_code` | |
 | `error` | Upstream body on failure, otherwise null |
 | `streaming` | Whether the response was a stream |
+| `saved_chars` | Characters the [token saver](/configuration#token-saver) left out of the request |
 
 Cached tokens and the estimated cost are stored on the row and returned by analytics. This list
 does not include them.

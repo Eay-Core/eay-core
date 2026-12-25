@@ -71,6 +71,7 @@ impl Drop for UsageGuard {
             source: self.tags.source.as_deref(),
             app: self.tags.app.as_deref(),
             cortex: self.tags.cortex,
+            saved_chars: self.tags.saved_chars,
         });
         if let Some(id) = &self.key_id {
             self.store.touch_virtual_key(id, inp, out);

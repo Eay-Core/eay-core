@@ -176,6 +176,7 @@ impl GatewayEngine {
             source: opts.source.clone(),
             app: opts.app.clone(),
             cortex: None,
+            saved_chars: opts.saved_chars.unwrap_or(0),
         };
         // The project's instructions come first, so an agent's personality and skills refine them.
         let base_project_root = project.as_ref().and_then(|p| p.root.clone());
@@ -241,6 +242,10 @@ impl GatewayEngine {
                 };
                 msgs.insert(0, json!({ "role": "system", "content": content }));
             }
+        }
+        // After the session's history is in place, so a result is the same in every turn.
+        if opts.saved_chars.is_none() && self.token_saver_on(opts) {
+            usage_tags.saved_chars = crate::token_saver::apply(body);
         }
         if opts.redact_secrets {
             guardrails::redact_secrets_in_body(body);

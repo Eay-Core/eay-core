@@ -9,6 +9,7 @@ use axum::{
 use eay_gateway_core::engine::{ChatError, ChatOptions, ChatReply, GatewayEngine, NativeRequest, PassthroughPayload, PassthroughReply};
 use eay_gateway_core::providers::{OAUTH_PROVIDERS, PROVIDERS};
 use eay_gateway_core::store::{VirtualKeyRecord, KEY_PREFIX};
+use eay_gateway_core::token_saver;
 use eay_gateway_core::translate::{
     anthropic_to_openai, openai_completion_to_anthropic, openai_completion_to_responses, responses_to_openai, OpenAiToAnthropicSse,
     OpenAiToResponsesSse,
@@ -110,6 +111,11 @@ fn chat_options_from_headers(headers: &HeaderMap, key: Option<&VirtualKeyRecord>
         headers.get("x-eay-session-id").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let max_context_chars =
         headers.get("x-eay-max-context-chars").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let token_saver = headers.get("x-eay-token-saver").and_then(|v| v.to_str().ok()).and_then(|v| match v.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    });
     let redact_secrets = headers.get("x-eay-redact").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "true" || v == "1");
     // MCP and projects run local commands, so only callers who may use the admin API get them.
     let admin = super::is_admin_caller(headers);
@@ -159,6 +165,7 @@ fn chat_options_from_headers(headers: &HeaderMap, key: Option<&VirtualKeyRecord>
         project,
         max_context_chars,
         redact_secrets,
+        token_saver,
         mcp_servers,
         mcp_allowed: admin,
         run_id,
@@ -376,6 +383,21 @@ async fn native_messages(
     Some(resp)
 }
 
+/// The body as text and parsed, after the token saver if that is on. Here, tool results still say whether
+/// they are errors; a translated body does not.
+fn shorten_outputs(engine: &GatewayEngine, raw: Box<RawValue>, opts: &mut ChatOptions) -> (String, Value) {
+    let body: Value = serde_json::from_str(raw.get()).unwrap_or_default();
+    let shorter = if engine.token_saver_on(opts) { token_saver::apply_raw(raw.get(), &body) } else { None };
+    if let Some((text, saved)) = shorter {
+        if let Ok(shorter_body) = serde_json::from_str(&text) {
+            opts.saved_chars = Some(saved);
+            return (text, shorter_body);
+        }
+    }
+    opts.saved_chars = Some(0);
+    (Box::<str>::from(raw).into_string(), body)
+}
+
 /// Anthropic-native `/v1/messages` endpoint (used by Claude Code CLI and Anthropic SDKs).
 pub async fn handle_anthropic_messages(
     State(engine): State<GatewayEngine>,
@@ -386,11 +408,11 @@ pub async fn handle_anthropic_messages(
         Ok(k) => k,
         Err(e) => return e.into_response(),
     };
-    let payload: Value = serde_json::from_str(raw.get()).unwrap_or_default();
     let mut opts = chat_options_from_headers(&headers, key.as_ref());
+    let (raw, payload) = shorten_outputs(&engine, raw, &mut opts);
     let requested_model = payload["model"].as_str().unwrap_or("auto").to_string();
     let model = with_claude_provider(&engine, &requested_model);
-    let request = (raw.get(), &payload, model.as_str());
+    let request = (raw.as_str(), &payload, model.as_str());
     if let Some(resp) = native_messages(&engine, &headers, key.as_ref(), request, &mut opts, false).await {
         return resp;
     }
@@ -423,10 +445,10 @@ pub async fn handle_count_tokens(State(engine): State<GatewayEngine>, headers: H
         Ok(k) => k,
         Err(e) => return e.into_response(),
     };
-    let payload: Value = serde_json::from_str(raw.get()).unwrap_or_default();
     let mut opts = chat_options_from_headers(&headers, key.as_ref());
+    let (raw, payload) = shorten_outputs(&engine, raw, &mut opts);
     let model = with_claude_provider(&engine, payload["model"].as_str().unwrap_or("auto"));
-    let request = (raw.get(), &payload, model.as_str());
+    let request = (raw.as_str(), &payload, model.as_str());
     // Always Some: counting is never translated.
     native_messages(&engine, &headers, key.as_ref(), request, &mut opts, true)
         .await

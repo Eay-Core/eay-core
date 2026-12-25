@@ -1,0 +1,24 @@
+src/price.rs:1://! Prices in cents.
+src/price.rs:3:pub struct Price(pub u64);
+src/price.rs:5:impl Price {
+src/price.rs:6:    pub fn add(&self, other: &Price) -> Price {
+src/price.rs:7:        Price(self.0.saturating_add(other.0))
+src/price.rs:10:    pub fn times(&self, n: u64) -> Price {
+src/price.rs:11:        Price(self.0.saturating_mul(n))
+src/cart/mod.rs:3:use crate::price::Price;
+src/cart/mod.rs:7:    items: Vec<(String, u64, Price)>,
+src/cart/mod.rs:11:    pub fn add(&mut self, name: &str, count: u64, price: Price) {
+src/cart/mod.rs:19:    pub fn total(&self) -> Price {
+src/cart/mod.rs:20:        self.items.iter().fold(Price(0), |sum, (_, n, p)| sum.add(&p.times(*n)))
+src/cart/mod.rs:31:        cart.add("pen", 1, Price(150));
+src/cart/mod.rs:38:        cart.add("pen", 2, Price(150));
+src/cart/mod.rs:45:        cart.add("pen", 3, Price(150));
+src/cart/mod.rs:52:        cart.add("pen", 4, Price(150));
+src/cart/mod.rs:59:        cart.add("pen", 5, Price(150));
+src/cart/mod.rs:66:        cart.add("pen", 6, Price(150));
+src/cart/mod.rs:73:        cart.add("pen", 7, Price(150));
+src/cart/mod.rs:80:        cart.add("pen", 8, Price(150));
+src/cart/mod.rs:87:        cart.add("pen", 9, Price(150));
+src/cart/mod.rs:94:        cart.add("pen", 10, Price(150));
+src/cart/mod.rs:101:        cart.add("pen", 11, Price(150));
+src/cart/mod.rs:108:        cart.add("pen", 12, Price(150));
