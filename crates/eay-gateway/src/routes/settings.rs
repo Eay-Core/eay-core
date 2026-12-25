@@ -127,6 +127,7 @@ pub struct UpdateSettingsPayload {
     provider_priority: Option<Vec<String>>,
     auto_models_per_provider: Option<u32>,
     cooldown_secs: Option<u32>,
+    token_saver: Option<bool>,
     gemini_oauth_client_id: Option<String>,
     gemini_oauth_client_secret: Option<String>,
     clear_gemini_secret: Option<bool>,
@@ -156,6 +157,9 @@ pub async fn handle_update_settings(
     }
     if let Some(n) = payload.cooldown_secs {
         let _ = engine.store.set_setting("cooldown_secs", &n.min(3600).to_string());
+    }
+    if let Some(on) = payload.token_saver {
+        let _ = engine.store.set_setting("token_saver", if on { "true" } else { "false" });
     }
     if let Some(client_id) = payload.gemini_oauth_client_id {
         let _ = engine.store.set_setting("gemini_oauth_client_id", &client_id);

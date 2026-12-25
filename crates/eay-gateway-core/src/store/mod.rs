@@ -273,6 +273,7 @@ impl GatewayStore {
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN title TEXT", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN source TEXT", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN app TEXT", []);
+        let _ = conn.execute("ALTER TABLE usage ADD COLUMN saved_chars INTEGER", []);
         let _ = conn.execute("ALTER TABLE usage ADD COLUMN account_id TEXT", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS usage_account ON usage(account_id, ts)", []);
         // Project Cortex savings: per-request flag, plus per-run counters for file reads and turns.

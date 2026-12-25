@@ -273,6 +273,8 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/v1/chat/completions", post(inference::handle_chat_completions))
         .route("/v1/messages", post(inference::handle_anthropic_messages))
         .route("/gateway/v1/messages", post(inference::handle_anthropic_messages))
+        .route("/v1/messages/count_tokens", post(inference::handle_count_tokens))
+        .route("/gateway/v1/messages/count_tokens", post(inference::handle_count_tokens))
         .route("/v1/responses", post(inference::handle_responses))
         .route("/gateway/v1/responses", post(inference::handle_responses))
         .route("/v1/embeddings", post(inference::handle_embeddings))

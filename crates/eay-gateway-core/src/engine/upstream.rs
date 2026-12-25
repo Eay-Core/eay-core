@@ -6,6 +6,11 @@ use crate::translate::{openai_to_anthropic, openai_to_commandcode};
 use serde_json::{json, Value};
 
 impl GatewayEngine {
+    /// The request's own choice, otherwise the gateway setting.
+    pub fn token_saver_on(&self, opts: &ChatOptions) -> bool {
+        opts.token_saver.unwrap_or_else(|| self.store.get_setting("token_saver").as_deref() == Some("true"))
+    }
+
     pub(super) fn check_key_and_resolve(
         &self,
         key: Option<&VirtualKeyRecord>,
@@ -74,6 +79,26 @@ impl GatewayEngine {
         let status = upstream.status();
         let retry_after = upstream.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
         let err_text = upstream.text().await.unwrap_or_default();
+        let failed = (status, retry_after, err_text.as_str());
+        self.record_upstream_error(failed, target, acc, cool, key, key_name, t0, streaming, cooldown_secs, tags)
+    }
+
+    /// Logs a failed attempt (status, `retry-after`, body), benches the upstream if it is out of quota,
+    /// and returns the message for the caller.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_upstream_error(
+        &self,
+        (status, retry_after, err_text): (reqwest::StatusCode, Option<u64>, &str),
+        target: &Target,
+        acc: Option<&AccountRecord>,
+        cool: &str,
+        key: Option<&VirtualKeyRecord>,
+        key_name: &str,
+        t0: std::time::Instant,
+        streaming: bool,
+        cooldown_secs: u64,
+        tags: &UsageTags,
+    ) -> String {
         self.store.record_usage(&UsageEntry {
             key_id: key.map(|k| k.id.as_str()),
             key_name: Some(key_name),
@@ -87,7 +112,7 @@ impl GatewayEngine {
             duration_ms: t0.elapsed().as_millis() as i64,
             status: "error",
             status_code: i64::from(status.as_u16()),
-            error: Some(&err_text),
+            error: Some(err_text),
             streaming,
             agent: tags.agent.as_deref(),
             team: tags.team.as_deref(),
@@ -95,9 +120,10 @@ impl GatewayEngine {
             source: tags.source.as_deref(),
             app: tags.app.as_deref(),
             cortex: tags.cortex,
+            saved_chars: tags.saved_chars,
         });
         let mut msg = format!("{} HTTP {}: {}", target.public(), status, err_text.chars().take(300).collect::<String>());
-        if let Some(secs) = cooldown_for(status.as_u16(), retry_after, &err_text, cooldown_secs) {
+        if let Some(secs) = cooldown_for(status.as_u16(), retry_after, err_text, cooldown_secs) {
             self.store.cool_down(cool, secs);
             msg.push_str(&format!(" (cooling {secs}s)"));
         }
@@ -230,6 +256,7 @@ impl GatewayEngine {
                             source: passthrough_tags.source.as_deref(),
                             app: passthrough_tags.app.as_deref(),
                             cortex: None,
+                            saved_chars: 0,
                         });
                         return Ok(PassthroughReply { status: 200, content_type, body });
                     }
@@ -306,6 +333,7 @@ impl GatewayEngine {
                 source: passthrough_tags.source.as_deref(),
                 app: passthrough_tags.app.as_deref(),
                 cortex: None,
+                saved_chars: 0,
             });
             return Ok(PassthroughReply { status: status.as_u16(), content_type, body: resp_bytes });
         }

@@ -6,16 +6,17 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use eay_gateway_core::engine::{ChatError, ChatOptions, ChatReply, GatewayEngine, PassthroughPayload, PassthroughReply};
+use eay_gateway_core::engine::{ChatError, ChatOptions, ChatReply, GatewayEngine, NativeRequest, PassthroughPayload, PassthroughReply};
 use eay_gateway_core::providers::{OAUTH_PROVIDERS, PROVIDERS};
 use eay_gateway_core::store::{VirtualKeyRecord, KEY_PREFIX};
+use eay_gateway_core::token_saver;
 use eay_gateway_core::translate::{
     anthropic_to_openai, openai_completion_to_anthropic, openai_completion_to_responses, responses_to_openai, OpenAiToAnthropicSse,
     OpenAiToResponsesSse,
 };
 use futures::StreamExt;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
 
 fn resolve_virtual_key(engine: &GatewayEngine, headers: &HeaderMap) -> Result<Option<VirtualKeyRecord>, GatewayError> {
     let presented = headers
@@ -112,6 +113,11 @@ fn chat_options_from_headers(headers: &HeaderMap, key: Option<&VirtualKeyRecord>
         headers.get("x-eay-session-id").and_then(|v| v.to_str().ok()).map(str::trim).filter(|s| !s.is_empty()).map(String::from);
     let max_context_chars =
         headers.get("x-eay-max-context-chars").and_then(|v| v.to_str().ok()).and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    let token_saver = headers.get("x-eay-token-saver").and_then(|v| v.to_str().ok()).and_then(|v| match v.trim() {
+        "true" | "1" => Some(true),
+        "false" | "0" => Some(false),
+        _ => None,
+    });
     let redact_secrets = headers.get("x-eay-redact").and_then(|v| v.to_str().ok()).is_some_and(|v| v == "true" || v == "1");
     // MCP and projects run local commands, so only callers who may use the admin API get them.
     let admin = super::is_admin_caller(headers);
@@ -161,6 +167,7 @@ fn chat_options_from_headers(headers: &HeaderMap, key: Option<&VirtualKeyRecord>
         project,
         max_context_chars,
         redact_secrets,
+        token_saver,
         mcp_servers,
         mcp_allowed: admin,
         run_id,
@@ -322,33 +329,97 @@ pub async fn handle_fetch(
     }
 }
 
+/// Adds the provider to a bare Anthropic model name ("claude-sonnet-4-5"): a connected Claude login or
+/// Anthropic key, otherwise "auto".
+fn with_claude_provider(engine: &GatewayEngine, requested: &str) -> String {
+    if requested.contains('/') || requested == "auto" || requested.starts_with("auto+") {
+        return requested.to_string();
+    }
+    let (base, suffix) = requested.split_once('+').map(|(b, s)| (b, Some(s))).unwrap_or((requested, None));
+    let has_claude_oauth = engine.store.list_accounts().iter().any(|a| a.provider == "claude" && a.enabled);
+    let has_anthropic_key = engine.store.get_provider_key("anthropic").is_some();
+    let resolved_base = if base.starts_with("claude") && has_claude_oauth {
+        format!("claude/{base}")
+    } else if base.starts_with("claude") && has_anthropic_key {
+        format!("anthropic/{base}")
+    } else {
+        "auto".to_string()
+    };
+    match suffix {
+        Some(s) => format!("{resolved_base}+{s}"),
+        None => resolved_base,
+    }
+}
+
+fn anthropic_error(e: &ChatError) -> Response {
+    let err_body = json!({ "type": "error", "error": { "type": "api_error", "message": e.message() } });
+    (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(err_body)).into_response()
+}
+
+/// Sends the request to Claude untranslated; None when it has to be translated.
+async fn native_messages(
+    engine: &GatewayEngine,
+    headers: &HeaderMap,
+    key: Option<&VirtualKeyRecord>,
+    (raw, body, model): (&str, &Value, &str),
+    opts: &mut ChatOptions,
+    count_tokens: bool,
+) -> Option<Response> {
+    let sent = |name: &str| {
+        let values: Vec<&str> = headers.get_all(name).iter().filter_map(|v| v.to_str().ok()).collect();
+        (!values.is_empty()).then(|| values.join(","))
+    };
+    let req = NativeRequest { raw, body, model, beta: sent("anthropic-beta"), version: sent("anthropic-version"), count_tokens };
+    let reply = match engine.native_messages(key, &req, opts).await {
+        Ok(reply) => reply?,
+        Err(e) => return Some(anthropic_error(&e)),
+    };
+    let mut resp = Response::new(Body::from_stream(reply.body));
+    *resp.status_mut() = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    for (name, value) in reply.headers {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            resp.headers_mut().insert(name, value);
+        }
+    }
+    resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Some(resp)
+}
+
+/// The body as text and parsed, after the token saver if that is on. Here, tool results still say whether
+/// they are errors; a translated body does not.
+fn shorten_outputs(engine: &GatewayEngine, raw: Box<RawValue>, opts: &mut ChatOptions) -> (String, Value) {
+    let body: Value = serde_json::from_str(raw.get()).unwrap_or_default();
+    let shorter = if engine.token_saver_on(opts) { token_saver::apply_raw(raw.get(), &body) } else { None };
+    if let Some((text, saved)) = shorter {
+        if let Ok(shorter_body) = serde_json::from_str(&text) {
+            opts.saved_chars = Some(saved);
+            return (text, shorter_body);
+        }
+    }
+    opts.saved_chars = Some(0);
+    (Box::<str>::from(raw).into_string(), body)
+}
+
 /// Anthropic-native `/v1/messages` endpoint (used by Claude Code CLI and Anthropic SDKs).
-pub async fn handle_anthropic_messages(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(payload): Json<Value>) -> Response {
+pub async fn handle_anthropic_messages(
+    State(engine): State<GatewayEngine>,
+    headers: HeaderMap,
+    Json(raw): Json<Box<RawValue>>,
+) -> Response {
     let key = match resolve_virtual_key(&engine, &headers) {
         Ok(k) => k,
         Err(e) => return e.into_response(),
     };
-    let opts = chat_options_from_headers(&headers, key.as_ref());
-
-    let requested_model = payload.get("model").and_then(|m| m.as_str()).unwrap_or("auto").to_string();
-    let mut oa_payload = anthropic_to_openai(&payload);
-    // Resolve bare Anthropic model names (e.g. "claude-sonnet-4-5") to a connected Claude/Anthropic provider or "auto".
-    if !requested_model.contains('/') && requested_model != "auto" && !requested_model.starts_with("auto+") {
-        let (base, suffix) = requested_model.split_once('+').map(|(b, s)| (b, Some(s))).unwrap_or((&requested_model, None));
-        let has_claude_oauth = engine.store.list_accounts().iter().any(|a| a.provider == "claude" && a.enabled);
-        let has_anthropic_key = engine.store.get_provider_key("anthropic").is_some();
-        let resolved_base = if base.starts_with("claude") && has_claude_oauth {
-            format!("claude/{base}")
-        } else if base.starts_with("claude") && has_anthropic_key {
-            format!("anthropic/{base}")
-        } else {
-            "auto".to_string()
-        };
-        oa_payload["model"] = json!(match suffix {
-            Some(s) => format!("{resolved_base}+{s}"),
-            None => resolved_base,
-        });
+    let mut opts = chat_options_from_headers(&headers, key.as_ref());
+    let (raw, payload) = shorten_outputs(&engine, raw, &mut opts);
+    let requested_model = payload["model"].as_str().unwrap_or("auto").to_string();
+    let model = with_claude_provider(&engine, &requested_model);
+    let request = (raw.as_str(), &payload, model.as_str());
+    if let Some(resp) = native_messages(&engine, &headers, key.as_ref(), request, &mut opts, false).await {
+        return resp;
     }
+    let mut oa_payload = anthropic_to_openai(&payload);
+    oa_payload["model"] = json!(model);
 
     match engine.chat_completions_with_options(key, oa_payload, opts).await {
         Ok(ChatReply::Stream(frames)) => {
@@ -366,12 +437,24 @@ pub async fn handle_anthropic_messages(State(engine): State<GatewayEngine>, head
             resp
         }
         Ok(ChatReply::Json(v)) => Json(openai_completion_to_anthropic(&v, &requested_model)).into_response(),
-        Err(e) => {
-            let msg = e.message();
-            let err_body = json!({ "type": "error", "error": { "type": "api_error", "message": msg } });
-            (StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_GATEWAY), Json(err_body)).into_response()
-        }
+        Err(e) => anthropic_error(&e),
     }
+}
+
+/// `/v1/messages/count_tokens`, for Claude targets only. Claude Code estimates when it gets an error.
+pub async fn handle_count_tokens(State(engine): State<GatewayEngine>, headers: HeaderMap, Json(raw): Json<Box<RawValue>>) -> Response {
+    let key = match resolve_virtual_key(&engine, &headers) {
+        Ok(k) => k,
+        Err(e) => return e.into_response(),
+    };
+    let mut opts = chat_options_from_headers(&headers, key.as_ref());
+    let (raw, payload) = shorten_outputs(&engine, raw, &mut opts);
+    let model = with_claude_provider(&engine, payload["model"].as_str().unwrap_or("auto"));
+    let request = (raw.as_str(), &payload, model.as_str());
+    // Always Some: counting is never translated.
+    native_messages(&engine, &headers, key.as_ref(), request, &mut opts, true)
+        .await
+        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
 }
 
 /// OpenAI Responses API (`/v1/responses`) handler.

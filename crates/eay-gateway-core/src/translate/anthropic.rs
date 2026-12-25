@@ -67,11 +67,28 @@ pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 /// since. The gateway changes those itself (memory, skills), so ask Claude to drop such blocks instead.
 /// Returns whether the request now needs `THINKING_BINDING_BETA`. Only for Anthropic's own API.
 pub fn drop_stale_thinking(out: &mut Value) -> bool {
-    let needed = out["thinking"]["type"] == "adaptive" && replays_thinking(out);
+    let needed = needs_thinking_binding(out);
     if needed {
-        out["thinking"]["block_binding"] = json!({ "prefix_mismatch_behavior": "drop_block" });
+        bind_thinking(&mut out["thinking"]);
     }
     needed
+}
+
+pub fn needs_thinking_binding(body: &Value) -> bool {
+    body["thinking"]["type"] == "adaptive" && body["thinking"]["block_binding"].is_null() && replays_thinking(body)
+}
+
+pub fn bind_thinking(thinking: &mut Value) {
+    thinking["block_binding"] = json!({ "prefix_mismatch_behavior": "drop_block" });
+}
+
+/// Whether `model` takes the thinking and sampling fields of a body written for another Claude model.
+pub fn accepts_as_is(body: &Value, model: &str) -> bool {
+    if thinks_adaptively(model) {
+        body["thinking"]["type"] != "enabled" && ["temperature", "top_p", "top_k"].iter().all(|f| body[*f].is_null())
+    } else {
+        body["thinking"]["type"] != "adaptive" && body["output_config"].is_null()
+    }
 }
 
 pub fn openai_to_anthropic(body: &Value, model: &str) -> Value {

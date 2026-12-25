@@ -41,11 +41,35 @@ requires for tool use with thinking. Session memory stores answers, not reasonin
 
 ### `POST /v1/messages`
 
-Anthropic-native Messages endpoint (used by Claude Code CLI and Anthropic SDKs). Translates requests (`system`, `messages` with text/images/PDFs/`tool_use`/`tool_result`, `tools`, `stream`) and returns Anthropic-format JSON or SSE (`message_start`, `content_block_delta`, `message_stop`). Bare Claude model ids automatically resolve to your connected `claude` OAuth or `anthropic` provider (or fall back to `auto`). `thinking` (Claude Code's "think hard") works with every provider; see [Thinking and reasoning effort](#thinking-and-reasoning-effort). Also served at `/gateway/v1/messages`.
+Anthropic-native Messages endpoint (used by Claude Code CLI and Anthropic SDKs). Requests that end up at Claude are [passed through](#claude-pass-through); for every other provider the gateway translates them (`system`, `messages` with text/images/PDFs/`tool_use`/`tool_result`, `tools`, `stream`) and returns Anthropic-format JSON or SSE (`message_start`, `content_block_delta`, `message_stop`). Bare Claude model ids automatically resolve to your connected `claude` OAuth or `anthropic` provider (or fall back to `auto`). `thinking` (Claude Code's "think hard") works with every provider; see [Thinking and reasoning effort](#thinking-and-reasoning-effort). Also served at `/gateway/v1/messages`.
 
-Prompt caching: `cache_control` markers (with `ttl`) are passed on to Claude upstreams. A request without
-any gets breakpoints on its tools, system prompt, previous turn and latest turn. Other upstreams never
-receive the field.
+Prompt caching: `cache_control` markers (with `ttl`) are passed on to Claude upstreams. A translated request
+without any gets breakpoints on its tools, system prompt, previous turn and latest turn; a passed-through one
+stays as the client wrote it. Other upstreams never receive the field.
+
+#### Claude pass-through
+
+When the request goes to a Claude subscription or an Anthropic API key, the body is sent as the client wrote
+it and the answer comes back unchanged, so server tools, `tool_choice`, `metadata`, new fields and new event
+types all work. The gateway only sets the model id, swaps the credentials, adds the `anthropic-beta` values
+the login needs to the client's own, and lets Claude drop replayed `thinking` blocks that no longer match.
+Account choice, failover (until the first byte), cooldowns, key limits and usage work as for other requests.
+If every attempt fails at Claude, the last error keeps its status, `error.type`, `retry-after` and `request-id`.
+
+A request is translated instead when:
+
+- another provider is next in line, for example as a fallback of `auto`;
+- the gateway has to change the body: an `agent/` model, skills, MCP servers, a session, project or team, web
+  search or deep research, `x-eay-redact`, `x-eay-max-context-chars`, a virtual key with a project, skills or a tool
+  policy, or a chat without tools that asks for a picture or document;
+- it goes to a Claude subscription and its system prompt is not the one of Claude Code. Claude Code's
+  `claude -p` and the Agent SDK can send another prompt; use an Anthropic API key to pass those through.
+
+### `POST /v1/messages/count_tokens`
+
+Counts the input tokens of a Messages request with Claude. It needs a Claude subscription or Anthropic API key
+and returns `404` without one. Counting is not recorded as usage. Also served at
+`/gateway/v1/messages/count_tokens`.
 
 ### `POST /v1/responses`
 
@@ -107,6 +131,7 @@ Answer: `{ "provider", "url", "title", "format", "content" }`. Also served at `/
 | `x-eay-run-id` | Your own id for this request (≤64 chars, `[A-Za-z0-9_-]`), so you can follow it on `/gateway/events` |
 | `x-eay-max-context-chars` | Trim older non-system messages when total characters exceed this limit |
 | `x-eay-redact` | Set to `true` or `1` to redact common API keys/tokens in messages and in the results of gateway-run tools (subagents included) before forwarding upstream. System prompts are not masked |
+| `x-eay-token-saver` | `true` or `false`: shorten command output in tool results for this request, whatever the gateway setting says. See [Token saver](/configuration#token-saver) |
 | `x-eay-mcp` | Comma-separated external MCP server names (or `*` for all enabled) to attach and execute MCP tools automatically. Needs [admin access](#admin-callers-on-v1) |
 | `x-eay-web-search` | Set to `true` or `1` to attach built-in `eay_web` (`web_search` & `web_fetch`) tools and current-date context for live web & deep search |
 
@@ -220,7 +245,7 @@ provider id.
 | | |
 |---|---|
 | `GET /gateway/settings` | `settings` + `auto_order` |
-| `POST /gateway/settings` | Any of `routing_strategy`, `fallback_order`, `provider_priority`, `auto_models_per_provider`, `cooldown_secs`, `gemini_oauth_client_id`, `gemini_oauth_client_secret`, `clear_gemini_secret`. Unknown values are **400** |
+| `POST /gateway/settings` | Any of `routing_strategy`, `fallback_order`, `provider_priority`, `auto_models_per_provider`, `cooldown_secs`, `token_saver`, `gemini_oauth_client_id`, `gemini_oauth_client_secret`, `clear_gemini_secret`. Unknown values are **400** |
 | `GET /gateway/combos` | `{"combos":{"coding":["cx/gpt-6.2-sol","cc/auto"]}}` |
 | `POST /gateway/combos` | `{"name":"coding","targets":[…]}` |
 | `PUT /gateway/combos/:name` | `{"targets":[…]}` |
@@ -253,7 +278,7 @@ selects the requests with no known app.
 
 | Field | Meaning |
 |---|---|
-| `days` | One object per local day that had traffic: `date` (`YYYY-MM-DD`), `requests`, `input`, `output`, `cached`, `cost` |
+| `days` | One object per local day that had traffic: `date` (`YYYY-MM-DD`), `requests`, `input`, `output`, `cached`, `cost`, `saved_estimate` (input tokens the [token saver](/configuration#token-saver) left out of successful requests, at four characters a token) |
 | `models` | Up to 12 model/provider pairs in that range, busiest first: `model`, `provider`, `tokens` (input + output), `cost` |
 | `top_models` | Same shape as `models`, but today only, up to 8 |
 | `recent` | The last 20 rows of the whole log, not cut by `days`: `ts` (unix seconds), `model`, `provider`, `input`, `output`, `ok` (`status_code` below 400), `cost` |
@@ -296,6 +321,7 @@ provider limits work on [virtual keys](#virtual-keys), never on the app name.
 | `status_code` | |
 | `error` | Upstream body on failure, otherwise null |
 | `streaming` | Whether the response was a stream |
+| `saved_chars` | Characters the [token saver](/configuration#token-saver) left out of the request |
 
 Cached tokens and the estimated cost are stored on the row and returned by analytics. This list
 does not include them.

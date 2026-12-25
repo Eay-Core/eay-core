@@ -234,6 +234,7 @@ mod virtual_keys {
             source: None,
             app: None,
             cortex: None,
+            saved_chars: 0,
         });
         assert_eq!(s.key_requests_since(&rec.id, now() - 60.0), 1);
     }
@@ -320,6 +321,7 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            saved_chars: 0,
         });
     }
 
@@ -383,6 +385,7 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            saved_chars: 0,
         });
         assert_eq!(s.analytics(Some(1), 0, None)["days"][0]["cost"], 2.0);
     }
@@ -411,6 +414,7 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            saved_chars: 0,
         });
         assert_eq!(s.analytics(Some(1), 0, None)["days"][0]["cached"], 6);
     }
@@ -444,6 +448,7 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            saved_chars: 0,
         });
     }
 
@@ -501,6 +506,7 @@ mod analytics {
             source: None,
             app,
             cortex: None,
+            saved_chars: 0,
         });
     }
 
@@ -586,6 +592,7 @@ mod stats {
             source: None,
             app: None,
             cortex: None,
+            saved_chars: 0,
         });
     }
 

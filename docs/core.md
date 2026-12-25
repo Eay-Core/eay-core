@@ -176,7 +176,7 @@ let store = GatewayStore::new(dir)?;  // Clone-able; holds Arc<Mutex<Connection>
 
 `GatewaySettings`: `routing_strategy` (`priority` \| `round_robin` \| `fill_first`), `fallback_order`
 (`model_first` \| `account_first`), `provider_priority`, `auto_models_per_provider` (2),
-`cooldown_secs` (60), Gemini OAuth client.
+`cooldown_secs` (60), `token_saver` (off), Gemini OAuth client.
 
 Read queries log errors and return empty results instead of panicking. Migrations are additive
 (`ALTER TABLE … ADD COLUMN`), so older databases upgrade in place. Table layout:

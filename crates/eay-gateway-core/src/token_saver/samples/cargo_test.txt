@@ -1,0 +1,26 @@
+   Compiling shop v0.1.0 (/home/me/shop)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.25s
+     Running unittests src/lib.rs (target/debug/deps/shop-b5cc459b17621223)
+
+running 12 tests
+test cart::tests::total_of_4_items ... ok
+test cart::tests::total_of_11_items ... ok
+test cart::tests::total_of_5_items ... ok
+test cart::tests::total_of_10_items ... ok
+test cart::tests::total_of_2_items ... ok
+test cart::tests::total_of_12_items ... ok
+test cart::tests::total_of_1_items ... ok
+test cart::tests::total_of_3_items ... ok
+test cart::tests::total_of_6_items ... ok
+test cart::tests::total_of_7_items ... ok
+test cart::tests::total_of_8_items ... ok
+test cart::tests::total_of_9_items ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests shop
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

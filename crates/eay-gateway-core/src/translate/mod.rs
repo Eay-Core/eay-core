@@ -9,8 +9,8 @@ mod sse;
 mod tests;
 
 pub use anthropic::{
-    anthropic_to_openai, drop_stale_thinking, openai_completion_to_anthropic, openai_to_anthropic, openai_to_claude_oauth,
-    OpenAiToAnthropicSse, CLAUDE_CODE_SYSTEM, THINKING_BINDING_BETA,
+    accepts_as_is, anthropic_to_openai, bind_thinking, drop_stale_thinking, needs_thinking_binding, openai_completion_to_anthropic,
+    openai_to_anthropic, openai_to_claude_oauth, OpenAiToAnthropicSse, CLAUDE_CODE_SYSTEM, THINKING_BINDING_BETA,
 };
 pub use codex::{openai_completion_to_responses, openai_to_codex, responses_to_openai, CodexStreamTranslator, OpenAiToResponsesSse};
 pub use commandcode::openai_to_commandcode;

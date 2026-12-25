@@ -1,7 +1,7 @@
 use super::*;
 
 /// Extracts lowercased text from the latest user message for lightweight tool-gating heuristics.
-pub(super) fn latest_user_text(body: &Value) -> String {
+pub(in crate::engine) fn latest_user_text(body: &Value) -> String {
     body.get("messages")
         .and_then(|m| m.as_array())
         .into_iter()
@@ -74,7 +74,7 @@ pub(super) fn wants_task_tools(user_text: &str, body: &Value, source: Option<&st
     KEYWORDS.iter().any(|kw| user_text.contains(kw))
 }
 
-pub(super) fn wants_media_tools(user_text: &str, body: &Value) -> bool {
+pub(in crate::engine) fn wants_media_tools(user_text: &str, body: &Value) -> bool {
     if messages_used_tool_prefix(body, "mcp__eay_media__") {
         return true;
     }
