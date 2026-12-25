@@ -30,7 +30,8 @@ base_url = "https://corp.example/v1"
 command = "docs-mcp"
 "#;
 
-struct Home(tempfile::TempDir, Dirs);
+/// The folder is deleted with its first field, which only the Unix tests read.
+struct Home(#[allow(dead_code)] tempfile::TempDir, Dirs);
 
 impl Home {
     fn new(claude: Option<&str>, codex: Option<&str>) -> Self {
