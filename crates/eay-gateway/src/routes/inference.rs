@@ -87,6 +87,8 @@ pub(super) fn resolve_app(headers: &HeaderMap, key: Option<&VirtualKeyRecord>) -
             Some("claude-code")
         } else if ua.starts_with("codex") {
             Some("codex")
+        } else if ua.starts_with("antigravity/") {
+            Some("antigravity")
         } else if ua.contains("cursor/") {
             Some("cursor")
         } else {
@@ -423,6 +425,7 @@ pub fn gateway_capabilities() -> Value {
         "agents": true,
         "skills": true,
         "battles": true,
+        "tool_connect": true,
     })
 }
 
@@ -478,6 +481,8 @@ mod tests {
         assert_eq!(app(&all[1..], Some("ci")).as_deref(), Some("eay-battle"));
         assert_eq!(app(&all[2..], Some("ci")).as_deref(), Some("ci"));
         assert_eq!(app(&all[2..], None).as_deref(), Some("claude-code"));
+        let agy = ("user-agent", "antigravity/cli/1.6.4 (aidev_client; auth_method=gateway)");
+        assert_eq!(app(&[agy], None).as_deref(), Some("antigravity"));
         assert_eq!(app(&[], None), None);
     }
 

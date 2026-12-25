@@ -15,6 +15,7 @@
 | `--wait` | | off | While another gateway uses the data folder, wait for it to stop, then start. Login items use this |
 | `-V`, `--version` | | | Print the version |
 | `service install\|uninstall\|status` | | | Start at login (see [Getting started](getting-started.md#start-at-login)) |
+| `connect [TOOL]`, `disconnect <TOOL>` | | | Use the gateway in Claude Code, Codex CLI or Antigravity, or undo it (see [Integrations](integrations.md#coding-tools)) |
 | `update` | | | Replace this binary with the latest signed release (see [Updating](#updating)) |
 | `-h`, `--help` | | | |
 

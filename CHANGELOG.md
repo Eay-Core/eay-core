@@ -4,6 +4,9 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Added
+- **`eay-gateway connect`** points Claude Code, Codex CLI or Antigravity at the gateway with one command, and `eay-gateway disconnect` puts their previous settings back. Only the needed settings change; comments and everything else in the config files stay. Apps can do the same through `/gateway/integrations/tools` ([#121](https://github.com/Eay-Core/eay-core/issues/121)).
+
 ## [0.20.2] - 2026-12-24
 
 ### Fixed

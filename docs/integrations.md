@@ -18,11 +18,34 @@ a [virtual key](api.md#virtual-keys) (`gw-sk-…`) and use that.
 
 ## Coding tools
 
+Claude Code, Codex CLI and Antigravity are connected with one command, on macOS, Windows and Linux:
+
+```sh
+eay-gateway connect                 # list the tools and their state
+eay-gateway connect claude-code
+eay-gateway connect codex --key gw-sk-…
+eay-gateway connect antigravity
+eay-gateway disconnect claude-code  # put the previous settings back
+```
+
+- Only the settings listed below are changed; the rest of the file stays, including comments in TOML.
+- The previous values are kept next to the config file (`settings.eay-backup.json`,
+  `config.eay-backup.json`) until you disconnect.
+- Without `--key` the gateway sees an anonymous local caller. Connecting again without it keeps the key
+  you gave before.
+- If you edited one of the settings after connecting, `disconnect` stops and names it. `--force`
+  restores the old value anyway.
+- `--url` sets another address than `http://127.0.0.1:20129`.
+- `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are respected, if they are set where the command (or the gateway,
+  for the [routes](api.md#coding-tools)) runs.
+
 ### Claude Code
+
+`connect` sets these in the `env` block of `~/.claude/settings.json`. To do it for one shell only:
 
 ```sh
 export ANTHROPIC_BASE_URL=http://127.0.0.1:20129
-export ANTHROPIC_API_KEY=gw-sk-…   # or any value locally
+export ANTHROPIC_AUTH_TOKEN=gw-sk-…   # or any value locally
 claude
 ```
 
@@ -35,7 +58,9 @@ whichever provider answers.
 
 ### Codex CLI
 
-`~/.codex/config.toml`:
+`connect` writes this to `~/.codex/config.toml`, with your key as `experimental_bearer_token` if you
+give one. A `model` that is already a gateway id, such as `cc/claude-sonnet-5-5`, stays. By hand, the key
+can also come from a variable:
 
 ```toml
 model = "auto"
@@ -47,6 +72,24 @@ base_url = "http://127.0.0.1:20129/v1"
 wire_api = "responses"
 env_key = "EAY_GATEWAY_KEY"   # export EAY_GATEWAY_KEY=gw-sk-… (any value locally)
 ```
+
+### Antigravity
+
+`connect` turns on Antigravity's own gateway mode in `~/.gemini/config/config.json`; no certificate or
+change to the hosts file is needed:
+
+```json
+{ "gateway": { "enabled": true, "url": "http://127.0.0.1:20129", "wireProtocol": "openai", "apiKey": "any value locally" } }
+```
+
+- Antigravity then lists the gateway's models instead of its own, and its requests count as usage of the
+  app `antigravity`. Its Google login is not used in this mode; `disconnect` brings it back.
+- To spread its work over several Google accounts, log each of them in at the gateway as provider
+  `antigravity` and pick an `ag/…` model. When one runs out of quota, the next one answers.
+- Checked with the Antigravity CLI 1.6.4 (`agy`), in the terminal and with the panel that Antigravity IDE
+  2.10.0 shows (the IDE runs `~/.gemini/bin/agy`). Google names 1.2.15 as the first CLI version with this
+  mode. The separate Antigravity app needs 2.15.0 and was not tried.
+- Google meant this mode for company gateways. Sharing work between personal accounts may break its terms.
 
 ### Cursor
 

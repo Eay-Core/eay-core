@@ -18,7 +18,8 @@ sha2 = "0.10"
 # Zed signs in by encrypting its token to a keypair we generate.
 rsa = { version = "0.9", features = ["getrandom"] }
 serde.workspace = true
-serde_json.workspace = true
+# raw_value: parts of a user's config that are not ours are written back as the text they were.
+serde_json = { workspace = true, features = ["raw_value"] }
 # rustls instead of the system OpenSSL, so Linux builds are static and run on any distro.
 # Native roots honour certificates the user installed (corporate proxies); webpki roots are the
 # fallback when the system has none (minimal containers).
@@ -40,6 +41,10 @@ bytes = "1"
 portable-pty = "0.9"
 eay-codemap.workspace = true
 ignore = "0.4"
+# Edits the config of coding tools and keeps the comments in it (connect.rs).
+toml_edit = "0.25"
+# Already in the tree through toml_edit and h2.
+indexmap = { version = "2", features = ["serde"] }
 
 [target.'cfg(unix)'.dependencies]
 # Already in the tree through portable-pty; stops a command's whole process group without unsafe code.
