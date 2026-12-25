@@ -92,16 +92,17 @@ enum Auth<'a> {
     Key(&'a str, &'a str),
 }
 
+/// How the prompt of `claude -p` and the Agent SDK starts, unless they extend Claude Code's own.
+const AGENT_SDK_SYSTEM: &str = "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+
 /// Claude Code puts a billing line in front of its prompt; the Agent SDK variant ends differently.
 fn is_claude_code(system: &Value) -> bool {
-    let prompt = CLAUDE_CODE_SYSTEM.trim_end_matches('.');
+    let known = |t: &str| t.starts_with(CLAUDE_CODE_SYSTEM.trim_end_matches('.')) || t.starts_with(AGENT_SDK_SYSTEM);
     match system {
-        Value::String(s) => s.starts_with(prompt),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| b["text"].as_str())
-            .find(|t| !t.starts_with("x-anthropic-billing-header:"))
-            .is_some_and(|t| t.starts_with(prompt)),
+        Value::String(s) => known(s),
+        Value::Array(blocks) => {
+            blocks.iter().filter_map(|b| b["text"].as_str()).find(|t| !t.starts_with("x-anthropic-billing-header:")).is_some_and(known)
+        }
         _ => false,
     }
 }
@@ -385,7 +386,9 @@ mod tests {
             (json!(format!("{CLAUDE_CODE_SYSTEM} More.")), true),
             (json!([{ "text": "x-anthropic-billing-header: cc_version=2;" }, { "text": CLAUDE_CODE_SYSTEM }]), true),
             (json!([{ "text": "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK." }]), true),
+            (json!([{ "text": "x-anthropic-billing-header: cc_version=2;" }, { "text": AGENT_SDK_SYSTEM }, { "text": "Hi." }]), true),
             (json!([{ "text": "Be brief." }, { "text": CLAUDE_CODE_SYSTEM }]), false),
+            (json!([{ "text": "Be brief." }, { "text": AGENT_SDK_SYSTEM }]), false),
             (Value::Null, false),
         ];
         for (system, fits) in cases {

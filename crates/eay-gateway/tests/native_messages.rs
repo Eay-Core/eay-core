@@ -25,7 +25,7 @@ const ANSWER: &str = concat!(
     ": keep-alive\n\n",
     "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"s1\",\"name\":\"web_search\"}}\n\n",
     "event: brand_new\ndata: {\"type\":\"brand_new\",\"text\":\"h\u{e9}\"}\n\n",
-    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"},\"usage\":{\"output_tokens\":7}}\n\n",
+    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"},\"safeguard_results\":[{\"type\":\"dangerous_tool_use\"}],\"usage\":{\"output_tokens\":7}}\n\n",
     "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
 );
 
@@ -120,6 +120,7 @@ fn request(model: &str, stream: bool) -> Value {
     json!({
         "model": model, "max_tokens": 100, "stream": stream,
         "metadata": { "user_id": "u" }, "stop_sequences": ["X"], "top_k": 3, "from_the_future": { "z": 1, "a": [null] },
+        "safeguards": [{ "type": "dangerous_tool_use", "classifier_context": { "v": 1 } }],
         "tool_choice": { "type": "tool", "name": "web_search" },
         "tools": [{ "type": "web_search_20260209", "name": "web_search", "max_uses": 2 }],
         "messages": [{ "role": "user", "content": [{ "type": "text", "text": "hi", "citations": { "enabled": true } }] }]
