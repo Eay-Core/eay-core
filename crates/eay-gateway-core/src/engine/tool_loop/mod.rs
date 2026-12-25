@@ -242,16 +242,9 @@ impl GatewayEngine {
                 continue;
             }
             if mcp_calls.is_empty() {
-                if let (Some(pid), Some(on), Some(root), 0) = (usage_tags.project.as_deref(), usage_tags.cortex, project_root, opts.depth) {
-                    let core_tokens = if on {
-                        crate::cortex::estimate_tokens(&crate::cortex::render_core(
-                            std::path::Path::new(root),
-                            crate::cortex::load_settings(std::path::Path::new(root)).core_budget_tokens,
-                        )) as i64
-                    } else {
-                        0
-                    };
-                    self.store.record_cortex_run(pid, on, round as i64 + 1, file_reads, cortex_calls, core_tokens);
+                if let (Some(pid), Some(on), 0) = (usage_tags.project.as_deref(), usage_tags.cortex, opts.depth) {
+                    let core_tokens = prep.cortex_core_tokens as i64;
+                    self.store.record_cortex_run(run_id, pid, on, round as i64 + 1, file_reads, cortex_calls, core_tokens);
                 }
                 team.settle_json(&reply);
                 if let Some(sid) = session_key {
@@ -340,6 +333,7 @@ impl GatewayEngine {
                         opts.cortex_off,
                         opts.redact_secrets,
                         opts.app.as_deref(),
+                        usage_tags.run.as_deref(),
                     );
                     runs.push(async move { (call_id.clone(), fut.await) });
                 }

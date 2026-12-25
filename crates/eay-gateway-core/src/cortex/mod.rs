@@ -12,7 +12,7 @@ mod summaries;
 mod tools;
 
 pub use self::core::{
-    estimate_tokens, get, load_settings, render_core, search, top_hotspots, update_settings, CortexSettings, SearchHit,
+    estimate_tokens, get, knowledge_changes, load_settings, render_core, search, top_hotspots, update_settings, CortexSettings, SearchHit,
     DEFAULT_CORE_BUDGET_TOKENS, SETTINGS_FILE,
 };
 pub use eay_codemap::{extract_symbols, language_for, Lang, Symbol};

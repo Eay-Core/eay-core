@@ -24,6 +24,23 @@ pub(super) struct PreparedChat {
     pub(super) usage_tags: UsageTags,
     /// Cortex is active for this run: the Core was injected and `cortex_*` tools are offered.
     pub(super) cortex_active: bool,
+    /// Size of the injected Core.
+    pub(super) cortex_core_tokens: usize,
+    /// Knowledge that changed since the session's Core was rendered, for the newest message.
+    pub(super) cortex_note: Option<String>,
+}
+
+/// A Core unused for this long is rendered again: no provider keeps a prompt cache longer.
+const SESSION_CORE_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// The Core a session started with. It sits in the first system message, so replacing it in the middle
+/// of a session loses the provider's prompt cache for the whole history.
+/// shortcut: kept in memory, so a gateway restart renders it again; store it with the session if that gets common.
+pub(super) struct SessionCore {
+    settings: crate::cortex::CortexSettings,
+    core: String,
+    knowledge: Vec<crate::cortex::KnowledgeEntry>,
+    used: std::time::Instant,
 }
 
 impl GatewayEngine {
@@ -176,6 +193,7 @@ impl GatewayEngine {
             source: opts.source.clone(),
             app: opts.app.clone(),
             cortex: None,
+            run: None,
             saved_chars: opts.saved_chars.unwrap_or(0),
         };
         // The project's instructions come first, so an agent's personality and skills refine them.
@@ -183,16 +201,18 @@ impl GatewayEngine {
         let project_root = opts.project_root_override.clone().or_else(|| base_project_root.clone());
         // Cortex: refresh the Map (cheap, hash-based) and render the Core for the prompt.
         let cortex_core = match (&project_root, opts.cortex_off) {
-            (Some(root), false) => cortex_core_for(std::path::Path::new(root)),
+            (Some(root), false) => self.cortex_core_for(session_key.as_deref(), root),
             _ => None,
         };
+        let (cortex_core, cortex_note) = cortex_core.unzip();
+        let cortex_note = cortex_note.flatten();
         let cortex_active = cortex_core.is_some();
         usage_tags.cortex = project_root.as_ref().map(|_| cortex_active);
         let project_text = project.as_ref().map(|p| {
             let mut text = p.instructions.trim().to_string();
             if let Some(root) = &project_root {
                 let cortex_hint = if cortex_active {
-                    " Check Project Cortex (below) and the cortex tool before list_dir, find_files, read_file or grep."
+                    " Project Cortex (below) is a partial overview: look up what it does not name with the cortex tool, before list_dir, find_files, read_file or grep."
                 } else {
                     ""
                 };
@@ -275,27 +295,60 @@ impl GatewayEngine {
             team_members,
             usage_tags,
             cortex_active,
+            cortex_core_tokens: cortex_core.as_deref().map_or(0, crate::cortex::estimate_tokens),
+            cortex_note,
         })
+    }
+
+    /// Refreshes the Map and returns the Core with the Knowledge that changed since it was rendered, or
+    /// `None` when Cortex is disabled, the project is below `min_files`, or the folder cannot be indexed
+    /// (the run then behaves exactly as without Cortex). A session keeps its first Core until the
+    /// Cortex settings change.
+    fn cortex_core_for(&self, session: Option<&str>, folder: &str) -> Option<(String, Option<String>)> {
+        let root = std::path::Path::new(folder);
+        let settings = crate::cortex::load_settings(root);
+        if !settings.enabled {
+            return None;
+        }
+        // The Map stays fresh for the Cortex tab even when the project is too small to inject it.
+        let files = match crate::cortex::refresh_map(root) {
+            Ok((map, _)) => map.files.len(),
+            Err(e) => {
+                tracing::warn!("cortex map refresh failed for {}: {e}", root.display());
+                return None;
+            }
+        };
+        let slot = session.map(|s| (s.to_string(), folder.to_string()));
+        if let Some(slot) = &slot {
+            let mut cores = self.cortex_cores.lock();
+            cores.retain(|_, c| c.used.elapsed() < SESSION_CORE_TTL);
+            if let Some(first) = cores.get_mut(slot).filter(|c| c.settings == settings) {
+                first.used = std::time::Instant::now();
+                let (core, before) = (first.core.clone(), first.knowledge.clone());
+                drop(cores);
+                let note = crate::cortex::knowledge_changes(&before, &crate::cortex::list_knowledge(root));
+                return Some((core, note));
+            }
+        }
+        if files < settings.min_files {
+            return None;
+        }
+        let core = crate::cortex::render_core(root, settings.core_budget_tokens);
+        if let Some(slot) = slot {
+            let knowledge = crate::cortex::list_knowledge(root);
+            let first = SessionCore { settings, core: core.clone(), knowledge, used: std::time::Instant::now() };
+            self.cortex_cores.lock().insert(slot, first);
+        }
+        Some((core, None))
     }
 }
 
-/// Refreshes the Map and renders the Core, or `None` when Cortex is disabled, the project is below
-/// `min_files`, or the folder cannot be indexed (the run then behaves exactly as without Cortex).
-fn cortex_core_for(root: &std::path::Path) -> Option<String> {
-    let settings = crate::cortex::load_settings(root);
-    if !settings.enabled {
-        return None;
+/// Adds `note` to the newest user message, the only place where new text leaves the cached prompt alone.
+pub(super) fn add_to_newest_user_message(body: &mut Value, note: &str) {
+    let newest = body["messages"].as_array_mut().and_then(|msgs| msgs.iter_mut().rfind(|m| m["role"] == "user"));
+    match newest.map(|m| &mut m["content"]) {
+        Some(Value::String(text)) => text.push_str(&format!("\n\n{note}")),
+        Some(Value::Array(parts)) => parts.push(json!({ "type": "text", "text": note })),
+        _ => {}
     }
-    // The Map stays fresh for the Cortex tab even when the project is too small to inject it.
-    let files = match crate::cortex::refresh_map(root) {
-        Ok((map, _)) => map.files.len(),
-        Err(e) => {
-            tracing::warn!("cortex map refresh failed for {}: {e}", root.display());
-            return None;
-        }
-    };
-    if files < settings.min_files {
-        return None;
-    }
-    Some(crate::cortex::render_core(root, settings.core_budget_tokens))
 }

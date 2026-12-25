@@ -8,7 +8,7 @@ use eay_codemap::{extract_symbols, language_for, ImportResolver, Lang, Symbol};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const MAP_FILE: &str = "map.json";
 pub const MAP_VERSION: u32 = 2;
@@ -93,6 +93,25 @@ fn target_tokens(paths: &HashSet<String>) -> Vec<String> {
     tokens.into_iter().collect()
 }
 
+/// The shared git folder of a linked worktree; `None` for anything else, submodules included.
+fn common_git_dir(dir: &Path) -> Option<PathBuf> {
+    let link = std::fs::read_to_string(dir.join(".git")).ok()?;
+    let git_dir = dir.join(link.trim().strip_prefix("gitdir:")?.trim());
+    let common = std::fs::read_to_string(git_dir.join("commondir")).ok()?;
+    git_dir.join(common.trim()).canonicalize().ok()
+}
+
+/// True for a linked worktree whose files the Map already has: its main checkout is inside `root`, or
+/// `root` is a worktree of the same repository. A worktree that is the only checkout (its main
+/// repository is bare or elsewhere) stays in the Map.
+fn copies_indexed_repo(dir: &Path, root: &Path, own_repo: Option<&Path>) -> bool {
+    let Some(common) = common_git_dir(dir) else { return false };
+    own_repo == Some(common.as_path())
+        || (common.starts_with(root)
+            && common.file_name().is_some_and(|n| n == ".git")
+            && !std::fs::read_to_string(common.join("config")).is_ok_and(|c| c.contains("bare = true")))
+}
+
 /// Walks `root` (respecting `.gitignore` and the usual build folders), re-parses only files whose
 /// hash changed since the saved Map, re-resolves imports only for changed files and files whose
 /// targets were added or removed, and writes `map.json` back when anything changed.
@@ -104,15 +123,22 @@ pub fn refresh_map(root: &Path) -> Result<(CortexMap, RefreshStats), String> {
     let mut changed_sources: HashMap<String, (Lang, String)> = HashMap::new();
     let mut changed_paths: HashSet<String> = HashSet::new();
 
+    let project = root.clone();
+    let own_repo = common_git_dir(&root);
     let walker = ignore::WalkBuilder::new(&root)
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
         .git_exclude(true)
         .require_git(false)
-        .filter_entry(|e| {
+        .filter_entry(move |e| {
+            if !e.file_type().is_some_and(|t| t.is_dir()) {
+                return true;
+            }
             let name = e.file_name().to_string_lossy();
-            !(e.file_type().is_some_and(|t| t.is_dir()) && (crate::workspace::is_skipped_dir(&name) || name == ".eay"))
+            !(crate::workspace::is_skipped_dir(&name)
+                || name == ".eay"
+                || (e.depth() > 0 && copies_indexed_repo(e.path(), &project, own_repo.as_deref())))
         })
         .build();
 
@@ -272,6 +298,52 @@ mod tests {
         let (map, stats) = refresh_map(dir.path()).unwrap();
         assert_eq!((stats.parsed, stats.removed), (1, 1));
         assert!(map.files["src/lib.rs"].symbols.iter().any(|s| s.name == "delta"));
+    }
+
+    /// Writes the files git keeps for a linked worktree at `tree` of the repository at `git_dir`.
+    fn link_worktree(git_dir: &Path, tree: &Path) {
+        let admin = git_dir.join("worktrees/wt");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(tree).unwrap();
+        fs::write(admin.join("commondir"), "../..\n").unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        fs::write(tree.join("copy.rs"), "pub fn copied() {}\n").unwrap();
+    }
+
+    fn indexed(root: &Path) -> Vec<String> {
+        refresh_map(root).unwrap().0.files.into_keys().filter(|p| p.ends_with(".rs")).collect()
+    }
+
+    #[test]
+    fn nested_worktrees_of_an_indexed_repo_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::create_dir_all(r.join("app/.git")).unwrap();
+        fs::write(r.join("app/main.rs"), "fn main() {}\n").unwrap();
+        link_worktree(&r.join("app/.git"), &r.join(".claude/worktrees/wt"));
+        // A submodule also has a `.git` file, but it is not a copy.
+        fs::create_dir_all(r.join("app/.git/modules/worktrees/lib")).unwrap();
+        fs::create_dir_all(r.join("app/worktrees/lib")).unwrap();
+        fs::write(r.join("app/worktrees/lib/.git"), "gitdir: ../../.git/modules/worktrees/lib\n").unwrap();
+        fs::write(r.join("app/worktrees/lib/lib.rs"), "pub fn lib() {}\n").unwrap();
+        assert_eq!(indexed(r), ["app/main.rs", "app/worktrees/lib/lib.rs"]);
+        // Opened as its own project, the worktree is indexed.
+        assert_eq!(indexed(&r.join(".claude/worktrees/wt")), ["copy.rs"]);
+    }
+
+    #[test]
+    fn worktrees_without_an_indexed_main_checkout_are_kept() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        fs::create_dir_all(elsewhere.path().join(".git")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        link_worktree(&elsewhere.path().join(".git"), &dir.path().join("feature"));
+        assert_eq!(indexed(dir.path()), ["feature/copy.rs"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join(".git")).unwrap();
+        fs::write(dir.path().join(".git/config"), "[core]\n\tbare = true\n").unwrap();
+        link_worktree(&dir.path().join(".git"), &dir.path().join("main"));
+        assert_eq!(indexed(dir.path()), ["main/copy.rs"]);
     }
 
     #[test]

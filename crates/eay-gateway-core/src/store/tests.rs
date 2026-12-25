@@ -234,6 +234,7 @@ mod virtual_keys {
             source: None,
             app: None,
             cortex: None,
+            run: None,
             saved_chars: 0,
         });
         assert_eq!(s.key_requests_since(&rec.id, now() - 60.0), 1);
@@ -321,6 +322,7 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            run: None,
             saved_chars: 0,
         });
     }
@@ -385,6 +387,7 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            run: None,
             saved_chars: 0,
         });
         assert_eq!(s.analytics(Some(1), 0, None)["days"][0]["cost"], 2.0);
@@ -414,9 +417,60 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            run: None,
             saved_chars: 0,
         });
         assert_eq!(s.analytics(Some(1), 0, None)["days"][0]["cached"], 6);
+    }
+
+    #[test]
+    fn cortex_comparison_adds_up_whole_runs() {
+        let (s, _d) = store();
+        let request = |run: &str, cortex: bool, input_tokens: i64, cached_tokens: i64| {
+            s.record_usage(&UsageEntry {
+                key_id: None,
+                key_name: None,
+                provider: Some("claude"),
+                account_id: None,
+                model: Some("claude-sonnet-5-5"),
+                input_tokens,
+                output_tokens: 0,
+                cached_tokens,
+                cache_write_tokens: (0, 0),
+                duration_ms: 1,
+                status: "success",
+                status_code: 200,
+                error: None,
+                streaming: false,
+                agent: None,
+                team: None,
+                project: Some("p"),
+                source: None,
+                app: None,
+                cortex: Some(cortex),
+                run: Some(run),
+                saved_chars: 0,
+            });
+        };
+        // On: one large request. Off: three smaller ones, which cost more together.
+        request("on", true, 3_000, 1_000);
+        s.record_cortex_run("on", "p", true, 1, 0, 1, 900);
+        for _ in 0..3 {
+            request("off", false, 2_000, 0);
+        }
+        s.record_cortex_run("off", "p", false, 3, 5, 0, 0);
+        // Still running or cancelled: no run row, so it is not an average run.
+        request("open", false, 90_000, 0);
+
+        let cmp = s.cortex_comparison("p", 0.0);
+        let run = |side: &str| (cmp[side]["run_input_tokens"].as_f64(), cmp[side]["run_uncached_input_tokens"].as_f64());
+        assert_eq!(run("on"), (Some(3_000.0), Some(2_000.0)), "{cmp}");
+        assert_eq!(run("off"), (Some(6_000.0), Some(6_000.0)), "{cmp}");
+        assert_eq!((cmp["on"]["measured_runs"].as_i64(), cmp["off"]["measured_runs"].as_i64()), (Some(1), Some(1)));
+        assert_eq!(cmp["savings_pct"]["run_input_tokens"], 50.0);
+        assert_eq!(cmp["savings_pct"]["run_uncached_input_tokens"], 67.0);
+        assert!(cmp["savings_pct"]["run_cost"].as_f64().unwrap() > 60.0, "{cmp}");
+        assert!(cmp["on"]["avg_input_tokens"].is_number() && cmp["savings_pct"]["input_tokens"].is_number(), "older fields stay: {cmp}");
     }
 
     #[test]
@@ -448,6 +502,7 @@ mod analytics {
             source: None,
             app: None,
             cortex: None,
+            run: None,
             saved_chars: 0,
         });
     }
@@ -506,6 +561,7 @@ mod analytics {
             source: None,
             app,
             cortex: None,
+            run: None,
             saved_chars: 0,
         });
     }
@@ -592,6 +648,7 @@ mod stats {
             source: None,
             app: None,
             cortex: None,
+            run: None,
             saved_chars: 0,
         });
     }

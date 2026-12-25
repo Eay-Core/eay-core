@@ -286,6 +286,9 @@ impl GatewayStore {
              )",
             [],
         );
+        // The client request a row belongs to, so a run's tokens and cost can be added up.
+        let _ = conn.execute("ALTER TABLE usage ADD COLUMN run TEXT", []);
+        let _ = conn.execute("ALTER TABLE cortex_runs ADD COLUMN run TEXT", []);
         // Files whose usage was imported, and how they looked then.
         let _ = conn.execute("CREATE TABLE IF NOT EXISTS usage_imports (file TEXT PRIMARY KEY, stamp TEXT NOT NULL)", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS cortex_runs_project ON cortex_runs(project, ts)", []);

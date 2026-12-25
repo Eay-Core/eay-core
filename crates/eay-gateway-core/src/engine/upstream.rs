@@ -120,6 +120,7 @@ impl GatewayEngine {
             source: tags.source.as_deref(),
             app: tags.app.as_deref(),
             cortex: tags.cortex,
+            run: tags.run.as_deref(),
             saved_chars: tags.saved_chars,
         });
         let mut msg = format!("{} HTTP {}: {}", target.public(), status, err_text.chars().take(300).collect::<String>());
@@ -256,6 +257,7 @@ impl GatewayEngine {
                             source: passthrough_tags.source.as_deref(),
                             app: passthrough_tags.app.as_deref(),
                             cortex: None,
+                            run: None,
                             saved_chars: 0,
                         });
                         return Ok(PassthroughReply { status: 200, content_type, body });
@@ -333,6 +335,7 @@ impl GatewayEngine {
                 source: passthrough_tags.source.as_deref(),
                 app: passthrough_tags.app.as_deref(),
                 cortex: None,
+                run: None,
                 saved_chars: 0,
             });
             return Ok(PassthroughReply { status: status.as_u16(), content_type, body: resp_bytes });
