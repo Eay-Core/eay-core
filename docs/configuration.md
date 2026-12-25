@@ -123,6 +123,45 @@ Apps should run this command instead of replacing the binary themselves.
 After a stop, running requests get 3 seconds to finish. Connections still open then, such as event
 streams, are closed.
 
+## Token saver
+
+Coding agents send the output of every command again in each turn. The token saver shortens the output
+of common commands before a request goes to the provider. It is **off by default**.
+
+- For the whole gateway: `POST /gateway/settings` with `{"token_saver": true}`.
+- For one request: the header `x-eay-token-saver: true`, or `false` to turn it off.
+
+It works on `/v1/chat/completions`, `/v1/messages` (with `count_tokens`) and `/v1/responses`.
+
+| Command | What is left out |
+|---|---|
+| `git status` | Hints such as `(use "git add …")` |
+| `git diff`, `git show` | `index`, `---` and `+++` lines, context far before a change, changes after 100 lines of a hunk or 500 lines in all |
+| `grep`, `rg`, `git grep` with line numbers | The file name on every line (it is shown once), matches after 25 in a row in a file |
+| `find`, `fd`, `rg --files`, `git ls-files` | The folder on every line (one line per folder), names after 40 in a folder |
+| `ls -l` | Modes, owners and dates |
+| `docker logs`, `kubectl logs`, `journalctl`, `tail`/`cat` of a `.log` file | Three or more lines in a row that differ only in times, ids and other long numbers |
+| Test runs (`cargo test`, `go test`, `pytest`, `npm test`, `vitest`, …) | Lines of passing tests and build progress |
+
+A shortened result ends with a note, so the model can get the full output by adding `| cat`. These are
+sent as they are:
+
+- output of any other command, so files that are read, and commands with a pipe, a redirect or a second
+  command (`cd … &&` in front is fine)
+- results marked as errors or with a non-zero exit code, and content with a signature
+- results that would not get shorter
+
+The same output is always shortened the same way, so the provider's prompt cache keeps working from
+turn to turn. Switching the token saver on or off in the middle of a chat rebuilds that cache once.
+
+The characters left out are on each row of `GET /gateway/usage` as `saved_chars`.
+`GET /gateway/analytics` has an estimate in tokens per day, `saved_estimate`. It is not money saved: most
+repeated input is billed at the provider's lower cache price.
+
+Results of tools that the gateway runs itself are not shortened. The filters for diffs, searches and file
+lists come from [RTK](https://github.com/rtk-ai/rtk) (Apache License 2.0), with changes. RTK itself is not
+needed. If you already run commands through `rtk`, nothing is shortened twice.
+
 ## Background work
 
 - **Model lists:** every hour the gateway re-fetches the model list of each connected provider whose

@@ -32,6 +32,8 @@ pub struct UsageEntry<'a> {
     pub app: Option<&'a str>,
     /// Whether Project Cortex was active for this request (`None` outside a project folder).
     pub cortex: Option<bool>,
+    /// Characters the token saver took out of the request.
+    pub saved_chars: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +275,8 @@ pub struct GatewaySettings {
     pub auto_models_per_provider: usize,
     /// Seconds an account/provider is skipped after a rate limit or quota error.
     pub cooldown_secs: u64,
+    /// Shorten the output of common commands in tool results.
+    pub token_saver: bool,
     pub gemini_oauth_client_id: String,
     pub gemini_oauth_client_secret_masked: Option<String>,
     pub gemini_oauth_configured: bool,

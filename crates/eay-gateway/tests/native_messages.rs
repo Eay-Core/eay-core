@@ -60,7 +60,8 @@ async fn count(State(seen): State<Seen>, headers: HeaderMap, body: String) -> Re
     }
 }
 
-async fn openai() -> Response {
+async fn openai(State(seen): State<Seen>, headers: HeaderMap, body: String) -> Response {
+    seen.lock().unwrap().push((headers, body));
     let chunk =
         json!({ "id": "c", "model": "m", "choices": [{ "index": 0, "delta": { "content": "translated" }, "finish_reason": "stop" }] });
     ([("content-type", "text/event-stream")], format!("data: {chunk}\n\ndata: [DONE]\n\n")).into_response()
@@ -200,7 +201,8 @@ async fn another_provider_takes_over_translated_and_counts_once() {
     let (status, _, answer) = gw.post("/v1/messages", &body, &[("x-api-key", &secret)]).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(serde_json::from_str::<Value>(&answer).unwrap()["content"][0]["text"], "translated");
-    assert_eq!(gw.sent().len(), 1, "Claude is not asked twice");
+    let asked = gw.sent().iter().filter(|(h, _)| h.contains_key("x-api-key")).count();
+    assert_eq!(asked, 1, "Claude is not asked twice");
     assert_eq!(gw.post("/v1/messages", &body, &[("x-api-key", &secret)]).await.0, StatusCode::TOO_MANY_REQUESTS);
 }
 
@@ -240,4 +242,54 @@ async fn a_body_that_is_not_json_is_refused() {
         assert_eq!(gw.post(uri, "{", &[]).await.0, StatusCode::BAD_REQUEST);
     }
     assert!(gw.sent().is_empty());
+}
+
+#[tokio::test]
+async fn the_token_saver_shortens_command_output_only_when_it_is_on() {
+    let gw = gateway(&["sk-ok"]).await;
+    gw.engine.store.connect_provider("deepseek", "sk", Some(&gw.base)).unwrap();
+    let output = format!("On branch main\nChanges not staged for commit:\n{}", "  (use \"git add <file>...\" to update)\n".repeat(20));
+    let call = json!({ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "git status" } });
+    let ask = |model: &str, error: bool| {
+        let result = json!({ "type": "tool_result", "tool_use_id": "t", "content": output, "is_error": error });
+        json!({ "model": model, "max_tokens": 9, "messages": [{ "role": "assistant", "content": [call] }, { "role": "user", "content": [result] }] }).to_string()
+    };
+    let call = json!({ "id": "t", "type": "function", "function": { "name": "shell", "arguments": "{\"command\":\"git status\"}" } });
+    let chat = json!({ "model": "deepseek/m", "messages": [{ "role": "assistant", "tool_calls": [call] }, { "role": "tool", "tool_call_id": "t", "content": output }] }).to_string();
+    let responses = json!({ "model": "deepseek/m", "input": [
+        { "type": "function_call", "call_id": "t", "name": "shell", "arguments": "{\"command\":[\"bash\",\"-lc\",\"git status\"]}" },
+        { "type": "function_call_output", "call_id": "t", "output": output },
+    ]})
+    .to_string();
+    let requests = [
+        ("/v1/messages", ask("claude-opus-5-6", false), true),
+        ("/v1/messages", ask("claude-opus-5-6", true), false),
+        ("/v1/messages", ask("deepseek/m", false), true),
+        ("/v1/messages", ask("deepseek/m", true), false),
+        ("/v1/messages/count_tokens", ask("claude-opus-5-6", false), true),
+        ("/v1/chat/completions", chat, true),
+        ("/v1/responses", responses, true),
+    ];
+    let (on, off): (&[_], &[_]) = (&[("x-eay-token-saver", "true")], &[("x-eay-token-saver", "false")]);
+    // Off without the setting, on with the header; on with the setting, off with the header.
+    for (setting, headers, active) in [(false, &[][..], false), (false, on, true), (true, &[][..], true), (true, off, false)] {
+        let body = json!({ "token_saver": setting }).to_string();
+        let (status, _, answer) = gw.post("/gateway/settings", &body, &[]).await;
+        assert!(status == 200 && answer.contains(&format!("\"token_saver\":{setting}")), "{status} {answer}");
+        for (uri, body, can) in &requests {
+            let (status, _, answer) = gw.post(uri, body, headers).await;
+            assert_eq!(status, 200, "{uri} {answer}");
+            let sent = gw.seen.lock().unwrap().last().unwrap().1.clone();
+            assert!(sent.contains("On branch main"), "{uri}");
+            assert_eq!(sent.contains("shortened by eay-gateway"), active && *can, "{uri} {sent}");
+            assert_eq!(sent.contains("git add <file>"), !(active && *can), "{uri}");
+        }
+    }
+    let rows = gw.usage();
+    let saved = |model: &str| rows.iter().filter(|r| r["model"] == model).map(|r| r["saved_chars"].as_i64().unwrap()).collect::<Vec<_>>();
+    assert_eq!(saved("claude-opus-5-6").iter().filter(|n| **n > 500).count(), 2, "{rows:?}");
+    assert_eq!(saved("m").iter().filter(|n| **n > 500).count(), 6, "{rows:?}");
+    let total: i64 = rows.iter().map(|r| r["saved_chars"].as_i64().unwrap()).sum();
+    let analytics = gw.engine.store.analytics(None, 0, None);
+    assert_eq!(analytics["days"][0]["saved_estimate"], total / 4, "{analytics}");
 }

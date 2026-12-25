@@ -73,6 +73,10 @@ pub struct ChatOptions {
     /// `x-eay-cortex: off`: run this session without Project Cortex (no Core block, no `cortex_*`
     /// tools). Inherited by subagents. Such sessions are the baseline for savings comparisons.
     pub cortex_off: bool,
+    /// Shorten command output in tool results; None follows the gateway setting.
+    pub token_saver: Option<bool>,
+    /// Characters the token saver already took out of this request.
+    pub saved_chars: Option<usize>,
     /// Set by `native_messages` when it hands the request on: the attempts it made. The request has then
     /// already been counted against the key's rate limit.
     pub after_native: Option<Vec<String>>,
@@ -93,6 +97,8 @@ pub(crate) struct UsageTags {
     pub app: Option<String>,
     /// Project Cortex on/off for this run; `None` when there is no project folder.
     pub cortex: Option<bool>,
+    /// Characters the token saver took out of the request.
+    pub saved_chars: usize,
 }
 
 use self::stream::sse_error;

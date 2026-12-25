@@ -159,7 +159,12 @@ impl GatewayEngine {
                 self.activity.emit_phase(run_id, None, None, phase, message, target, None);
             }
         };
-        let tags = UsageTags { source: opts.source.clone(), app: opts.app.clone(), ..Default::default() };
+        let tags = UsageTags {
+            source: opts.source.clone(),
+            app: opts.app.clone(),
+            saved_chars: opts.saved_chars.unwrap_or(0),
+            ..Default::default()
+        };
         let streaming = req.body["stream"] == true;
         let mut admitted = false;
         let mut tried: Vec<String> = Vec::new();

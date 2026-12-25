@@ -1,0 +1,33 @@
+diff --git a/src/cart/mod.rs b/src/cart/mod.rs
+index d3075dc..d2db881 100644
+--- a/src/cart/mod.rs
++++ b/src/cart/mod.rs
+@@ -12,6 +12,10 @@ impl Cart {
+         self.items.push((name.to_string(), count, price));
+     }
+ 
++    pub fn is_empty(&self) -> bool {
++        self.items.is_empty()
++    }
++
+     pub fn total(&self) -> Price {
+         self.items.iter().fold(Price(0), |sum, (_, n, p)| sum.add(&p.times(*n)))
+     }
+diff --git a/src/price.rs b/src/price.rs
+index 1f56fde..be8e79c 100644
+--- a/src/price.rs
++++ b/src/price.rs
+@@ -4,11 +4,11 @@ pub struct Price(pub u64);
+ 
+ impl Price {
+     pub fn add(&self, other: &Price) -> Price {
+-        Price(self.0 + other.0)
++        Price(self.0.saturating_add(other.0))
+     }
+ 
+     pub fn times(&self, n: u64) -> Price {
+-        Price(self.0 * n)
++        Price(self.0.saturating_mul(n))
+     }
+ 
+     pub fn show(&self) -> String {

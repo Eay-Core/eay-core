@@ -6,6 +6,11 @@ use crate::translate::{openai_to_anthropic, openai_to_commandcode};
 use serde_json::{json, Value};
 
 impl GatewayEngine {
+    /// The request's own choice, otherwise the gateway setting.
+    pub fn token_saver_on(&self, opts: &ChatOptions) -> bool {
+        opts.token_saver.unwrap_or_else(|| self.store.get_setting("token_saver").as_deref() == Some("true"))
+    }
+
     pub(super) fn check_key_and_resolve(
         &self,
         key: Option<&VirtualKeyRecord>,
@@ -115,6 +120,7 @@ impl GatewayEngine {
             source: tags.source.as_deref(),
             app: tags.app.as_deref(),
             cortex: tags.cortex,
+            saved_chars: tags.saved_chars,
         });
         let mut msg = format!("{} HTTP {}: {}", target.public(), status, err_text.chars().take(300).collect::<String>());
         if let Some(secs) = cooldown_for(status.as_u16(), retry_after, err_text, cooldown_secs) {
@@ -250,6 +256,7 @@ impl GatewayEngine {
                             source: passthrough_tags.source.as_deref(),
                             app: passthrough_tags.app.as_deref(),
                             cortex: None,
+                            saved_chars: 0,
                         });
                         return Ok(PassthroughReply { status: 200, content_type, body });
                     }
@@ -326,6 +333,7 @@ impl GatewayEngine {
                 source: passthrough_tags.source.as_deref(),
                 app: passthrough_tags.app.as_deref(),
                 cortex: None,
+                saved_chars: 0,
             });
             return Ok(PassthroughReply { status: status.as_u16(), content_type, body: resp_bytes });
         }

@@ -7,7 +7,7 @@ impl GatewayStore {
     // ---- Usage & Stats ---------------------------------------------
     pub fn list_usage(&self, limit: i64) -> Vec<Value> {
         let conn = self.conn.lock();
-        query_rows(&conn, "SELECT id, ts, key_id, key_name, provider, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, agent, team, source, cached_tokens, account_id, app FROM usage ORDER BY ts DESC LIMIT ?1", params![limit], |r| {
+        query_rows(&conn, "SELECT id, ts, key_id, key_name, provider, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, agent, team, source, cached_tokens, account_id, app, saved_chars FROM usage ORDER BY ts DESC LIMIT ?1", params![limit], |r| {
                 Ok(json!({
                     "id": r.get::<_, String>(0)?,
                     "ts": r.get::<_, f64>(1)?,
@@ -28,6 +28,7 @@ impl GatewayStore {
                     "cached_tokens": r.get::<_, Option<i64>>(16)?.unwrap_or(0),
                     "account_id": r.get::<_, Option<String>>(17)?,
                     "app": r.get::<_, Option<String>>(18)?,
+                    "saved_chars": r.get::<_, Option<i64>>(19)?.unwrap_or(0),
                 }))
             })
     }
@@ -48,12 +49,12 @@ impl GatewayStore {
         let source = clip_usage_label(u.source);
         let app = clip_usage_label(u.app);
         let _ = conn.execute(
-            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex, cache_write_tokens, cache_write_1h_tokens, app) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex, cache_write_tokens, cache_write_1h_tokens, app, saved_chars) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             params![
                 id, now(), u.key_id, u.key_name, u.provider, u.account_id, u.model,
                 u.input_tokens, u.output_tokens, u.duration_ms, u.status, u.status_code, u.error,
                 i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source, u.cortex.map(i64::from),
-                u.cache_write_tokens.0, u.cache_write_tokens.1, app
+                u.cache_write_tokens.0, u.cache_write_tokens.1, app, u.saved_chars as i64
             ],
         );
     }
@@ -186,7 +187,8 @@ impl GatewayStore {
         let days_json = query_rows(
             &conn,
             "SELECT CAST((ts + ?1) / 86400 AS INTEGER) AS d, COUNT(*), SUM(COALESCE(input_tokens,0)), SUM(COALESCE(output_tokens,0)),
-                    SUM(COALESCE(cached_tokens,0)), SUM(COALESCE(cost,0))
+                    SUM(COALESCE(cached_tokens,0)), SUM(COALESCE(cost,0)),
+                    SUM(CASE WHEN status_code < 400 THEN COALESCE(saved_chars,0) ELSE 0 END)
              FROM usage WHERE ts >= ?2 AND (?3 IS NULL OR COALESCE(app,'') = ?3) GROUP BY d ORDER BY d",
             params![utc_offset_secs, since, app],
             |r| {
@@ -194,6 +196,8 @@ impl GatewayStore {
                     "date": chrono::DateTime::from_timestamp(r.get::<_, i64>(0)? * 86_400, 0).map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default(),
                     "requests": r.get::<_, i64>(1)?, "input": r.get::<_, i64>(2)?, "output": r.get::<_, i64>(3)?,
                     "cached": r.get::<_, i64>(4)?, "cost": r.get::<_, f64>(5)?,
+                    // About four characters to a token.
+                    "saved_estimate": r.get::<_, i64>(6)? / 4,
                 }))
             },
         );
