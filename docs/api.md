@@ -245,7 +245,7 @@ provider id.
 | | |
 |---|---|
 | `GET /gateway/settings` | `settings` + `auto_order` |
-| `POST /gateway/settings` | Any of `routing_strategy`, `fallback_order`, `provider_priority`, `auto_models_per_provider`, `cooldown_secs`, `token_saver`, `gemini_oauth_client_id`, `gemini_oauth_client_secret`, `clear_gemini_secret`. Unknown values are **400** |
+| `POST /gateway/settings` | Any of `routing_strategy`, `fallback_order`, `provider_priority`, `auto_models_per_provider`, `cooldown_secs`, `token_saver`, `import_antigravity_usage`, `gemini_oauth_client_id`, `gemini_oauth_client_secret`, `clear_gemini_secret`. Unknown values are **400** |
 | `GET /gateway/combos` | `{"combos":{"coding":["cx/gpt-6.2-sol","cc/auto"]}}` |
 | `POST /gateway/combos` | `{"name":"coding","targets":[…]}` |
 | `PUT /gateway/combos/:name` | `{"targets":[…]}` |
@@ -327,6 +327,12 @@ Cached tokens and the estimated cost are stored on the row and returned by analy
 does not include them.
 
 `DELETE /gateway/usage` returns `{ "status": "cleared" }` and the stats and charts go back to zero.
+
+`POST /gateway/usage/import` imports [Antigravity's own usage](/configuration#usage-of-antigravity) right
+away and answers when it is done: `{ "imported": 12, "skipped": 0, "files": 3, "unreadable": [] }`.
+`skipped` counts calls whose numbers were not understood, `files` those new or changed since the last
+import, `unreadable` lists files with another format or that could not be read. **400** while the
+`import_antigravity_usage` setting is off.
 
 ## Skills, Agents, Sessions & Live Activity
 

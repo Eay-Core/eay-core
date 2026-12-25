@@ -4,6 +4,7 @@ use axum::{
     Json,
 };
 use eay_gateway_core::engine::GatewayEngine;
+use eay_gateway_core::local_usage::{self, ImportReport};
 use eay_gateway_core::providers::{OAUTH_PROVIDERS, PROVIDERS};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -91,6 +92,15 @@ pub async fn handle_clear_usage(State(engine): State<GatewayEngine>) -> Json<Val
     Json(json!({ "status": "cleared" }))
 }
 
+/// Imports right now what the background job would import within ten minutes.
+pub async fn handle_import_usage(State(engine): State<GatewayEngine>) -> Result<Json<ImportReport>, GatewayError> {
+    if !local_usage::enabled(&engine.store) {
+        return Err(GatewayError::BadRequest("turn on the import_antigravity_usage setting first".into()));
+    }
+    let report = tokio::task::spawn_blocking(move || local_usage::import(&engine.store)).await;
+    report.map(Json).map_err(|e| GatewayError::Internal(e.to_string()))
+}
+
 pub async fn handle_get_stats(State(engine): State<GatewayEngine>) -> Json<Value> {
     Json(engine.store.get_stats())
 }
@@ -128,6 +138,7 @@ pub struct UpdateSettingsPayload {
     auto_models_per_provider: Option<u32>,
     cooldown_secs: Option<u32>,
     token_saver: Option<bool>,
+    import_antigravity_usage: Option<bool>,
     gemini_oauth_client_id: Option<String>,
     gemini_oauth_client_secret: Option<String>,
     clear_gemini_secret: Option<bool>,
@@ -160,6 +171,9 @@ pub async fn handle_update_settings(
     }
     if let Some(on) = payload.token_saver {
         let _ = engine.store.set_setting("token_saver", if on { "true" } else { "false" });
+    }
+    if let Some(on) = payload.import_antigravity_usage {
+        let _ = engine.store.set_setting("import_antigravity_usage", if on { "true" } else { "false" });
     }
     if let Some(client_id) = payload.gemini_oauth_client_id {
         let _ = engine.store.set_setting("gemini_oauth_client_id", &client_id);

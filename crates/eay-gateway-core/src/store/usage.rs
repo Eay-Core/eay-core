@@ -1,4 +1,5 @@
 use super::{now, query_rows, GatewayStore, UsageEntry};
+use crate::local_usage::Call;
 use rusqlite::{params, Connection};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -34,9 +35,36 @@ impl GatewayStore {
     }
 
     pub fn clear_usage(&self) -> Result<(), String> {
-        let conn = self.conn.lock();
-        conn.execute("DELETE FROM usage", []).map_err(|e| e.to_string())?;
+        // First, or an import would bring the cleared calls back.
+        self.set_setting("usage_cleared_at", &now().to_string())?;
+        self.conn.lock().execute("DELETE FROM usage", []).map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub(crate) fn imported_stamp(&self, file: &str) -> Option<String> {
+        self.conn.lock().query_row("SELECT stamp FROM usage_imports WHERE file = ?1", params![file], |r| r.get(0)).ok()
+    }
+
+    /// Adds calls an app made without the gateway, each one once, and notes that `file` was read. They have
+    /// no key and no account, so budgets, rate limits and cooldowns never see them.
+    pub(crate) fn save_local_usage(&self, app: &str, calls: &[Call], file: &str, stamp: &str) -> rusqlite::Result<usize> {
+        let since = self.get_setting("usage_cleared_at").and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let conn = self.conn.lock();
+        let tx = conn.unchecked_transaction()?;
+        let mut added = 0;
+        {
+            let mut insert = tx.prepare(
+                "INSERT OR IGNORE INTO usage (id, ts, provider, model, input_tokens, output_tokens, cached_tokens, cost, status, status_code, app, source)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'success', 200, ?3, ?3 || '-local')",
+            )?;
+            for c in calls.iter().filter(|c| c.ts >= since) {
+                let cost = crate::pricing::cost(&c.model, c.input_tokens, c.output_tokens, c.cached_tokens, (0, 0));
+                added += insert.execute(params![c.id, c.ts, app, c.model, c.input_tokens, c.output_tokens, c.cached_tokens, cost])?;
+            }
+        }
+        tx.execute("INSERT OR REPLACE INTO usage_imports (file, stamp) VALUES (?1, ?2)", params![file, stamp])?;
+        tx.commit()?;
+        Ok(added)
     }
 
     pub fn record_usage(&self, u: &UsageEntry<'_>) {

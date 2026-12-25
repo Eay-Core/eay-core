@@ -273,6 +273,18 @@ mod settings {
         let (_, saved) = call(&app, "POST", "/gateway/settings", Some(body), None).await;
         assert_eq!(saved["settings"]["provider_priority"], json!(["deepseek", "openai"]));
     }
+
+    #[tokio::test]
+    async fn usage_of_other_apps_is_only_read_when_that_is_turned_on() {
+        let (app, _d) = app();
+        let (_, now) = call(&app, "GET", "/gateway/settings", None, None).await;
+        assert_eq!(now["settings"]["import_antigravity_usage"], false);
+        let (status, _) = call(&app, "POST", "/gateway/usage/import", None, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        // Not imported here: that would read the files of whoever runs the tests.
+        let (_, saved) = call(&app, "POST", "/gateway/settings", Some(json!({ "import_antigravity_usage": true })), None).await;
+        assert_eq!(saved["settings"]["import_antigravity_usage"], true);
+    }
 }
 
 mod combos {

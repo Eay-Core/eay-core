@@ -9,6 +9,7 @@ pub mod cortex;
 pub mod engine;
 pub mod github;
 pub mod kiro;
+pub mod local_usage;
 pub mod mcp;
 pub mod mcp_oauth;
 pub mod media;

@@ -86,5 +86,6 @@ a cooldown.
 | `auto_models_per_provider` | 1–10 | 2 |
 | `cooldown_secs` | 0–3600 | 60 |
 | `token_saver` | `true`, `false`. See [Token saver](/configuration#token-saver) | `false` |
+| `import_antigravity_usage` | `true`, `false`. See [Usage of Antigravity](/configuration#usage-of-antigravity) | `false` |
 
 `GET /gateway/settings` also returns `auto_order`: the provider order `auto` uses right now.

@@ -16,6 +16,7 @@ crates/
 │   ├── kiro.rs            Kiro request format and AWS event-stream decoder (CRC-checked)
 │   ├── oauth/             modular per-provider OAuth flows (`claude.rs`, `codex.rs`, `copilot.rs`, `gemini.rs`, …),
 │   │                      `manager.rs`, `listener.rs`, `importers.rs`, `device.rs`, `tokens.rs`, typed `error.rs` (`OAuthError`)
+│   ├── local_usage/       token usage that apps keep on this machine (Antigravity), imported on request
 │   ├── quota.rs           live usage windows per account, cached, keep-last-good
 │   ├── models.rs          key verification and model list sync
 │   └── pricing.rs         estimated cost per request
