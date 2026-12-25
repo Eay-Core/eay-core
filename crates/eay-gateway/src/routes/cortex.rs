@@ -87,7 +87,7 @@ pub async fn handle_cortex_settings(
     Ok(Json(serde_json::to_value(settings).map_err(|e| GatewayError::Internal(e.to_string()))?))
 }
 
-/// `GET /gateway/projects/:id/cortex/core` — the Core exactly as injected (after a Map refresh).
+/// `GET /gateway/projects/:id/cortex/core` — the Core as a new session gets it (after a Map refresh).
 pub async fn handle_cortex_core(State(engine): State<GatewayEngine>, Path(id): Path<String>) -> Result<Json<Value>, GatewayError> {
     let root = root_of(&engine, &id)?;
     Ok(Json(

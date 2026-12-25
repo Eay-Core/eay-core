@@ -4,8 +4,16 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Added
+- **Cortex savings per run**: `cortex_comparison` in a project's usage now has the input tokens, uncached input tokens and cost of a whole run, subagents included (`run_input_tokens`, `run_uncached_input_tokens`, `run_cost`, also in `savings_pct`). The averages per request made Cortex look like a loss, because it leads to fewer but larger requests. Only runs from this version on are counted; the existing fields stay.
+
+### Changed
+- **The Core of Project Cortex is more useful for the same tokens**: folders that other code imports come first instead of folders with the most files (often icons), Markdown headings and config keys are no longer listed as symbols, each symbol is shown with its file name, a Go package counts once in Key Modules, and file and importer counts are gone.
+
 ### Fixed
 - **Claude Code's auto mode with `claude -p` and the Agent SDK** on a Claude subscription: Claude's own checks of each action never arrived, because the gateway translated these requests and dropped the `safeguards` field. They are now passed through unchanged, like those of interactive Claude Code. From 16 February 2027 Claude Code denies such actions without these checks.
+- **Prompt cache lost after an edit with Project Cortex**: the Core could change between two messages of a session, and the provider then read the whole history again at full price. A session now keeps its first Core. Knowledge that changed or went stale since then is added to the newest message.
+- **Copies of a repository in the Cortex index**: git worktrees inside a project, such as those under `.claude/worktrees/`, are left out when their repository is already indexed.
 
 ## [0.21.1] - 2026-12-25
 

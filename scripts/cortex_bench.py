@@ -27,7 +27,7 @@ OUT = Path(os.environ.get("EAY_BENCH_OUT", "/tmp/cortex-bench/results.jsonl"))
 # (question, substring every correct answer must contain). Verified against eay-core main.
 QUESTIONS = [
     ("Which file and line defines the function that renders the Project Cortex Core? Answer with path:line only.",
-     "cortex/core.rs:102"),
+     "cortex/core.rs:103"),
     ("Which source file registers the HTTP route /gateway/projects/:id/cortex/rebuild? Answer with the file path only.",
      "routes/mod.rs"),
     ("Which file defines encode_tool_name? Answer with the file path only.", "src/mcp.rs"),

@@ -15,7 +15,7 @@ Cortex is a compact, always-current model of a project that agents read instead 
 | **Map** (layer 1) | Deterministic, LLM-free index: directory tree, file sizes and content hashes, and top-level symbols (functions, types, modules) for Rust, TypeScript/JavaScript and Python. Other languages are indexed at file level only. |
 | **Summary** (layer 2) | One short LLM-written description per file or module ("what it does, what it depends on"), keyed by the source content hash. |
 | **Knowledge** (layer 3) | Human-approved entries: conventions, architecture decisions, pitfalls, lessons. Not derivable from code. |
-| **Core** | The small (≈2–4k tokens), stable digest of Map + Knowledge that is prepended to the system prompt on every turn. |
+| **Core** | The small (1,200 tokens by default) digest of Map + Knowledge that is prepended to the system prompt on every turn and stays the same during a session. |
 | **Stale entry** | A Summary or Knowledge entry whose source file hash changed since it was written. Served with a `stale` flag until refreshed. |
 | **Proposal** | A Knowledge entry suggested by an agent at the end of a session, pending user approval. |
 
@@ -30,11 +30,23 @@ Cortex is a compact, always-current model of a project that agents read instead 
 
 ### ADR-002: Incremental, hash-based freshness
 - **Decision**: The Map is rebuilt incrementally from file content hashes at the start of each agent turn (cheap, no LLM). Summaries are regenerated only for files whose hash changed. Entries whose source changed are marked `stale` and served with that flag, so the agent knows to read the real file. A manual **Rebuild** is available as a fallback.
+- **Nested worktrees**: a linked git worktree inside the project is left out of the Map when its files are already there: its main checkout is in the project, or the project is a worktree of the same repository. In a folder of several repositories, copies under `.claude/worktrees/` were 13% of the files and inflated importer counts. A worktree that is the only checkout stays in, and a worktree opened as its own project is indexed as usual.
 - **Consequences**: A stale Cortex is never presented as current.
 
 ### ADR-003: Core in prompt, detail on demand
 - **Decision**: A bounded Core (default budget 3k tokens, configurable) is prepended to the system prompt in a fixed position so provider prompt caching applies. Details are fetched through one read-only tool, `cortex(q)`: an exact file path, symbol or `knowledge/<id>` returns its detail, anything else is a search. The project tool note instructs agents to consult Cortex before reading files.
 - **Consequences**: Stable prefix → high cache hit rate; detail tokens are paid only when relevant.
+
+### ADR-003b: What the Core lists
+- **Context**: Folders were sorted by file count, so icon folders came first. Markdown headings took the place of symbols. A Go import counts for every file of a package, so Key Modules listed five files of one package.
+- **Decision**: Folders are sorted by how many files outside them import them, then by how many symbols they have. Up to six different symbol names per folder, those of its most imported files first and at most three per file, so a folder shows more than one file; headings, config keys, CSS rules and `mod` lines are left out. Files of one folder with the same importers count once in Key Modules. The Core has no counts: they change with almost every edit and tell the agent little.
+- **Every symbol is shown under its file, without a line, and `…` marks what is left out**: in a benchmark (6 location questions, 3 repeats) with only the folder next to each symbol, `gpt-4.1` answered 14 of 18 runs without looking anything up and all 14 were wrong, for example `src/lib.rs` for a function in `src/mcp.rs`. The Core and the project note now also say that the Core is partial and that a location it does not name must be looked up.
+- **Measured after that change (`gpt-4.1`, 1,200-token Core, 2 repeats)**: on six new questions about randomly drawn functions (five not in the Core), Cortex was right in 11 of 12 runs with 4,872 input tokens per correct answer; without Cortex it was 12 of 12 with 3,397. The six older questions were right in 11 of 12 runs, up from 4 of 18. Answers without a lookup fell from 14 of 18 runs to 10 of 24, 2 of them wrong. So the guessing mostly stopped, but on short location questions Cortex costs more tokens than it saves: the Core and the tool schema are sent on every call. Long tasks are not measured.
+
+### ADR-003c: A session keeps its first Core
+- **Context**: The Core is in the first system message. When an edit between two messages changed it, the provider's prompt cache was lost for the whole history.
+- **Decision**: A session keeps the Core of its first turn, byte for byte. Knowledge that became `(stale)`, was added, edited or removed since then is listed at the end of the newest user message, and is not saved with the session. The Map itself stays current, so the `cortex` tool always answers from the latest files.
+- **Limits**: A new Core is rendered when the Cortex settings change, after 24 hours without a request, and after a gateway restart (Cores are kept in memory). Requests without a session id get a current Core each time.
 
 ### ADR-003a: Skip Cortex in small projects
 - **Context**: In a 2-file repo a live run with Cortex cost ~11% more input tokens than without it: the Core and tool schema are a fixed per-request cost that small repos never earn back.
@@ -54,6 +66,7 @@ Cortex is a compact, always-current model of a project that agents read instead 
 
 ### ADR-007: Measure savings per prompt section
 - **Decision**: Usage is recorded per prompt section (cortex core, rules, memory, history, tool outputs) plus count of file-read tool calls and turns per task. The Usage tab shows a toggleable with/without-Cortex comparison.
+- **Per run, not per request**: Cortex makes fewer but larger requests, so the average request looks like a loss even when the run used less. `usage.run` and `cortex_runs.run` hold the id of the client request, which its subagents share, and the comparison reports input tokens, uncached input tokens and cost per run. Rows from before have no run id and are left out of these numbers.
 
 ### Out of scope (follow-ups)
 - Exposing Cortex to external clients (Claude Code, Codex, Cursor) through an MCP server.
@@ -78,7 +91,7 @@ Cortex is a compact, always-current model of a project that agents read instead 
 | `GET /gateway/projects/:id/cortex` | Status: enabled, map stats, stale count, budget, last build |
 | `POST /gateway/projects/:id/cortex/rebuild` | Full rebuild |
 | `PATCH /gateway/projects/:id/cortex/settings` | Enable/disable, Core budget, summaries opt-in, daily cap |
-| `GET /gateway/projects/:id/cortex/core` | Rendered Core as injected |
+| `GET /gateway/projects/:id/cortex/core` | Current Core, as a new session gets it |
 | `GET /gateway/projects/:id/cortex/search?q=` | Search map, summaries, knowledge |
 | `GET/PUT/DELETE /gateway/projects/:id/cortex/knowledge/:entry` | Knowledge CRUD |
 | `GET /gateway/projects/:id/cortex/proposals` · `POST …/:pid/approve` · `POST …/:pid/reject` | Review inbox |

@@ -98,9 +98,10 @@ impl GatewayEngine {
         opts: ChatOptions,
         live: Option<LiveReply>,
     ) -> Result<ChatReply, ChatError> {
-        let prep = self.prepare_chat(key.as_ref(), &mut body, &opts)?;
+        let mut prep = self.prepare_chat(key.as_ref(), &mut body, &opts)?;
 
         let run_id = opts.run_id.clone().unwrap_or_else(|| format!("req_{}", uuid::Uuid::new_v4().simple()));
+        prep.usage_tags.run = Some(opts.usage_run.clone().unwrap_or_else(|| run_id.clone()));
         // A subagent's events point at the run that started it. A client request points at its session.
         let parent_id = self.activity.get_run(&run_id).and_then(|r| r.parent_id).or_else(|| opts.session_id.clone());
         // Declared before `team`, so it is dropped after it and sees what `team` cancelled.
@@ -137,6 +138,11 @@ impl GatewayEngine {
         caller_stream: bool,
     ) -> Result<ChatReply, ChatError> {
         let mut plan = self.plan_tools(call, &body).await;
+        // After planning: words in the note must not decide which tools are offered.
+        if let Some(note) = &call.prep.cortex_note {
+            let note = if call.opts.redact_secrets { guardrails::redact_text(note) } else { note.clone() };
+            super::prepare::add_to_newest_user_message(&mut body, &note);
+        }
         if !plan.tools.is_empty() {
             body["tools"] = Value::Array(std::mem::take(&mut plan.tools));
             body["stream"] = json!(false);

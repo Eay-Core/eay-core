@@ -32,6 +32,8 @@ pub struct UsageEntry<'a> {
     pub app: Option<&'a str>,
     /// Whether Project Cortex was active for this request (`None` outside a project folder).
     pub cortex: Option<bool>,
+    /// Client request this belongs to, the same for its subagents; matches `cortex_runs.run`.
+    pub run: Option<&'a str>,
     /// Characters the token saver took out of the request.
     pub saved_chars: usize,
 }

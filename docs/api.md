@@ -193,13 +193,34 @@ customer id, a tenant) and is stored as you send it.
 | `GET /gateway/fs/dirs?path=` | Subfolders of `path` (default: home; `~` works) as `{path, parent, home, dirs}`, for picking a project folder from a browser. Hidden folders are left out |
 | `PUT /gateway/projects/:id` | Same body as create; the id and creation time stay |
 | `DELETE /gateway/projects/:id` | Deletes the project. Its keys, teams, sessions and usage are kept, unlinked |
-| `GET /gateway/projects/:id/usage` | `totals` (requests, tokens, cached tokens, estimated cost, errors) and per `models`, `agents` and `teams`. `?days=N` limits the range |
+| `GET /gateway/projects/:id/usage` | `totals` (requests, tokens, cached tokens, estimated cost, errors) and per `models`, `agents` and `teams`, plus [`cortex_comparison`](#cortex-savings). `?days=N` limits the range |
 | `PUT /gateway/keys/:id/project` | `{"project":"prj_…"}` links a key, `{"project":null}` unlinks it. Every request with that key then runs in the project. If the project has a folder, whoever holds the key can read and change its files and run commands on the gateway's machine; to limit that, create the key with `"tool_policy": {"mode":"read_only"}` or `{"mode":"none"}` (the policy of an existing key cannot be changed) |
 | `PUT /gateway/teams/:id/project` | Same, for a team. Editing the team later keeps the link |
 
 How a request finds its project, in order: the key's project, then `x-eay-project`, then the
 session's project. The last two need [admin access](#admin-callers-on-v1). Subagents run in their parent's project. Requests made before a project existed
 are not counted toward it.
+
+#### Cortex savings
+
+`cortex_comparison` in the project usage has the same fields for `on` and `off` (runs with and without
+Project Cortex), and `savings_pct` with how much less `on` used, in percent (negative when it used more,
+null when a side has no data). `has_baseline` is false while there is nothing without Cortex to compare to.
+
+A run is one request to the gateway with every model call it led to, its subagents included. Compare the
+`run_*` fields: with Cortex a run makes fewer but larger model calls, so the averages per call can look
+like a loss when the run as a whole used less.
+
+| Field | Meaning |
+|---|---|
+| `measured_runs` | Finished runs behind the `run_*` fields. Runs from before these fields existed are not in them |
+| `run_input_tokens` | Average input tokens of a whole run, cached ones included. Also in `savings_pct` |
+| `run_uncached_input_tokens` | The same without tokens read from the provider's prompt cache. Also in `savings_pct` |
+| `run_cost` | Average estimated cost of a whole run, in USD. Also in `savings_pct` |
+| `runs`, `avg_turns`, `avg_file_reads`, `avg_cortex_calls`, `avg_core_tokens` | Finished runs, and averages per run of the main agent. `savings_pct` has `turns` and `file_reads` |
+| `requests`, `avg_input_tokens`, `cache_share`, `cost` | Model calls: how many, average input tokens per call, cached share, and total cost. `savings_pct.input_tokens` compares `avg_input_tokens` |
+
+The two sides are different tasks, and maybe different models, so small differences say little.
 
 ## Health
 

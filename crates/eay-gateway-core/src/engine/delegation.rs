@@ -240,6 +240,7 @@ impl GatewayEngine {
         cortex_off: bool,
         redact_secrets: bool,
         app: Option<&str>,
+        usage_run: Option<&str>,
     ) -> String {
         let task = args["task"].as_str().unwrap_or("").trim();
         if task.is_empty() {
@@ -277,6 +278,7 @@ impl GatewayEngine {
             cortex_off,
             redact_secrets,
             app: app.map(str::to_string),
+            usage_run: usage_run.map(str::to_string),
             ..Default::default()
         };
         let root = self.activity.team_root(parent_run);

@@ -81,7 +81,10 @@ async fn chat(State(seen): State<Seen>, Json(body): Json<Value>) -> Response {
     if user_text.starts_with("SUB:") && tool_result.is_none() {
         return (
             [("content-type", "text/event-stream")],
-            sse(&[chunk(json!({ "role": "assistant", "content": "sub done" }), Some("stop"))]),
+            sse(&[
+                chunk(json!({ "role": "assistant", "content": "sub done" }), Some("stop")),
+                json!({ "id": "c1", "model": "mock-model", "choices": [], "usage": { "prompt_tokens": 7, "completion_tokens": 3 } }),
+            ]),
         )
             .into_response();
     }
@@ -1179,6 +1182,25 @@ async fn subagents_inherit_the_project_and_count_toward_it() {
     assert!(agents.contains(&"lead") && agents.contains(&"Helper"), "{agents:?}");
 }
 
+/// The tokens of a run include what its subagents used, also when the request belongs to a session.
+#[tokio::test]
+async fn cortex_run_tokens_include_subagents() {
+    let gw = gateway(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "Team work", "root": dir.path() })).await;
+    let id = p["project"]["id"].as_str().unwrap().to_string();
+    post_raw(&gw.app, "/gateway/agents", json!({ "name": "lead", "model": "auto", "tool_policy": { "max_subagents": 2 } }), &[]).await;
+    let headers = [("x-eay-project", id.as_str()), ("x-eay-session-id", "s1")];
+    let (st, body) = post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "agent/lead", "messages": hello() }), &headers).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (_, usage) = get_json(&gw.app, &format!("/gateway/projects/{id}/usage")).await;
+    let (totals, off) = (&usage["totals"], &usage["cortex_comparison"]["off"]);
+    assert_eq!((totals["requests"].as_i64(), off["measured_runs"].as_i64()), (Some(3), Some(1)), "{usage}");
+    // Only the subagent's upstream reports tokens here.
+    assert_eq!((totals["input_tokens"].as_i64(), off["run_input_tokens"].as_f64()), (Some(7), Some(7.0)), "{usage}");
+}
+
 /// Project Cortex end to end: Core in the prompt, `cortex_*` tools offered and run by the
 /// gateway, `x-eay-cortex: off` as the baseline, knowledge/proposal routes, and the usage comparison.
 #[tokio::test]
@@ -1364,6 +1386,63 @@ async fn an_agent_answers_a_structure_question_from_cortex() {
         "{usage}"
     );
     assert_eq!(on["avg_turns"].as_f64(), Some(2.0));
+}
+
+/// The Core sits in the first system message, so an edit between two messages of a session must not
+/// change it: the provider's prompt cache for the whole history would be lost. What did change in
+/// Knowledge comes with the newest message instead.
+#[tokio::test]
+async fn a_session_keeps_its_first_core_and_hears_about_stale_knowledge() {
+    let gw = gateway(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("src")).unwrap();
+    std::fs::write(dir.path().join("src/billing.rs"), "pub fn charge_card() {}\n").unwrap();
+    // The first turn of a project writes this file, which would change the system message too.
+    std::fs::create_dir_all(dir.path().join(".eay")).unwrap();
+    std::fs::write(dir.path().join(".eay/rules.md"), "Be brief.\n").unwrap();
+    let (_, p) = send_json(&gw.app, "POST", "/gateway/projects", json!({ "name": "Shop", "root": dir.path() })).await;
+    let id = p["project"]["id"].as_str().unwrap().to_string();
+    let base = format!("/gateway/projects/{id}/cortex");
+    send_json(&gw.app, "PATCH", &format!("{base}/settings"), json!({ "min_files": 0 })).await;
+    send_json(&gw.app, "POST", &format!("{base}/rebuild"), json!({})).await;
+    send_json(
+        &gw.app,
+        "POST",
+        &format!("{base}/knowledge"),
+        json!({ "kind": "pitfall", "title": "Card retries", "body": "Never retry on github.", "sources": ["src/billing.rs"] }),
+    )
+    .await;
+    let ask = async |session: &str| {
+        gw.seen.lock().unwrap().clear();
+        let headers = [("x-eay-project", id.as_str()), ("x-eay-session-id", session)];
+        let (st, body) = post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "auto", "messages": hello() }), &headers).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        gw.seen.lock().unwrap().first().unwrap().clone()
+    };
+    let system = |sent: &Value| sent["messages"][0]["content"].as_str().unwrap().to_string();
+    let newest = |sent: &Value| sent["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+
+    let first = ask("s1").await;
+    assert!(system(&first).contains("charge_card") && !newest(&first).contains("Card retries"), "{first}");
+
+    std::fs::write(dir.path().join("src/billing.rs"), "pub fn charge_card() {}\npub fn refund() {}\n").unwrap();
+    std::fs::create_dir_all(dir.path().join("src/tax")).unwrap();
+    std::fs::write(dir.path().join("src/tax/rates.rs"), "pub fn vat() {}\n").unwrap();
+    let second = ask("s1").await;
+    assert_eq!(system(&first), system(&second), "byte-identical during a session");
+    assert_eq!(first["tools"], second["tools"], "the note does not change which tools are offered");
+    assert!(newest(&second).contains("(stale) Card retries"), "{second}");
+
+    let third = ask("s1").await;
+    let stale_notes = third["messages"].to_string().matches("(stale) Card retries").count();
+    assert_eq!(stale_notes, 1, "the note is not saved with the session: {third}");
+
+    let other = system(&ask("s2").await);
+    assert!(other.contains("refund") && other.contains("(stale) Card retries"), "a new session starts from the current Core: {other}");
+
+    // Changed settings are the user's choice and apply at once.
+    send_json(&gw.app, "PATCH", &format!("{base}/settings"), json!({ "core_budget_tokens": 900 })).await;
+    assert!(system(&ask("s1").await).contains("refund"));
 }
 
 /// Small projects skip Cortex: reading files directly is cheaper than the Core and tool schema.

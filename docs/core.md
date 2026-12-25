@@ -73,7 +73,7 @@ pub struct GatewayEngine {
     pub oauth: oauth::OAuthManager,
     pub quotas: quota::QuotaCache,
     pub activity: ActivityHub,
-    /* private: round-robin cursors, fill-first sticky account, MCP tool cache, in-flight, rate window */
+    /* private: round-robin cursors, fill-first sticky account, MCP tool cache, in-flight, rate window, first Core per session */
 }
 ```
 
@@ -126,6 +126,7 @@ recorded. `session_storage_id(key, sid)` returns the session key (`key:<id>:<sid
 | `QUESTION_TIMEOUT_SECS` | 600 | How long an `eay_ask_user` interactive follow-up waits for user answers |
 | `DELEGATE_WAIT_SECS` | 600 | How long a delegate call waits for its children |
 | MCP `tools/list` cache | 300 s | Per server |
+| `SESSION_CORE_TTL` | 24 h | How long an idle session keeps the Project Cortex Core it started with |
 
 - **Budgets:** a key is refused (429) once input+output tokens ≥ `max_tokens_budget` or its cost ≥ `max_cost_usd`.
 - **Cooldowns:** bucket = account id or `apikey:<provider>`. They start on a 429 or on "rate limit / quota /

@@ -4,7 +4,7 @@
 use super::{cortex_dir, list_knowledge, load_map, read_summary, write_atomic, CortexMap, KnowledgeEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -98,13 +98,15 @@ pub fn update_settings(root: &Path, patch: &Value) -> Result<CortexSettings, Str
 }
 
 /// Renders the Core within `budget_tokens`: knowledge first (pinned, then newest), then a
-/// directory overview with the most significant symbols, cut to fit.
+/// directory overview with the most significant symbols, cut to fit. It has no counts: they change with
+/// almost every edit, which costs the provider's prompt cache, and tell the agent little.
 pub fn render_core(root: &Path, budget_tokens: usize) -> String {
     let map = load_map(root).unwrap_or_default();
     let knowledge = list_knowledge(root);
     let budget_chars = budget_tokens * 4;
     let mut out = String::from(
-        "Project index. Use the cortex tool for exact locations; never guess a path. \
+        "Partial project index: most files and symbols are not in it. Look up any location it does not name \
+         with the cortex tool before you answer; never guess a path. \
          (stale) = changed since written; verify.\n",
     );
 
@@ -123,15 +125,12 @@ pub fn render_core(root: &Path, budget_tokens: usize) -> String {
     if !map.files.is_empty() {
         let hotspots = top_hotspots(&map, 5);
         if !hotspots.is_empty() {
-            let line = format!(
-                "\n## Key Modules\n- {}\n",
-                hotspots.iter().map(|(p, n)| format!("{p} ({n} importers)")).collect::<Vec<_>>().join(", ")
-            );
+            let line = format!("\n## Key Modules\n- {}\n", hotspots.into_iter().map(|(p, _)| p).collect::<Vec<_>>().join(", "));
             if out.len() + line.len() <= budget_chars * 8 / 10 {
                 out.push_str(&line);
             }
         }
-        out.push_str(&format!("\n## Map ({} files, {} symbols)\n", map.files.len(), map.symbol_count()));
+        out.push_str("\n## Map (… = more, not shown)\n");
         for line in map_overview(&map) {
             if out.len() + line.len() + 1 > budget_chars {
                 out.push_str("… (truncated; use cortex)\n");
@@ -149,30 +148,77 @@ fn knowledge_line(k: &KnowledgeEntry) -> String {
     format!("- [{}]{}{} {}: {}\n", k.kind, if k.pinned { " (pinned)" } else { "" }, if k.stale { " (stale)" } else { "" }, k.title, first)
 }
 
-/// One line per directory (files, top symbols), largest directories first, stable order.
-/// One line per directory (files, top symbols), largest directories first, stable order.
+/// Left out of the overview: symbols of documents, styles and config files, and `mod` lines, which only
+/// repeat file names.
+const NON_CODE_KINDS: &[&str] = &["impl", "mod", "heading", "key", "section", "element", "rule", "keyframes"];
+
+/// One line per directory with its top symbols, each under its file: with only the folder, models made up
+/// the file name instead of looking it up. `…` marks symbols left out. Directories that most files outside them import come
+/// first, then other code, then the rest; symbols of the most imported files come first.
 fn map_overview(map: &CortexMap) -> Vec<String> {
-    let mut dirs: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
-    for (path, f) in &map.files {
-        let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| ".".into());
-        let e = dirs.entry(dir).or_default();
-        e.0 += 1;
-        for s in f.symbols.iter().filter(|s| s.parent.is_none() && s.kind != "impl") {
-            if e.1.len() < 6 {
-                e.1.push(s.name.clone());
+    let dir_of = |path: &str| path.rsplit_once('/').map_or(".", |(d, _)| d).to_string();
+    let importers = importers(map);
+    let mut dirs: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for path in map.files.keys() {
+        dirs.entry(dir_of(path)).or_default().push(path);
+    }
+    let mut rows: Vec<(usize, usize, String)> = dirs
+        .into_iter()
+        .map(|(dir, mut files)| {
+            let imported_by = |f: &str| importers.get(f).map_or(&[][..], Vec::as_slice);
+            let outside: BTreeSet<&str> = files.iter().flat_map(|f| imported_by(f)).copied().filter(|i| dir_of(i) != dir).collect();
+            files.sort_by_key(|f| std::cmp::Reverse(imported_by(f).len()));
+            let (mut code, mut shown) = (0, 0);
+            let mut parts: Vec<String> = Vec::new();
+            for f in &files {
+                let mut names: Vec<&str> = Vec::new();
+                for s in &map.files[*f].symbols {
+                    if s.parent.is_some() || NON_CODE_KINDS.contains(&s.kind.as_str()) {
+                        continue;
+                    }
+                    code += 1;
+                    if shown < 6 && names.len() < 3 && !names.contains(&s.name.as_str()) {
+                        names.push(&s.name);
+                        shown += 1;
+                    }
+                }
+                if !names.is_empty() {
+                    parts.push(format!("{} ({})", f.rsplit('/').next().unwrap_or(f), names.join(", ")));
+                }
             }
+            if code > shown {
+                parts.push("…".into());
+            }
+            let line = if parts.is_empty() { format!("- {dir}/") } else { format!("- {dir}/: {}", parts.join(", ")) };
+            (outside.len(), code, line)
+        })
+        .collect();
+    rows.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then_with(|| a.2.cmp(&b.2)));
+    rows.into_iter().map(|(_, _, line)| line).collect()
+}
+
+/// Indexed files that import each file, in path order.
+fn importers(map: &CortexMap) -> BTreeMap<&str, Vec<&str>> {
+    let mut out: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (path, f) in &map.files {
+        for imp in f.imports.iter().filter(|imp| map.files.contains_key(*imp)) {
+            out.entry(imp).or_default().push(path);
         }
     }
-    let mut rows: Vec<(String, usize, Vec<String>)> = dirs.into_iter().map(|(d, (n, s))| (d, n, s)).collect();
-    rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    rows.into_iter()
-        .map(
-            |(d, n, syms)| if syms.is_empty() { format!("- {d}/ ({n} files)") } else { format!("- {d}/ ({n} files): {}", syms.join(", ")) },
-        )
-        .collect()
+    out
 }
 
 // ---- Retrieval ---------------------------------------------------------------------------------
+
+/// What changed in Knowledge since a session's Core was rendered from `before`, for the newest message:
+/// the session keeps its first Core, so this is how new, edited and `(stale)` entries reach the model.
+pub fn knowledge_changes(before: &[KnowledgeEntry], now: &[KnowledgeEntry]) -> Option<String> {
+    const MAX_LINES: usize = 20;
+    let known: HashSet<String> = before.iter().map(knowledge_line).collect();
+    let removed = before.iter().filter(|b| !now.iter().any(|n| n.id == b.id)).map(|b| format!("- removed: {}\n", b.title));
+    let lines: String = now.iter().map(knowledge_line).filter(|l| !known.contains(l)).chain(removed).take(MAX_LINES).collect();
+    (!lines.is_empty()).then(|| format!("[Project Cortex: Knowledge changed since this session started]\n{lines}"))
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SearchHit {
@@ -189,17 +235,19 @@ pub struct SearchHit {
     score: u32,
 }
 
-/// Top files ranked by how many other indexed files import them (`in_degree >= 2`).
+/// Top files ranked by how many other indexed files import them (`in_degree >= 2`). Importing a Go
+/// package or a C# namespace imports every file in its folder, so files of one folder with the same
+/// importers count once, as the file with the most symbols.
 pub fn top_hotspots(map: &CortexMap, limit: usize) -> Vec<(String, usize)> {
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for f in map.files.values() {
-        for imp in &f.imports {
-            if map.files.contains_key(imp) {
-                *counts.entry(imp.as_str()).or_insert(0) += 1;
-            }
+    let mut groups: BTreeMap<(&str, Vec<&str>), &str> = BTreeMap::new();
+    for (path, from) in importers(map).into_iter().filter(|(_, from)| from.len() >= 2) {
+        let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+        let shown = groups.entry((dir, from)).or_insert(path);
+        if map.files[path].symbols.len() > map.files[*shown].symbols.len() {
+            *shown = path;
         }
     }
-    let mut rows: Vec<(String, usize)> = counts.into_iter().filter(|(_, n)| *n >= 2).map(|(p, n)| (p.to_string(), n)).collect();
+    let mut rows: Vec<(String, usize)> = groups.into_iter().map(|((_, from), p)| (p.to_string(), from.len())).collect();
     rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     rows.truncate(limit);
     rows
@@ -498,7 +546,7 @@ mod tests {
         let dir = project();
         let core = render_core(dir.path(), 3_000);
         assert!(core.contains("[pitfall] (pinned) Token refresh: Never refresh tokens"));
-        assert!(core.contains("src/auth/ (1 files): refresh_token, Session"), "{core}");
+        assert!(core.contains("- src/auth/: token.rs (refresh_token, Session)"), "{core}");
         assert_eq!(core, render_core(dir.path(), 3_000), "byte-identical when nothing changed");
         assert!(estimate_tokens(&render_core(dir.path(), 600)) <= 650);
     }
@@ -514,6 +562,82 @@ mod tests {
         let core = render_core(dir.path(), 500);
         assert!(core.contains("truncated"));
         assert!(estimate_tokens(&core) <= 520);
+    }
+
+    #[test]
+    fn overview_lists_imported_code_first_and_skips_headings_and_repeats() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        for i in 0..5 {
+            write(&format!("icons/i{i}.svg"), "<svg/>");
+            write(&format!("pages/p{i}.ts"), "import { b } from '../lib/b';\nexport function page() {}\n");
+        }
+        write("lib/a.ts", "export function a() {}\nexport function a2() {}\nexport function a3() {}\nexport function a4() {}\n");
+        write("lib/b.ts", "export function b() {}\n");
+        write("docs/changelog.md", "# Changelog\n\n## Fixed\n\n## Fixed\n");
+        refresh_map(dir.path()).unwrap();
+        let core = render_core(dir.path(), 3_000);
+        let map: Vec<&str> = core.split("## Map").nth(1).unwrap().lines().skip(1).collect();
+        assert_eq!(
+            map,
+            [
+                "- lib/: b.ts (b), a.ts (a, a2, a3), …",
+                "- pages/: p0.ts (page), p1.ts (page), p2.ts (page), p3.ts (page), p4.ts (page)",
+                "- docs/",
+                "- icons/"
+            ]
+        );
+    }
+
+    #[test]
+    fn core_is_the_same_after_an_edit_that_changes_nothing_it_shows() {
+        let dir = project();
+        let file = dir.path().join("src/auth/token.rs");
+        let edit = |text: &str| {
+            fs::write(&file, text).unwrap();
+            refresh_map(dir.path()).unwrap();
+            render_core(dir.path(), 3_000)
+        };
+        let before = edit("fn a() {}\nfn b() {}\nfn c() {}\nfn d() {}\n");
+        assert_eq!(before, edit("fn a() { b() }\nfn b() {}\nfn c() {}\nfn d() {}\nfn e() {}\n"));
+        assert_ne!(before, edit("fn renamed() {}\nfn b() {}\nfn c() {}\nfn d() {}\n"));
+    }
+
+    #[test]
+    fn key_modules_show_a_go_package_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |path: &str, text: &str| {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write("go.mod", "module example.com/app\n");
+        write("db/a.go", "package db\nfunc A() {}\n");
+        write("db/store.go", "package db\nfunc Open() {}\nfunc Close() {}\n");
+        write("log/log.go", "package log\nfunc Info() {}\n");
+        for i in 0..3 {
+            let log = if i < 2 { "import \"example.com/app/log\"\n" } else { "" };
+            write(&format!("api/h{i}.go"), &format!("package api\nimport \"example.com/app/db\"\n{log}func H{i}() {{}}\n"));
+        }
+        let (map, _) = refresh_map(dir.path()).unwrap();
+        assert_eq!(top_hotspots(&map, 5), [("db/store.go".to_string(), 3), ("log/log.go".to_string(), 2)]);
+    }
+
+    #[test]
+    fn knowledge_changes_lists_new_stale_and_removed_entries() {
+        let dir = project();
+        let before = list_knowledge(dir.path());
+        assert_eq!(knowledge_changes(&before, &before), None);
+        fs::write(dir.path().join("src/auth/token.rs"), "pub fn refresh_token() { changed() }\n").unwrap();
+        refresh_map(dir.path()).unwrap();
+        let note = knowledge_changes(&before, &list_knowledge(dir.path())).unwrap();
+        assert!(note.contains("- [pitfall] (pinned) (stale) Token refresh: Never refresh"), "{note}");
+        assert!(knowledge_changes(&before, &[]).unwrap().contains("- removed: Token refresh"));
+        assert!(knowledge_changes(&[], &before).unwrap().contains("Token refresh"));
     }
 
     #[test]

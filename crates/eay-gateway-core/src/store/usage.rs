@@ -77,28 +77,41 @@ impl GatewayStore {
         let source = clip_usage_label(u.source);
         let app = clip_usage_label(u.app);
         let _ = conn.execute(
-            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex, cache_write_tokens, cache_write_1h_tokens, app, saved_chars) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+            "INSERT INTO usage (id, ts, key_id, key_name, provider, account_id, model, input_tokens, output_tokens, duration_ms, status, status_code, error, streaming, cached_tokens, cost, agent, team, project, source, cortex, cache_write_tokens, cache_write_1h_tokens, app, saved_chars, run) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 id, now(), u.key_id, u.key_name, u.provider, u.account_id, u.model,
                 u.input_tokens, u.output_tokens, u.duration_ms, u.status, u.status_code, u.error,
                 i64::from(u.streaming), u.cached_tokens, cost, agent, team, project, source, u.cortex.map(i64::from),
-                u.cache_write_tokens.0, u.cache_write_tokens.1, app, u.saved_chars as i64
+                u.cache_write_tokens.0, u.cache_write_tokens.1, app, u.saved_chars as i64, u.run
             ],
         );
     }
 
     /// One finished agent run in a project folder: how many model turns it took, how many
     /// file-exploration tool calls it made, and the Core size it carried.
-    pub fn record_cortex_run(&self, project: &str, cortex: bool, turns: i64, file_reads: i64, cortex_calls: i64, core_tokens: i64) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_cortex_run(
+        &self,
+        run: &str,
+        project: &str,
+        cortex: bool,
+        turns: i64,
+        file_reads: i64,
+        cortex_calls: i64,
+        core_tokens: i64,
+    ) {
         let conn = self.conn.lock();
         let id = format!("crn_{}", uuid::Uuid::new_v4().simple());
         let _ = conn.execute(
-            "INSERT INTO cortex_runs (id, ts, project, cortex, turns, file_reads, cortex_calls, core_tokens) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![id, now(), project, i64::from(cortex), turns, file_reads, cortex_calls, core_tokens],
+            "INSERT INTO cortex_runs (id, ts, project, cortex, turns, file_reads, cortex_calls, core_tokens, run) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![id, now(), project, i64::from(cortex), turns, file_reads, cortex_calls, core_tokens, run],
         );
     }
 
-    /// Cortex on vs off for one project since `since`: averages per request and per run.
+    /// Cortex on vs off for one project since `since`: averages per request and per run. Compare the
+    /// `run_*` numbers: Cortex makes fewer but larger requests, so the average request looks like a loss.
+    /// They count every request of a run, subagents included, and leave out runs from before usage rows
+    /// named their run.
     pub fn cortex_comparison(&self, project: &str, since: f64) -> Value {
         let conn = self.conn.lock();
         let side = |on: i64| -> Value {
@@ -135,21 +148,45 @@ impl GatewayStore {
                     },
                 )
                 .unwrap_or_else(|_| json!({}));
+            let per_run = conn
+                .query_row(
+                    "SELECT COUNT(*), AVG(input), AVG(input - cached), AVG(cost) FROM (
+                       SELECT SUM(COALESCE(input_tokens,0)) AS input, SUM(COALESCE(cached_tokens,0)) AS cached, SUM(COALESCE(cost,0)) AS cost
+                       FROM usage WHERE project = ?1 AND run IN (SELECT run FROM cortex_runs WHERE project = ?1 AND ts >= ?2 AND cortex = ?3)
+                       GROUP BY run)",
+                    params![project, since, on],
+                    |r| {
+                        Ok(json!({
+                            "measured_runs": r.get::<_, i64>(0)?,
+                            "run_input_tokens": r.get::<_, Option<f64>>(1)?.unwrap_or(0.0).round(),
+                            "run_uncached_input_tokens": r.get::<_, Option<f64>>(2)?.unwrap_or(0.0).round(),
+                            "run_cost": r.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                        }))
+                    },
+                )
+                .unwrap_or_else(|_| json!({}));
             let mut v = req;
-            if let (Some(a), Some(b)) = (v.as_object_mut(), runs.as_object()) {
-                a.extend(b.clone());
+            for part in [runs, per_run] {
+                if let (Some(a), Some(b)) = (v.as_object_mut(), part.as_object()) {
+                    a.extend(b.clone());
+                }
             }
             v
         };
         let (on, off) = (side(1), side(0));
-        let pct = |field: &str| -> Option<f64> {
+        let saved = |field: &str, count: &str| -> Option<f64> {
             let (a, b) = (on[field].as_f64()?, off[field].as_f64()?);
-            (b > 0.0 && on["requests"].as_i64().unwrap_or(0) > 0).then(|| ((b - a) / b * 100.0).round())
+            (b > 0.0 && on[count].as_i64().unwrap_or(0) > 0).then(|| ((b - a) / b * 100.0).round())
         };
+        let pct = |field: &str| saved(field, "requests");
+        let run_pct = |field: &str| saved(field, "measured_runs");
         json!({
             "on": on,
             "off": off,
             "savings_pct": {
+                "run_input_tokens": run_pct("run_input_tokens"),
+                "run_uncached_input_tokens": run_pct("run_uncached_input_tokens"),
+                "run_cost": run_pct("run_cost"),
                 "input_tokens": pct("avg_input_tokens"),
                 "file_reads": pct("avg_file_reads"),
                 "turns": pct("avg_turns"),

@@ -75,6 +75,8 @@ pub struct ChatOptions {
     pub cortex_off: bool,
     /// Shorten command output in tool results; None follows the gateway setting.
     pub token_saver: Option<bool>,
+    /// Run that a subagent's usage belongs to; None for a request of its own.
+    pub usage_run: Option<String>,
     /// Characters the token saver already took out of this request.
     pub saved_chars: Option<usize>,
     /// Set by `native_messages` when it hands the request on: the attempts it made. The request has then
@@ -97,6 +99,8 @@ pub(crate) struct UsageTags {
     pub app: Option<String>,
     /// Project Cortex on/off for this run; `None` when there is no project folder.
     pub cortex: Option<bool>,
+    /// Client request this belongs to; its subagents have the same one.
+    pub run: Option<String>,
     /// Characters the token saver took out of the request.
     pub saved_chars: usize,
 }
@@ -154,6 +158,8 @@ pub struct GatewayEngine {
     mcp_tools: Arc<parking_lot::Mutex<HashMap<String, McpToolsEntry>>>,
     /// In-flight request count per virtual key, for `max_concurrent`.
     inflight: Arc<parking_lot::Mutex<HashMap<String, i64>>>,
+    /// The Core each session started with, by session and project folder.
+    cortex_cores: Arc<parking_lot::Mutex<HashMap<(String, String), prepare::SessionCore>>>,
 }
 
 /// Held for the life of one request (including its streamed body); frees the key's slot on drop.
@@ -194,6 +200,7 @@ impl GatewayEngine {
             sticky: Default::default(),
             mcp_tools: Default::default(),
             inflight: Default::default(),
+            cortex_cores: Default::default(),
         }
     }
 
