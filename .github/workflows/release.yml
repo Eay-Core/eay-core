@@ -48,7 +48,7 @@ jobs:
         if: matrix.zig
         run: |
           pip3 install --user ziglang==0.15.2
-          cargo install --locked cargo-zigbuild --version 0.24.1
+          cargo install --locked cargo-zigbuild --version 0.25.1
       - name: Build
         shell: bash
         run: |
