@@ -157,7 +157,11 @@ impl CodexStreamTranslator {
     }
 
     pub fn chunk_data(&self, delta: Value, finish_reason: Option<&str>) -> String {
-        let frame = json!({
+        format!("data: {}\n\n", self.chunk(delta, finish_reason))
+    }
+
+    pub(super) fn chunk(&self, delta: Value, finish_reason: Option<&str>) -> Value {
+        json!({
             "id": self.id,
             "object": "chat.completion.chunk",
             "created": self.created,
@@ -167,8 +171,7 @@ impl CodexStreamTranslator {
                 "delta": delta,
                 "finish_reason": finish_reason,
             }]
-        });
-        format!("data: {}\n\n", serde_json::to_string(&frame).unwrap_or_default())
+        })
     }
 
     pub fn feed(&mut self, ev: &Value) -> Vec<String> {

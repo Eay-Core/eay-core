@@ -47,7 +47,7 @@ impl GatewayEngine {
                     })
                     .chain(futures::stream::once(async move {
                         let sse = std::mem::take(&mut *tail_seen.lock());
-                        let reply = aggregate_sse(&sse, (0, 0));
+                        let reply = aggregate_sse(&sse);
                         if sse_error(&sse).is_none() && session_reply_has_content(&reply) {
                             engine.append_session_turn(&sid, &incoming_turns, &reply);
                         }

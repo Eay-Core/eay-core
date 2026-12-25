@@ -230,6 +230,10 @@ async fn fetch_with(client: &Client, provider: &str, cred: &Value) -> Result<Acc
     if provider == "grok-cli" && q.plan.is_none() {
         q.plan = grok_plan(tok);
     }
+    // The login knows the subscription; the usage answer does not say it.
+    if provider == "claude" && cred["plan"].is_string() {
+        q.plan = None;
+    }
     Ok(q)
 }
 

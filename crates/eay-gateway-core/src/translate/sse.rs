@@ -81,7 +81,20 @@ impl SseToOpenAi {
         }
         self.finished = true;
         let reason = if self.tool_count > 0 { "tool_calls" } else { reason };
-        vec![self.base.chunk_data(json!({}), Some(reason)), "data: [DONE]\n\n".to_string()]
+        vec![self.finish_chunk(reason), "data: [DONE]\n\n".to_string()]
+    }
+
+    /// The last chunk, with the usage if the upstream reported any.
+    pub fn finish_chunk(&self, reason: &str) -> String {
+        let mut chunk = self.base.chunk(json!({}), Some(reason));
+        let (input, output) = self.usage;
+        if input + output > 0 {
+            chunk["usage"] = json!({
+                "prompt_tokens": input, "completion_tokens": output, "total_tokens": input + output,
+                "prompt_tokens_details": { "cached_tokens": self.cached, "cache_write_tokens": self.cache_write.0 + self.cache_write.1 },
+            });
+        }
+        format!("data: {chunk}\n\n")
     }
 
     /// Err carries an upstream error event.
@@ -323,7 +336,7 @@ impl SseToOpenAi {
 }
 
 /// Folds OpenAI chat.completion.chunk SSE frames into one non-streaming chat.completion.
-pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
+pub fn aggregate_sse(sse: &str) -> Value {
     let (mut id, mut model, mut created) = (Value::Null, Value::Null, json!(now_secs()));
     let mut content = String::new();
     let mut reasoning = String::new();
@@ -332,6 +345,7 @@ pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
     let mut unsigned_from = 0;
     let mut finish = Value::Null;
     let mut tools: Vec<Value> = Vec::new();
+    let mut usage = json!({});
     for line in sse.lines() {
         let Some(data) = line.trim().strip_prefix("data:") else { continue };
         let Ok(ev) = serde_json::from_str::<Value>(data.trim()) else { continue };
@@ -339,6 +353,9 @@ pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
             id = ev["id"].clone();
             model = ev["model"].clone();
             created = ev["created"].clone();
+        }
+        if ev["usage"].is_object() {
+            usage = ev["usage"].clone();
         }
         let ch = &ev["choices"][0];
         if let Some(t) = ch["delta"]["content"].as_str() {
@@ -384,9 +401,13 @@ pub fn aggregate_sse(sse: &str, usage: (i64, i64)) -> Value {
     if !blocks.is_empty() {
         message["thinking_blocks"] = json!(blocks);
     }
+    let (input, output) = (usage["prompt_tokens"].as_i64().unwrap_or(0), usage["completion_tokens"].as_i64().unwrap_or(0));
+    usage["prompt_tokens"] = json!(input);
+    usage["completion_tokens"] = json!(output);
+    usage["total_tokens"] = json!(input + output);
     json!({
         "id": id, "object": "chat.completion", "created": created, "model": model,
         "choices": [{ "index": 0, "message": message, "finish_reason": if finish.is_null() { json!("stop") } else { finish } }],
-        "usage": { "prompt_tokens": usage.0, "completion_tokens": usage.1, "total_tokens": usage.0 + usage.1 },
+        "usage": usage,
     })
 }

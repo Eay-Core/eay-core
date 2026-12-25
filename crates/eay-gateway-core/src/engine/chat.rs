@@ -216,7 +216,7 @@ impl GatewayEngine {
         // so failover reaches healthy downstream providers quickly instead of timing out.
         // An empty 200 (reasoning, no text) does not skip the bucket: the next model on that provider still runs.
         let mut skipped_buckets: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut last_empty: Option<(Vec<u8>, (i64, i64))> = None;
+        let mut last_empty: Option<Vec<u8>> = None;
 
         for (target, acc) in self.plan_attempts(&targets, &settings) {
             if !self.store.is_provider_enabled(&target.provider) {
@@ -400,7 +400,6 @@ impl GatewayEngine {
             };
             match held {
                 HeldReply::Empty(bytes) => {
-                    let usage = tr.lock().usage;
                     last_error = format!("{target_pub} finished with no answer");
                     if no_failover {
                         self.activity.emit_phase(
@@ -412,7 +411,7 @@ impl GatewayEngine {
                             Some(&target_pub),
                             None,
                         );
-                        return Ok(replay_held(wants_stream, bytes, usage));
+                        return Ok(replay_held(wants_stream, bytes));
                     }
                     self.activity.emit_phase(
                         run_id,
@@ -423,7 +422,7 @@ impl GatewayEngine {
                         Some(&target_pub),
                         None,
                     );
-                    last_empty = Some((bytes, usage));
+                    last_empty = Some(bytes);
                     continue;
                 }
                 HeldReply::Forward(frames) => {
@@ -446,17 +445,16 @@ impl GatewayEngine {
                         }
                     }
                     drop(frames);
-                    let usage = tr.lock().usage;
                     if let Some(msg) = sse_error(&sse) {
                         return Err(ChatError::BadGateway(msg));
                     }
-                    return Ok(ChatReply::Json(aggregate_sse(&sse, usage)));
+                    return Ok(ChatReply::Json(aggregate_sse(&sse)));
                 }
             }
         }
 
-        if let Some((bytes, usage)) = last_empty {
-            return Ok(replay_held(wants_stream, bytes, usage));
+        if let Some(bytes) = last_empty {
+            return Ok(replay_held(wants_stream, bytes));
         }
 
         self.activity.emit_phase(run_id, parent_id, agent_label, "failed", format!("Failed: {last_error}"), None, None);
@@ -464,10 +462,10 @@ impl GatewayEngine {
     }
 }
 
-fn replay_held(wants_stream: bool, bytes: Vec<u8>, usage: (i64, i64)) -> ChatReply {
+fn replay_held(wants_stream: bool, bytes: Vec<u8>) -> ChatReply {
     if !wants_stream {
         let sse = String::from_utf8_lossy(&bytes).into_owned();
-        return ChatReply::Json(aggregate_sse(&sse, usage));
+        return ChatReply::Json(aggregate_sse(&sse));
     }
     ChatReply::Stream(futures::stream::once(async move { Ok(Bytes::from(bytes)) }).boxed())
 }

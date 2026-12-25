@@ -101,11 +101,37 @@ pub async fn complete_claude_pkce_flow(
         "access_token": access_token,
         "refresh_token": refresh_token,
         "email": email,
-        "expires_at": expires_at
+        "expires_at": expires_at,
+        "plan": claude_plan(client, access_token).await,
     });
 
     store.update_or_save_account("claude", &cred, None, email.as_deref(), target_account_id).map_err(OAuthError::Store)?;
 
     mgr.remove_session(session_id);
     Ok(())
+}
+
+/// The account's subscription, such as `max`. None if Anthropic does not say.
+pub(super) async fn claude_plan(client: &Client, access_token: &str) -> Option<String> {
+    let request = client
+        .get("https://api.anthropic.com/api/oauth/profile")
+        .bearer_auth(access_token)
+        .header("anthropic-beta", "oauth-2025-04-20")
+        .timeout(Duration::from_secs(10));
+    plan_of(&request.send().await.ok()?.json().await.ok()?)
+}
+
+fn plan_of(profile: &Value) -> Option<String> {
+    profile["organization"]["organization_type"].as_str()?.strip_prefix("claude_").map(String::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_plan_comes_from_the_type_of_organization() {
+        assert_eq!(plan_of(&json!({ "organization": { "organization_type": "claude_max" } })).as_deref(), Some("max"));
+        assert_eq!(plan_of(&json!({ "error": { "type": "authentication_error" } })), None);
+    }
 }

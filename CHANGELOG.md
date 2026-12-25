@@ -4,6 +4,10 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Fixed
+- **Token counts in streamed `/v1/messages` answers** were always 0 when the request was translated, as for `claude -p`, the Agent SDK and every provider other than Claude. They now have the real numbers, with cached tokens apart as Claude reports them; answers without streaming count those apart too. The last chunk of `/v1/chat/completions` and the end of `/v1/responses` streams also have the usage for providers where it was missing.
+- **Claude accounts showed as "Free"** whatever their subscription, and `auto` then left out Opus. The plan is now read at login and with every new token, so accounts that are already connected show it within a day.
+
 ## [0.21.0] - 2026-12-25
 
 ### Added
