@@ -4,6 +4,8 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-25
+
 ### Added
 - **Cortex savings per run**: `cortex_comparison` in a project's usage now has the input tokens, uncached input tokens and cost of a whole run, subagents included (`run_input_tokens`, `run_uncached_input_tokens`, `run_cost`, also in `savings_pct`). The averages per request made Cortex look like a loss, because it leads to fewer but larger requests. Only runs from this version on are counted; the existing fields stay.
 
