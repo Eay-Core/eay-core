@@ -424,11 +424,9 @@ pub async fn handle_anthropic_messages(
     match engine.chat_completions_with_options(key, oa_payload, opts).await {
         Ok(ChatReply::Stream(frames)) => {
             let mut conv = OpenAiToAnthropicSse::new(requested_model);
-            let mapped = frames.map(move |item| {
-                item.map(|bytes| {
-                    let s = String::from_utf8_lossy(&bytes);
-                    Bytes::from(conv.feed_sse_chunk(&s))
-                })
+            let mapped = frames.map(move |item| match item {
+                Ok(bytes) => Ok(Bytes::from(conv.feed_sse_chunk(&String::from_utf8_lossy(&bytes)))),
+                Err(e) => conv.finish_answered().map(Bytes::from).ok_or(e),
             });
             let mut resp = Response::new(Body::from_stream(mapped));
             let h = resp.headers_mut();

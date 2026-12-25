@@ -384,7 +384,7 @@ impl KiroStream {
             Some("max_tokens" | "length" | "MAX_TOKENS") => "length",
             _ => "stop",
         };
-        out.push(tr.base.chunk_data(json!({}), Some(reason)));
+        out.push(tr.finish_chunk(reason));
         out.push("data: [DONE]\n\n".into());
         out
     }

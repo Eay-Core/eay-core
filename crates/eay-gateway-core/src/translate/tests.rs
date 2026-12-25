@@ -417,8 +417,7 @@ mod aggregate_sse {
     use super::*;
 
     fn agg() -> Value {
-        let (t, sse) = super::sse_codex_finished();
-        aggregate_sse(&sse, t.usage)
+        aggregate_sse(&super::sse_codex_finished().1)
     }
 
     #[test]
@@ -615,6 +614,53 @@ mod anthropic_native {
         assert_eq!(ant["content"][0], json!({ "type": "text", "text": "Hi!" }));
         assert_eq!(ant["usage"]["input_tokens"], 12);
         assert_eq!(ant["usage"]["output_tokens"], 3);
+    }
+
+    /// The events of a translated stream that ends with `[DONE]`.
+    fn events(chunks: &[Value]) -> Vec<Value> {
+        let sse: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
+        let out = OpenAiToAnthropicSse::new("m".into()).feed_sse_chunk(&(sse + "data: [DONE]\n\n"));
+        out.lines().filter_map(|l| l.strip_prefix("data: ")).map(|d| serde_json::from_str(d).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_translated_stream_reports_usage_that_follows_the_finish_reason() {
+        let text = json!({ "choices": [{ "delta": { "content": "Hi" } }] });
+        let stop = json!({ "choices": [{ "delta": {}, "finish_reason": "length" }] });
+        let usage = json!({ "choices": [], "usage": { "prompt_tokens": 12, "completion_tokens": 3, "prompt_tokens_details": { "cached_tokens": 5 } } });
+        let with_usage = events(&[text.clone(), stop.clone(), usage]);
+        let [.., delta, end] = &with_usage[..] else { panic!("{with_usage:?}") };
+        assert_eq!((&delta["delta"]["stop_reason"], &end["type"]), (&json!("max_tokens"), &json!("message_stop")));
+        assert_eq!(
+            delta["usage"],
+            json!({ "input_tokens": 7, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 5, "output_tokens": 3 })
+        );
+        assert_eq!(events(&[text.clone(), stop.clone()]).len(), with_usage.len(), "the end is sent once, also without usage");
+
+        let mut broken = OpenAiToAnthropicSse::new("m".into());
+        broken.feed_sse_chunk(&format!("data: {text}\n\n"));
+        assert_eq!(broken.finish_answered(), None, "half an answer stays an error");
+        broken.feed_sse_chunk(&format!("data: {stop}\n\n"));
+        assert!(broken.finish_answered().unwrap().contains("message_stop"));
+    }
+
+    #[test]
+    fn claude_usage_survives_the_way_through_the_openai_format() {
+        let mut tr = SseToOpenAi::new("claude", "cc/m".into());
+        let usage = json!({ "input_tokens": 2, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 30, "output_tokens": 1 });
+        let frames: String = [
+            json!({ "type": "message_start", "message": { "usage": usage } }),
+            json!({ "type": "content_block_delta", "delta": { "type": "text_delta", "text": "Hi" } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 7 } }),
+        ]
+        .iter()
+        .flat_map(|ev| tr.feed(ev).unwrap())
+        .collect();
+        let expected = json!({ "input_tokens": 2, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 30, "output_tokens": 7 });
+        assert!(OpenAiToAnthropicSse::new("m".into()).feed_sse_chunk(&frames).contains(&format!("\"usage\":{expected}")));
+        let whole = aggregate_sse(&frames);
+        assert_eq!((&whole["usage"]["prompt_tokens"], &whole["usage"]["total_tokens"]), (&json!(232), &json!(239)));
+        assert_eq!(openai_completion_to_anthropic(&whole, "m")["usage"], expected);
     }
 
     #[test]
@@ -832,7 +878,7 @@ mod thinking {
         .map(chunk)
         .concat();
         let expected = json!([{ "type": "thinking", "thinking": "one", "signature": "S1" }, { "type": "thinking", "thinking": "", "signature": "S2" }]);
-        assert_eq!(aggregate_sse(&frames, (0, 0))["choices"][0]["message"]["thinking_blocks"], expected);
+        assert_eq!(aggregate_sse(&frames)["choices"][0]["message"]["thinking_blocks"], expected);
         let events = OpenAiToAnthropicSse::new("m".into()).feed_sse_chunk(&frames);
         let parsed: Vec<Value> =
             events.lines().filter_map(|l| l.strip_prefix("data: ")).map(|d| serde_json::from_str(d).unwrap()).collect();
@@ -908,7 +954,7 @@ mod thinking {
         ] {
             frames.push_str(&tr.feed(&ev).unwrap().concat());
         }
-        let reply = aggregate_sse(&frames, (0, 0));
+        let reply = aggregate_sse(&frames);
         let msg = &reply["choices"][0]["message"];
         assert_eq!(msg["content"], "Answer");
         assert_eq!(msg["reasoning_content"], "Let me think");
@@ -965,7 +1011,7 @@ mod thinking {
             )
             .unwrap()
             .concat();
-        let reply = aggregate_sse(&out, (0, 0));
+        let reply = aggregate_sse(&out);
         assert_eq!(reply["choices"][0]["message"]["content"], "answer");
         assert_eq!(reply["choices"][0]["message"]["reasoning_content"], "thinking...");
     }

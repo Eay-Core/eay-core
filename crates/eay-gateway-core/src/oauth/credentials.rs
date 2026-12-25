@@ -265,6 +265,11 @@ pub async fn fresh_credential(client: &Client, store: &GatewayStore, acc: &Accou
             c["plan"] = json!(plan);
         }
     }
+    if acc.provider == "claude" && changed {
+        if let Some(plan) = super::claude::claude_plan(client, c["access_token"].as_str().unwrap_or("")).await {
+            c["plan"] = json!(plan);
+        }
+    }
     // Gemini routes through Cloud Code Assist, which needs the account's project id.
     let mut changed = changed;
     if acc.provider == "gemini-cli" && c["project_id"].as_str().is_none() {

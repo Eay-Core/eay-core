@@ -386,6 +386,7 @@ async fn anthropic_messages_streaming_with_a_tool_call() {
     assert_eq!(serde_json::from_str::<Value>(&args).unwrap(), json!({ "city": "Oslo" }));
     let stop = ev.iter().find(|e| e["type"] == "message_delta").unwrap();
     assert_eq!(stop["delta"]["stop_reason"], "tool_use");
+    assert_eq!((&stop["usage"]["input_tokens"], &stop["usage"]["output_tokens"]), (&json!(7), &json!(3)));
     // The upstream saw the tool in OpenAI form.
     assert_eq!(gw.seen.lock().unwrap().last().unwrap()["tools"][0]["function"]["name"], "get_weather");
 }

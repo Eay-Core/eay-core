@@ -526,10 +526,21 @@ pub fn openai_completion_to_anthropic(resp: &Value, requested_model: &str) -> Va
         "content": content,
         "stop_reason": stop_reason,
         "stop_sequence": null,
-        "usage": {
-            "input_tokens": resp["usage"]["prompt_tokens"].as_i64().unwrap_or(0),
-            "output_tokens": resp["usage"]["completion_tokens"].as_i64().unwrap_or(0),
-        }
+        "usage": anthropic_usage(&resp["usage"]),
+    })
+}
+
+/// Anthropic counts cached input apart from `input_tokens`, OpenAI as part of `prompt_tokens`.
+fn anthropic_usage(usage: &Value) -> Value {
+    let details = &usage["prompt_tokens_details"];
+    let [input, output, cached, written] =
+        [&usage["prompt_tokens"], &usage["completion_tokens"], &details["cached_tokens"], &details["cache_write_tokens"]]
+            .map(|n| n.as_i64().unwrap_or(0));
+    json!({
+        "input_tokens": (input - cached - written).max(0),
+        "cache_creation_input_tokens": written,
+        "cache_read_input_tokens": cached,
+        "output_tokens": output,
     })
 }
 
@@ -544,6 +555,9 @@ pub struct OpenAiToAnthropicSse {
     text_block: Option<usize>,
     next_index: usize,
     tool_blocks: std::collections::HashMap<usize, usize>,
+    /// Known once the answer is complete. Its usage can still follow in a chunk of its own.
+    stop_reason: Option<&'static str>,
+    usage: Value,
     finished: bool,
 }
 
@@ -557,6 +571,8 @@ impl OpenAiToAnthropicSse {
             text_block: None,
             next_index: 0,
             tool_blocks: std::collections::HashMap::new(),
+            stop_reason: None,
+            usage: anthropic_usage(&Value::Null),
             finished: false,
         }
     }
@@ -605,7 +621,7 @@ impl OpenAiToAnthropicSse {
             let Some(data) = line.trim().strip_prefix("data:") else { continue };
             let data = data.trim();
             if data == "[DONE]" {
-                self.finish_into(&mut out, "end_turn");
+                self.finish_into(&mut out);
                 continue;
             }
             let Ok(ev) = serde_json::from_str::<Value>(data) else { continue };
@@ -679,33 +695,52 @@ impl OpenAiToAnthropicSse {
                 }
             }
             if let Some(fr) = ev["choices"][0]["finish_reason"].as_str() {
-                let reason = match fr {
+                self.stop_reason = Some(match fr {
                     "tool_calls" => "tool_use",
                     "length" => "max_tokens",
                     _ => "end_turn",
-                };
-                self.finish_into(&mut out, reason);
+                });
+                self.close_blocks(&mut out);
+            }
+            if ev["usage"].is_object() {
+                self.usage = anthropic_usage(&ev["usage"]);
+                if self.stop_reason.is_some() {
+                    self.finish_into(&mut out);
+                }
             }
         }
         out
     }
 
-    fn finish_into(&mut self, out: &mut String, reason: &str) {
+    /// The end of a complete answer whose connection broke before `[DONE]`.
+    pub fn finish_answered(&mut self) -> Option<String> {
+        self.stop_reason?;
+        let mut out = String::new();
+        self.finish_into(&mut out);
+        Some(out)
+    }
+
+    fn close_blocks(&mut self, out: &mut String) {
+        Self::close(out, &mut self.thinking_block);
+        Self::close(out, &mut self.text_block);
+        let mut tools: Vec<usize> = self.tool_blocks.drain().map(|(_, block)| block).collect();
+        tools.sort_unstable();
+        for b in tools {
+            out.push_str(&Self::event("content_block_stop", json!({ "type": "content_block_stop", "index": b })));
+        }
+    }
+
+    fn finish_into(&mut self, out: &mut String) {
         if self.finished {
             return;
         }
         self.finished = true;
         self.ensure_started(out);
-        Self::close(out, &mut self.thinking_block);
-        Self::close(out, &mut self.text_block);
-        let mut tools: Vec<usize> = self.tool_blocks.values().copied().collect();
-        tools.sort_unstable();
-        for b in tools {
-            out.push_str(&Self::event("content_block_stop", json!({ "type": "content_block_stop", "index": b })));
-        }
+        self.close_blocks(out);
+        let reason = self.stop_reason.unwrap_or("end_turn");
         out.push_str(&Self::event(
             "message_delta",
-            json!({ "type": "message_delta", "delta": { "stop_reason": reason, "stop_sequence": null }, "usage": { "output_tokens": 0 } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": reason, "stop_sequence": null }, "usage": self.usage }),
         ));
         out.push_str(&Self::event("message_stop", json!({ "type": "message_stop" })));
     }
