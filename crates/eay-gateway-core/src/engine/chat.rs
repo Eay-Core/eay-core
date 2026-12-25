@@ -78,7 +78,9 @@ impl GatewayEngine {
         body: Value,
         opts: ChatOptions,
     ) -> Result<ChatReply, ChatError> {
-        self.admit_rate(key.as_ref())?;
+        if opts.after_native.is_none() {
+            self.admit_rate(key.as_ref())?;
+        }
         if body["stream"] != true {
             return self.clone().run_chat(key, body, opts, None).await;
         }
@@ -200,6 +202,7 @@ impl GatewayEngine {
         media_req: crate::translate::MediaRequirements,
         tags: &UsageTags,
         no_failover: bool,
+        tried: &[String],
         mut live: Option<&mut LiveReply>,
     ) -> Result<ChatReply, ChatError> {
         let wants_stream = body.get("stream").and_then(|s| s.as_bool()).unwrap_or(false);
@@ -220,7 +223,7 @@ impl GatewayEngine {
                 continue;
             }
             let cool = cool_key(&target, acc.as_ref());
-            if skipped_buckets.contains(&cool) {
+            if skipped_buckets.contains(&cool) || tried.contains(&super::native::attempt_id(&target, acc.as_ref())) {
                 continue;
             }
             let target_pub = target.public();

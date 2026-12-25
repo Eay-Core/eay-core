@@ -22,7 +22,7 @@ path = "src/main.rs"
 eay-gateway-core.workspace = true
 axum = { version = "0.7", features = ["json", "ws"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 tokio.workspace = true
 futures.workspace = true
 tracing.workspace = true

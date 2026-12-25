@@ -141,6 +141,46 @@ fn emit_stream_activity(frames: &[String], last_phase: &mut String, guard: &Usag
     }
 }
 
+/// Reads usage and live activity from a Claude answer that is passed on untouched.
+pub(super) struct UsageTap {
+    guard: UsageGuard,
+    streaming: bool,
+    /// The current line of a stream, or all of a plain JSON answer.
+    buf: Vec<u8>,
+    last_phase: String,
+}
+
+impl UsageTap {
+    pub(super) fn new(guard: UsageGuard, streaming: bool) -> Self {
+        Self { guard, streaming, buf: Vec::new(), last_phase: String::new() }
+    }
+
+    pub(super) fn push(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+        while let Some(end) = self.buf.iter().position(|b| *b == b'\n').filter(|_| self.streaming) {
+            let line: Vec<u8> = self.buf.drain(..=end).collect();
+            if let Some(event) = line.strip_prefix(b"data:").and_then(|d| serde_json::from_slice(d).ok()) {
+                self.feed(&event);
+            }
+        }
+    }
+
+    fn feed(&mut self, event: &Value) {
+        // An error event reaches the client as it is.
+        let frames = self.guard.tr.lock().feed(event).unwrap_or_default();
+        emit_stream_activity(&frames, &mut self.last_phase, &self.guard);
+    }
+}
+
+impl Drop for UsageTap {
+    fn drop(&mut self) {
+        if let Some(message) = serde_json::from_slice::<Value>(&self.buf).ok().filter(|_| !self.streaming) {
+            self.feed(&json!({ "type": "message_delta", "usage": message["usage"] }));
+            self.feed(&json!({ "type": "message_start", "message": message }));
+        }
+    }
+}
+
 /// Kiro replies with a binary AWS event stream instead of SSE.
 fn kiro_frames(upstream: reqwest::Response, tr: Arc<parking_lot::Mutex<SseToOpenAi>>, guard: UsageGuard, start: String) -> ChatStream {
     let state = Arc::new(parking_lot::Mutex::new(crate::kiro::KiroStream::default()));

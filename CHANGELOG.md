@@ -4,6 +4,12 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Added
+- **`POST /v1/messages/count_tokens`** counts tokens with a connected Claude subscription or Anthropic API key.
+
+### Changed
+- **Claude requests on `/v1/messages` are no longer translated** when they go to a Claude subscription or Anthropic API key. Server tools, `tool_choice`, `metadata`, the client's `anthropic-beta` values and fields the gateway does not know now reach Claude, and its events and errors come back as they are. Requests that use gateway features, or go to another provider, are translated as before. The gateway no longer adds cache breakpoints or shortens old tool results in requests it passes through.
+
 ## [0.20.2] - 2026-12-24
 
 ### Fixed

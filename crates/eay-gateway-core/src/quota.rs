@@ -54,7 +54,7 @@ pub struct AccountQuota {
 pub fn to_unix_secs(v: &Value) -> Option<f64> {
     let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
     if let Some(n) = n {
-        return (n > 0.0).then(|| if n >= 1e12 { n / 1000.0 } else { n });
+        return (n > 0.0).then_some(if n >= 1e12 { n / 1000.0 } else { n });
     }
     let s = v.as_str()?;
     chrono::DateTime::parse_from_rfc3339(s).map(|d| d.timestamp() as f64).ok().or_else(|| {

@@ -74,6 +74,26 @@ impl GatewayEngine {
         let status = upstream.status();
         let retry_after = upstream.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
         let err_text = upstream.text().await.unwrap_or_default();
+        let failed = (status, retry_after, err_text.as_str());
+        self.record_upstream_error(failed, target, acc, cool, key, key_name, t0, streaming, cooldown_secs, tags)
+    }
+
+    /// Logs a failed attempt (status, `retry-after`, body), benches the upstream if it is out of quota,
+    /// and returns the message for the caller.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_upstream_error(
+        &self,
+        (status, retry_after, err_text): (reqwest::StatusCode, Option<u64>, &str),
+        target: &Target,
+        acc: Option<&AccountRecord>,
+        cool: &str,
+        key: Option<&VirtualKeyRecord>,
+        key_name: &str,
+        t0: std::time::Instant,
+        streaming: bool,
+        cooldown_secs: u64,
+        tags: &UsageTags,
+    ) -> String {
         self.store.record_usage(&UsageEntry {
             key_id: key.map(|k| k.id.as_str()),
             key_name: Some(key_name),
@@ -87,7 +107,7 @@ impl GatewayEngine {
             duration_ms: t0.elapsed().as_millis() as i64,
             status: "error",
             status_code: i64::from(status.as_u16()),
-            error: Some(&err_text),
+            error: Some(err_text),
             streaming,
             agent: tags.agent.as_deref(),
             team: tags.team.as_deref(),
@@ -97,7 +117,7 @@ impl GatewayEngine {
             cortex: tags.cortex,
         });
         let mut msg = format!("{} HTTP {}: {}", target.public(), status, err_text.chars().take(300).collect::<String>());
-        if let Some(secs) = cooldown_for(status.as_u16(), retry_after, &err_text, cooldown_secs) {
+        if let Some(secs) = cooldown_for(status.as_u16(), retry_after, err_text, cooldown_secs) {
             self.store.cool_down(cool, secs);
             msg.push_str(&format!(" (cooling {secs}s)"));
         }
