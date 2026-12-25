@@ -4,6 +4,9 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Fixed
+- **Claude Code's auto mode with `claude -p` and the Agent SDK** on a Claude subscription: Claude's own checks of each action never arrived, because the gateway translated these requests and dropped the `safeguards` field. They are now passed through unchanged, like those of interactive Claude Code. From 16 February 2027 Claude Code denies such actions without these checks.
+
 ## [0.21.1] - 2026-12-25
 
 ### Fixed

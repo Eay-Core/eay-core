@@ -62,8 +62,11 @@ A request is translated instead when:
 - the gateway has to change the body: an `agent/` model, skills, MCP servers, a session, project or team, web
   search or deep research, `x-eay-redact`, `x-eay-max-context-chars`, a virtual key with a project, skills or a tool
   policy, or a chat without tools that asks for a picture or document;
-- it goes to a Claude subscription and its system prompt is not the one of Claude Code. Claude Code's
-  `claude -p` and the Agent SDK can send another prompt; use an Anthropic API key to pass those through.
+- it goes to a Claude subscription and its system prompt does not start like the one of Claude Code,
+  `claude -p` or the Agent SDK. Use an Anthropic API key to pass those through.
+
+A translated request loses fields the gateway does not know, such as the `safeguards` of Claude Code's
+[auto mode](integrations.md#claude-code).
 
 ### `POST /v1/messages/count_tokens`
 

@@ -56,6 +56,13 @@ Claude Code's permission modes (plan, accept edits, bypass) run in Claude Code i
 unchanged. "Think" / "think hard" / "ultrathink" are forwarded as the matching reasoning effort to
 whichever provider answers.
 
+Auto mode needs Claude to check each action on its side. That works for requests the gateway
+[passes through](api.md#claude-pass-through) to Claude. For translated requests, such as those answered by
+another provider or changed by a skill, session or tool policy, Claude Code makes its own check requests, and
+[from 16 February 2027](https://code.claude.com/docs/en/auto-mode-classifier-billing) it asks you or denies the
+action instead. To see which applies, run `/status` in an auto mode session: **Auto mode server** should still
+say `Enabled` after Claude ran a command.
+
 ### Codex CLI
 
 `connect` writes this to `~/.codex/config.toml`, with your key as `experimental_bearer_token` if you
