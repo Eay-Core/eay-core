@@ -470,6 +470,7 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         // Models, Usage, Stats, Settings
         .route("/gateway/models", get(settings::handle_admin_models))
         .route("/gateway/usage", get(settings::handle_list_usage).delete(settings::handle_clear_usage))
+        .route("/gateway/usage/import", post(settings::handle_import_usage))
         .route("/gateway/stats", get(settings::handle_get_stats))
         .route("/gateway/analytics", get(settings::handle_analytics))
         .route("/gateway/settings", get(settings::handle_get_settings).post(settings::handle_update_settings))

@@ -5,7 +5,7 @@ mod update;
 
 use axum::{body::HttpBody, routing::get, Json};
 use eay_gateway::core::engine::ActivityHub;
-use eay_gateway::core::{GatewayEngine, GatewayStore};
+use eay_gateway::core::{local_usage, GatewayEngine, GatewayStore};
 use eay_gateway::{gateway_router, gateway_service};
 use futures::StreamExt;
 use serde_json::{json, Value};
@@ -377,6 +377,17 @@ async fn serve(exe: Option<PathBuf>) -> bool {
             loop {
                 eay_gateway::core::models::sync_stale_models(&engine).await;
                 tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            }
+        });
+    }
+    {
+        let store = engine.store.clone();
+        tokio::spawn(async move {
+            loop {
+                let store = store.clone();
+                let import = move || local_usage::enabled(&store).then(|| local_usage::import(&store));
+                let _ = tokio::task::spawn_blocking(import).await;
+                tokio::time::sleep(std::time::Duration::from_secs(600)).await;
             }
         });
     }

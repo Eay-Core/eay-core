@@ -261,6 +261,7 @@ impl GatewayStore {
                 .unwrap_or(2),
             cooldown_secs: self.get_setting("cooldown_secs").and_then(|v| v.parse().ok()).unwrap_or(60),
             token_saver: self.get_setting("token_saver").as_deref() == Some("true"),
+            import_antigravity_usage: crate::local_usage::enabled(self),
             gemini_oauth_client_id: client_id,
             gemini_oauth_client_secret_masked: secret_masked,
             gemini_oauth_configured: configured,

@@ -286,6 +286,8 @@ impl GatewayStore {
              )",
             [],
         );
+        // Files whose usage was imported, and how they looked then.
+        let _ = conn.execute("CREATE TABLE IF NOT EXISTS usage_imports (file TEXT PRIMARY KEY, stamp TEXT NOT NULL)", []);
         let _ = conn.execute("CREATE INDEX IF NOT EXISTS cortex_runs_project ON cortex_runs(project, ts)", []);
         let _ = conn.execute("ALTER TABLE mcp_servers ADD COLUMN account_label TEXT", []);
         // Durable virtual-key rate windows (survive gateway restart).

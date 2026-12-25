@@ -163,10 +163,37 @@ Results of tools that the gateway runs itself are not shortened. The filters for
 lists come from [RTK](https://github.com/rtk-ai/rtk) (Apache License 2.0), with changes. RTK itself is not
 needed. If you already run commands through `rtk`, nothing is shortened twice.
 
+## Usage of Antigravity
+
+Antigravity talks to Google directly unless it is [connected](/integrations#antigravity) to the gateway,
+so the gateway does not see that usage. It can read it from the files Antigravity keeps on the same
+machine. This is **off by default**; turn it on with `POST /gateway/settings` and
+`{"import_antigravity_usage": true}`.
+
+- The whole history is imported once, then new calls every ten minutes. `POST /gateway/usage/import` does
+  it right away.
+- It reads `~/.gemini/antigravity`, `antigravity-ide` and `antigravity-cli`, folder `conversations`,
+  `*.db`. The files are opened read-only, also while Antigravity is running. Older `.pb` conversations
+  are not read.
+- Only the model, the time, the token counts and the id of each response are kept. The text of the
+  conversations is never decoded, stored or logged.
+- The rows have the app and provider `antigravity` and the source `antigravity-local`. They have no
+  virtual key and no account, so budgets, rate limits and cooldowns ignore them. The cost is an estimate
+  at API prices.
+- Each call is counted once, also when the IDE has a copy of the app's conversation. Calls that went
+  through a gateway are left out, as they are in the log already.
+- After `DELETE /gateway/usage`, calls from before that moment are not imported again. Turning the setting
+  off keeps the rows that are there.
+
+Google does not document these files. A call or file that does not look as expected is skipped and
+reported, not guessed. What the fields mean is described in
+`crates/eay-gateway-core/src/local_usage/antigravity.rs`.
+
 ## Background work
 
 - **Model lists:** every hour the gateway re-fetches the model list of each connected provider whose
   list is more than a day old.
+- **Antigravity usage:** if [turned on](#usage-of-antigravity), new calls are imported every ten minutes.
 - **Quotas:** fetched on demand by `GET /gateway/accounts/usage` and cached for 2 minutes per
   account. A failed read keeps the last good values.
 - **Tokens:** OAuth access tokens are refreshed shortly before they expire, and once more on a 401.

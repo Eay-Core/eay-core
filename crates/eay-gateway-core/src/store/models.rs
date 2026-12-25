@@ -277,6 +277,8 @@ pub struct GatewaySettings {
     pub cooldown_secs: u64,
     /// Shorten the output of common commands in tool results.
     pub token_saver: bool,
+    /// Add the token usage that Antigravity keeps on this machine to the usage log.
+    pub import_antigravity_usage: bool,
     pub gemini_oauth_client_id: String,
     pub gemini_oauth_client_secret_masked: Option<String>,
     pub gemini_oauth_configured: bool,
