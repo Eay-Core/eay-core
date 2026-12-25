@@ -1,3 +1,4 @@
+mod connect;
 mod logging;
 mod service;
 mod update;
@@ -99,9 +100,13 @@ fn env_var(name: &str) -> Option<String> {
     env::var(format!("EAY_GATEWAY_{name}")).or_else(|_| env::var(format!("NOTCHI_GATEWAY_{name}"))).ok().filter(|v| !v.is_empty())
 }
 
+fn default_port() -> u16 {
+    env_var("PORT").and_then(|v| v.parse().ok()).unwrap_or(20129)
+}
+
 fn parse_args() -> Result<Config, String> {
     let mut host = env_var("HOST").unwrap_or_else(|| "127.0.0.1".to_string());
-    let mut port: u16 = env_var("PORT").and_then(|v| v.parse().ok()).unwrap_or(20129);
+    let mut port = default_port();
     let mut data_dir = env_var("DATA_DIR").map(PathBuf::from).unwrap_or_else(default_data_dir);
     let mut idle_exit = None;
     let mut wait = false;
@@ -112,7 +117,7 @@ fn parse_args() -> Result<Config, String> {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  --wait                 While another gateway uses the data folder, wait for it to stop (for login items)\n  -V, --version          Print version\n  -h, --help             Print help\n\nENVIRONMENT:\n  EAY_GATEWAY_LOG        Log level on stderr: off, error, warn (default), info, debug, trace\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)\n  update                     Replace this binary with the latest signed release (not for Homebrew installs)",
+                    "eay-gateway {}\n\nUSAGE:\n  eay-gateway [OPTIONS]\n\nOPTIONS:\n  --host <HOST>          Bind host (default: 127.0.0.1, env: EAY_GATEWAY_HOST)\n  --port <PORT>          Bind port (default: 20129, env: EAY_GATEWAY_PORT)\n  --data-dir <PATH>      Data directory (default: ~/.eay-gateway, env: EAY_GATEWAY_DATA_DIR)\n  --admin-token <T>      Full admin access token (env: EAY_GATEWAY_ADMIN_TOKEN)\n  --admin-read-token <T> Read-only (GET) admin token (env: EAY_GATEWAY_ADMIN_READ_TOKEN)\n  --console-origin <O>   Browser origin(s) allowed to call the gateway, comma-separated, e.g. EAY Workspace\n                         or a custom web UI (env: EAY_GATEWAY_CONSOLE_ORIGINS). http://localhost:<port> is always allowed\n  --idle-exit <MIN>      Exit after MIN minutes without requests (for apps that share one gateway)\n  --wait                 While another gateway uses the data folder, wait for it to stop (for login items)\n  -V, --version          Print version\n  -h, --help             Print help\n\nENVIRONMENT:\n  EAY_GATEWAY_LOG        Log level on stderr: off, error, warn (default), info, debug, trace\n\nCOMMANDS:\n  service install [OPTIONS]  Start at login with these options (service uninstall | status)\n  connect [TOOL]             Use the gateway in Claude Code, Codex CLI or Antigravity (disconnect <TOOL> undoes it)\n  update                     Replace this binary with the latest signed release (not for Homebrew installs)",
                     env!("CARGO_PKG_VERSION")
                 );
                 std::process::exit(0);
@@ -281,6 +286,9 @@ async fn serve(exe: Option<PathBuf>) -> bool {
     let argv: Vec<String> = env::args().skip(1).collect();
     if argv.first().map(String::as_str) == Some("service") {
         std::process::exit(service::run(&argv[1..]));
+    }
+    if let Some(command @ ("connect" | "disconnect")) = argv.first().map(String::as_str) {
+        std::process::exit(connect::run(command, &argv[1..], default_port()));
     }
     if matches!(argv.first().map(String::as_str), Some("-V" | "--version")) {
         println!("eay-gateway {}", env!("CARGO_PKG_VERSION"));

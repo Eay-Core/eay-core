@@ -13,6 +13,7 @@ pub enum GatewayError {
     BadRequest(String),
     Unauthorized(String),
     NotFound(String),
+    Conflict(String),
     BadGateway(String),
     Internal(String),
 }
@@ -20,9 +21,12 @@ pub enum GatewayError {
 impl fmt::Display for GatewayError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BadRequest(msg) | Self::Unauthorized(msg) | Self::NotFound(msg) | Self::BadGateway(msg) | Self::Internal(msg) => {
-                write!(f, "{msg}")
-            }
+            Self::BadRequest(msg)
+            | Self::Unauthorized(msg)
+            | Self::NotFound(msg)
+            | Self::Conflict(msg)
+            | Self::BadGateway(msg)
+            | Self::Internal(msg) => write!(f, "{msg}"),
         }
     }
 }
@@ -52,6 +56,7 @@ impl IntoResponse for GatewayError {
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             Self::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::BadGateway(m) => (StatusCode::BAD_GATEWAY, m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         };

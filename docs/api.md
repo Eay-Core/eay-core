@@ -295,7 +295,7 @@ The gateway names the app behind each request from the first of these that is pr
 1. the `x-eay-app` header
 2. an `x-eay-source` value that only one app sends (`eay-code`, `eay-workspace-git`, `battle`, …)
 3. the virtual key's name
-4. the `User-Agent` of a known client: `claude-code`, `codex`, `cursor`
+4. the `User-Agent` of a known client: `claude-code`, `codex`, `cursor`, `antigravity`
 
 Otherwise the app is null. Subagents keep the app of the request that started them. Task runs, Cortex
 summaries and other work started from a management route use that route's headers. Rows logged before
@@ -452,6 +452,22 @@ out of the request, and a call to one anyway is refused. `read_only` relies on t
 Local (`stdio`) MCP servers are started once and kept running between calls, so stateful servers (browsers, database sessions) keep their state. An idle process exits after 10 minutes; editing, disabling or deleting a server stops it. Calls to one server run one at a time; `tools/call` may take up to 120 s.
 | `POST /gateway/mcp/:name/call` | Run one tool directly: `{"tool":"read_file","arguments":{…}}` → `{"ok":true,"output":"…","duration_ms":12}` |
 | `POST /gateway/mcp/import` | Add every server from a Claude Desktop / Claude Code / Cursor (`mcpServers`) or VS Code (`servers`) config; returns `imported` and per-server `errors` |
+
+## Coding tools
+
+Connects Claude Code, Codex CLI and Antigravity on the gateway's own machine, like
+[`eay-gateway connect`](integrations.md#coding-tools). `capabilities.tool_connect` in
+`GET /gateway/health` tells whether a gateway has these routes.
+
+| Method and path | |
+|---|---|
+| `GET /gateway/integrations/tools` | `{"tools":[{"id":"claude-code","name","config_path","installed","state","base_url","managed","error"}]}` |
+| `POST /gateway/integrations/tools/:id/connect` | `{"key":"gw-sk-…","base_url":"http://127.0.0.1:20129"}`, both optional → `{"tool":{…}}`. Without `base_url`, the loopback address of this request is used; a request over another host name has to send it |
+| `POST /gateway/integrations/tools/:id/disconnect` | `{"force":false}` → `{"tool":{…}}`. `409` if the tool was not connected this way, or if a value was edited since; `force` restores the old values anyway |
+
+`state` is `connected` (uses this gateway), `not_connected`, `elsewhere` (another address, see `base_url`)
+or `unreadable` (see `error`). `managed` means `disconnect` can undo it. A config file that cannot be
+parsed gives `400` and is left as it is.
 
 ## GitHub integration
 

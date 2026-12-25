@@ -12,6 +12,7 @@ pub mod runs;
 pub mod settings;
 pub mod skills;
 pub mod tasks;
+pub mod tools;
 
 use axum::{
     extract::{ConnectInfo, Request},
@@ -420,6 +421,10 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/integrations/github/disconnect", delete(github::handle_github_disconnect))
         .route("/gateway/integrations/github/repos", get(github::handle_github_repos))
         .route("/gateway/integrations/github/clone", post(github::handle_github_clone))
+        // Coding tools on this machine (Claude Code, Codex CLI)
+        .route("/gateway/integrations/tools", get(tools::handle_list_tools))
+        .route("/gateway/integrations/tools/:id/connect", post(tools::handle_connect_tool))
+        .route("/gateway/integrations/tools/:id/disconnect", post(tools::handle_disconnect_tool))
         // Combos
         .route("/gateway/combos", get(settings::handle_list_combos).post(settings::handle_save_combo))
         .route("/gateway/combos/:name", put(settings::handle_put_combo).delete(settings::handle_delete_combo))
