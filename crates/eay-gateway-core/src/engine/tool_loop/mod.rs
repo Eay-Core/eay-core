@@ -5,7 +5,7 @@ use super::live::LiveReply;
 use super::prepare::PreparedChat;
 use super::*;
 
-mod gating;
+pub(super) mod gating;
 use gating::*;
 
 /// Immutable context of one chat request, shared by the tool phases.
@@ -203,6 +203,7 @@ impl GatewayEngine {
                     media_req,
                     usage_tags,
                     opts.no_failover,
+                    opts.after_native.as_deref().unwrap_or_default(),
                     // A draft that may be sent back for more research is not shown.
                     live.as_deref_mut().filter(|_| !needs_sources),
                 )

@@ -53,14 +53,9 @@ pub fn subscription_request(
                 beta = format!("{beta},{}", crate::translate::THINKING_BINDING_BETA);
             }
             (
-                client
-                    .post("https://api.anthropic.com/v1/messages?beta=true")
-                    .bearer_auth(tok)
+                claude_headers(client.post("https://api.anthropic.com/v1/messages?beta=true"), tok)
                     .header("anthropic-version", "2023-06-01")
                     .header("anthropic-beta", beta)
-                    .header("anthropic-dangerous-direct-browser-access", "true")
-                    .header("x-app", "cli")
-                    .header("User-Agent", CLAUDE_USER_AGENT)
                     .header("Accept", "text/event-stream")
                     .json(&b),
                 "claude",
@@ -232,6 +227,14 @@ pub fn subscription_request(
         }
         _ => return None,
     })
+}
+
+/// What a Claude subscription login needs on every inference request, besides its betas.
+pub(crate) fn claude_headers(r: reqwest::RequestBuilder, token: &str) -> reqwest::RequestBuilder {
+    r.bearer_auth(token)
+        .header("anthropic-dangerous-direct-browser-access", "true")
+        .header("x-app", "cli")
+        .header("User-Agent", CLAUDE_USER_AGENT)
 }
 
 /// Command Code only serves clients that look like its CLI.

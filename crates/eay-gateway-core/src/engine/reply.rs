@@ -23,6 +23,7 @@ impl GatewayEngine {
                 media_req,
                 usage_tags,
                 opts.no_failover,
+                opts.after_native.as_deref().unwrap_or_default(),
                 None,
             )
             .await?;
