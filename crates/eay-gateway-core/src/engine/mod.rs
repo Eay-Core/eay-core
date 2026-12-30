@@ -150,6 +150,8 @@ pub struct GatewayEngine {
     pub quotas: crate::quota::QuotaCache,
     /// Real-time activity event bus and subagent run tracker.
     pub activity: ActivityHub,
+    /// The user's own Telegram account: sign-in, chat list and clean-up.
+    pub telegram: crate::telegram_account::TelegramAccount,
     /// Round-robin cursor per provider.
     rr: Arc<parking_lot::Mutex<HashMap<String, usize>>>,
     /// fill_first: the account that last succeeded, per provider.
@@ -196,6 +198,7 @@ impl GatewayEngine {
             oauth: crate::oauth::OAuthManager::new(),
             quotas: Default::default(),
             activity: ActivityHub::default(),
+            telegram: Default::default(),
             rr: Default::default(),
             sticky: Default::default(),
             mcp_tools: Default::default(),

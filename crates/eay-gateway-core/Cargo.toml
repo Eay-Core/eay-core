@@ -46,6 +46,12 @@ ignore = "0.4"
 toml_edit = "0.25"
 # Already in the tree through toml_edit and h2.
 indexmap = { version = "2", features = ["serde"] }
+# Telegram as the user's own account (telegram_account). Without its SQLite storage, which would link a
+# second SQLite next to rusqlite's; we keep the login in our own encrypted settings.
+grammers-client = { version = "0.12", default-features = false }
+grammers-mtsender = { version = "0.12", default-features = false }
+grammers-session = { version = "0.12", default-features = false }
+grammers-tl-types = "0.12"
 
 [target.'cfg(unix)'.dependencies]
 # Already in the tree through portable-pty; stops a command's whole process group without unsafe code.

@@ -71,6 +71,10 @@ impl GatewayEngine {
         let github_connected = crate::github::is_connected(&self.store)
             && (project_root.is_some() || (opts.mcp_allowed && opts.session_id.is_some()))
             && wants_github_tools(&last_user_text, body);
+        let telegram_connected = opts.mcp_allowed
+            && opts.session_id.is_some()
+            && wants_telegram_tools(&last_user_text, body)
+            && crate::telegram_account::is_connected(&self.store);
         let has_project_tasks = prep
             .usage_tags
             .project
@@ -96,6 +100,7 @@ impl GatewayEngine {
             || has_skill_catalog
             || manage_skills
             || github_connected
+            || telegram_connected
             || has_project_tasks
             || media_requested
             || is_assistant
@@ -126,6 +131,9 @@ impl GatewayEngine {
             }
             if github_connected {
                 offer_permitted(crate::github::tools(), &policies, &mut merged_tools, &mut mcp_index);
+            }
+            if telegram_connected {
+                offer_permitted(crate::telegram_account::tools(), &policies, &mut merged_tools, &mut mcp_index);
             }
             if has_project_tasks {
                 offer_permitted(crate::store::task_tools(), &policies, &mut merged_tools, &mut mcp_index);
@@ -386,8 +394,15 @@ impl GatewayEngine {
                     }
                     // Re-check at run time: a model can name a tool it was never offered.
                     let tool_ref = mcp_index.get(full_name).filter(|r| crate::mcp::all_permit(&policies, r)).cloned();
-                    let approved = match &tool_ref {
-                        Some(r)
+                    let telegram = tool_ref.as_ref().and_then(|r| crate::telegram_account::approval(&self.telegram, r, &args));
+                    let approved = match (&tool_ref, &telegram) {
+                        (_, Some(Err(_))) => true,
+                        (Some(_), Some(Ok(shown))) => {
+                            self.activity
+                                .request_approval(run_id, parent_id.as_deref(), agent_label.as_deref(), full_name, shown.clone())
+                                .await
+                        }
+                        (Some(r), None)
                             if crate::mcp::any_needs_approval(&policies, r.read_only) || crate::skills::needs_approval(&policies, r) =>
                         {
                             self.activity
@@ -398,6 +413,9 @@ impl GatewayEngine {
                     };
                     let output = if tool_ref.is_none() {
                         format!("Tool `{full_name}` is not allowed for this agent or key.")
+                    } else if let Some(Err(e)) = telegram {
+                        // Nothing to approve, so it does not run either.
+                        format!("Error: {e}")
                     } else if !approved {
                         format!("The user did not approve running `{full_name}`. Do not retry it; continue without it or ask the user.")
                     } else if let Some((srv_name, tool_name)) = mcp_index.resolve(full_name) {
@@ -446,6 +464,9 @@ impl GatewayEngine {
                             }
                             _ if srv_name == crate::github::GITHUB_SERVER => {
                                 crate::github::call_tool(&self.store, project_root.as_deref(), tool_name, &args).await
+                            }
+                            _ if srv_name == crate::telegram_account::SERVER => {
+                                crate::telegram_account::call_tool(self, tool_name, &args).await
                             }
                             _ if srv_name == crate::media_tools::MEDIA_SERVER => {
                                 crate::media_tools::call_tool(self, key, opts, project_root.as_deref(), tool_name, &args).await

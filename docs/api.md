@@ -515,6 +515,24 @@ Credentials are stored AES-256-GCM encrypted in `gateway.db`. When connected, ag
 | `POST /gateway/integrations/github/clone` | `{"full_name":"owner/repo","destination_parent":"/abs/path","folder_name":"…","create_project":true}` — clones via transient `http.extraheader` (no token written to `.git/config`) and optionally registers the folder as a project |
 | `GET /gateway/projects/:id/github` | Auto-detect `git remote origin` (including nested multi-repo workspaces, returning `repos[]`) and return open PRs, open issues, and recent GitHub Actions workflow runs |
 
+## Telegram account
+
+The user's own Telegram account, not a bot: leave groups and channels, delete chats, manage folders.
+See [Telegram account](integrations.md#telegram-account). No route returns the API hash, the login or a
+message. Errors are `400` with a message for the user.
+
+| | |
+|---|---|
+| `GET /gateway/integrations/telegram-account` | `{ connected, name, login_step, password_hint, job }`. `login_step` is `code` or `password` while a sign-in waits for it |
+| `POST /gateway/integrations/telegram-account/login` | `{"api_id":1234,"api_hash":"…","phone":"+62…"}`: Telegram sends the user a code. `DELETE` cancels the sign-in |
+| `POST /gateway/integrations/telegram-account/login/code` | `{"code":"12345"}` |
+| `POST /gateway/integrations/telegram-account/login/password` | `{"password":"…"}`, only for accounts with a two-step password |
+| `DELETE /gateway/integrations/telegram-account` | Sign out at Telegram and forget the login → `{ connected, warning }` |
+| `GET /gateway/integrations/telegram-account/chats` | `{ chats: [{ id, name, kind, last_active, owner, archived, folders }], folders: [{ id, name }] }`. Kept in memory; `?refresh=true` reads it from Telegram again |
+| `POST /gateway/integrations/telegram-account/cleanup` | `{"chat_ids":["c123","u456"]}`: leave these groups and channels and delete these private chats, in the background. Follow `job` in the status: `{ running, total, removed, skipped, failed, waiting_until, stopped }`. `DELETE` stops it |
+| `POST /gateway/integrations/telegram-account/folders` | `{"name":"Work","add":["c123"],"remove":[]}`, or `id` for an existing folder. A new name makes a folder → the same body as `chats` |
+| `DELETE /gateway/integrations/telegram-account/folders/:id` | Delete a folder; its chats stay |
+
 ## Project Tasks & Tickets
 
 Project-scoped task management backed by SQLite with DAG cycle detection, human Review Gate, AI ticket generation, 2-way multi-repo GitHub Issues sync, and `.eay/tasks/` Markdown export. See the [Project Tasks guide](/tasks) for workflow details.
