@@ -4,6 +4,8 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-30
+
 ### Added
 - **Clean up your own Telegram account**: sign in with your phone number to leave groups and channels, delete private chats on your side and sort chats into folders. Chats are removed one by one, with the pauses Telegram asks for; groups and channels you own are never left. The login is stored encrypted and never returned. New routes under `/gateway/integrations/telegram-account`, capability `telegram_account`.
 - **Agent tools `eay_telegram`** for the same work, offered when an account is connected and you mention Telegram. Every change asks you first and shows the chat names, also when approvals are set to `auto`. Agents see names, types and dates, never messages, and cannot send any.
