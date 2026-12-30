@@ -4,6 +4,8 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-30
+
 ### Changed
 - **A sync with `"direction": "pull"` never deletes tickets.** Tickets whose GitHub issue was deleted are now only removed by the default direction, `both`.
 - `GatewayStore::finish_task_run` no longer takes tokens and cost; it reads them from the usage log. `find_task_by_github_issue` is gone.
