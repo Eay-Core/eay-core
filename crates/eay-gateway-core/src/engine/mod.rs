@@ -16,7 +16,7 @@ mod tool_loop;
 mod tools;
 mod upstream;
 
-pub use activity::{build_tool_activity_meta, ActivityEvent, ActivityHub, ActivityMeta, SubagentRun};
+pub use activity::{build_tool_activity_meta, ActivityEvent, ActivityHub, ActivityMeta, PendingApproval, SubagentRun};
 pub use error::ChatError;
 pub use guardrails::redact_text;
 pub use native::{NativeReply, NativeRequest};

@@ -233,6 +233,28 @@ Call management routes (`/gateway/accounts`, `/gateway/agents`, and the rest) fr
 process), not from a webview: requests without a browser `Origin` are not subject to the gateway's
 browser rules. OpenNotchi works this way.
 
+## Telegram
+
+Chat with your agents and answer their approvals from your phone. The easiest way to set it up is
+EAY Workspace: Gateway & Routing → Telegram Bot. Over the API:
+
+1. In Telegram, send `/newbot` to [@BotFather](https://t.me/BotFather) and copy the token.
+2. `POST /gateway/integrations/telegram/connect` with `{"token":"…"}`.
+3. Open the `pair_link` from the answer and press **Start**. The link works once. After that, only your account can use the bot; messages and button presses from others are ignored, and so are groups.
+
+| In the chat | |
+|---|---|
+| any text | Goes to the agent; `eay-assistant` until you choose another one. While an agent asks something, the text is the answer |
+| `/projects`, `/agents` | Choose the project to work in and who answers. Both start a new conversation |
+| `/new`, `/stop` | Start a new conversation; stop the running answer |
+
+- In these chats every tool call that changes something waits for **Approve** or **Deny**, also when the agent itself never asks. An approval expires after 5 minutes.
+- With `notify` on (the default) you also get approvals from other clients, and a message when a ticket's run finishes or fails. A finished ticket has **Approve & merge** and **Request changes** buttons.
+- The gateway fetches messages itself, so it needs no public address, but it must be running. Telegram keeps messages for up to 24 hours; the bot answers them when the gateway is back. `--idle-exit` does not stop a gateway that has a bot.
+- Telegram can read bot chats: they are not end-to-end encrypted. That includes the tool arguments in approvals.
+- Use a bot of its own for each gateway. Two programs cannot read the same bot's messages.
+- `EAY_TELEGRAM_API_BASE` points the bot at a self-hosted [Bot API server](https://github.com/tdlib/telegram-bot-api).
+
 ## Web apps
 
 A page in the browser can call the gateway directly if its origin is allowed:

@@ -3,6 +3,7 @@
 
 pub mod error;
 pub mod routes;
+pub mod telegram;
 
 pub use eay_gateway_core as core;
 pub use error::GatewayError;

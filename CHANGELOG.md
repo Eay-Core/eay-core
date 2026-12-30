@@ -7,6 +7,7 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 ### Added
 - **Clean up your own Telegram account**: sign in with your phone number to leave groups and channels, delete private chats on your side and sort chats into folders. Chats are removed one by one, with the pauses Telegram asks for; groups and channels you own are never left. The login is stored encrypted and never returned. New routes under `/gateway/integrations/telegram-account`, capability `telegram_account`.
 - **Agent tools `eay_telegram`** for the same work, offered when an account is connected and you mention Telegram. Every change asks you first and shows the chat names, also when approvals are set to `auto`. Agents see names, types and dates, never messages, and cannot send any.
+- **Telegram bot**: connect a bot from @BotFather and link one Telegram account to it with a one-time link. From there you can chat with an agent in a project, approve or deny tool calls, answer an agent's questions, and approve finished tickets or ask for changes. In chats from Telegram, everything that changes something waits for your approval, whatever the agent's own setting is. The gateway fetches the messages itself, so it needs no public address. See [Telegram](docs/integrations.md#telegram).
 
 ## [0.23.0] - 2026-12-30
 
