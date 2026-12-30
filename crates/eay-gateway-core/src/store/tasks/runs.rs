@@ -3,6 +3,10 @@ use super::*;
 use rusqlite::params;
 use std::collections::{HashMap, HashSet};
 
+/// Tokens and cost of the requests a `task_runs` row made so far, subagents included.
+const SET_RUN_USAGE: &str = "tokens = (SELECT COALESCE(SUM(COALESCE(input_tokens,0) + COALESCE(output_tokens,0)),0) FROM usage WHERE ts >= task_runs.started_at AND run = task_runs.run_id),
+     cost_usd = (SELECT COALESCE(SUM(cost),0) FROM usage WHERE ts >= task_runs.started_at AND run = task_runs.run_id)";
+
 impl GatewayStore {
     // ---- Ticket Runs, GitHub Sync & Footprint Export (#37, #39, #40) ----
 
@@ -60,7 +64,6 @@ impl GatewayStore {
         Ok((task, task_run_id))
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn finish_task_run(
         &self,
         project_id: &str,
@@ -68,8 +71,6 @@ impl GatewayStore {
         task_run_id: &str,
         outcome: &str,
         summary: &str,
-        tokens: i64,
-        cost_usd: f64,
         next_status: &str,
     ) -> Result<ProjectTaskRecord, String> {
         let status = normalize_enum(Some(next_status), VALID_STATUSES, "in_review", "status")?;
@@ -77,8 +78,8 @@ impl GatewayStore {
             let conn = self.conn.lock();
             let ts = now();
             let _ = conn.execute(
-                "UPDATE task_runs SET finished_at = ?1, outcome = ?2, summary = ?3, tokens = ?4, cost_usd = ?5 WHERE id = ?6",
-                params![ts, outcome, summary, tokens, cost_usd, task_run_id],
+                &format!("UPDATE task_runs SET finished_at = ?1, outcome = ?2, summary = ?3, {SET_RUN_USAGE} WHERE id = ?4"),
+                params![ts, outcome, summary, task_run_id],
             );
             let _ = conn.execute(
                 "UPDATE tasks SET status = ?1, active_run_id = NULL, updated_at = ?2 WHERE id = ?3 AND project_id = ?4",
@@ -94,7 +95,7 @@ impl GatewayStore {
         let conn = self.conn.lock();
         let ts = now();
         let _ = conn.execute(
-            "UPDATE task_runs SET finished_at = ?1, outcome = 'cancelled', summary = 'Interrupted by gateway restart' WHERE outcome = 'running'",
+            &format!("UPDATE task_runs SET finished_at = ?1, outcome = 'cancelled', summary = 'Interrupted by gateway restart', {SET_RUN_USAGE} WHERE outcome = 'running'"),
             params![ts],
         );
         conn.execute(
@@ -121,7 +122,7 @@ impl GatewayStore {
                 .filter(|s| !s.trim().is_empty());
             let ts = now();
             let _ = conn.execute(
-                "UPDATE task_runs SET finished_at = ?1, outcome = 'cancelled', summary = ?2 WHERE task_id = ?3 AND outcome = 'running'",
+                &format!("UPDATE task_runs SET finished_at = ?1, outcome = 'cancelled', summary = ?2, {SET_RUN_USAGE} WHERE task_id = ?3 AND outcome = 'running'"),
                 params![ts, reason, task_id],
             );
             let _ = conn.execute(
@@ -144,11 +145,6 @@ impl GatewayStore {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
-    }
-
-    pub fn find_task_by_github_issue(&self, project_id: &str, repo: &str, issue_number: i64) -> Option<ProjectTaskRecord> {
-        let tasks = self.list_tasks(project_id).ok()?;
-        tasks.into_iter().find(|t| t.github_repo.as_deref() == Some(repo) && t.github_issue_number == Some(issue_number))
     }
 
     /// Deterministically exports all tasks in `project_id` as Markdown files under

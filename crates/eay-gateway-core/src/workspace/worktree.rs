@@ -83,6 +83,7 @@ fn worktree_dir_for(repo_dir: &Path, task_key: &str) -> PathBuf {
 }
 
 /// Creates or reuses an isolated Git worktree at `<repo>/.eay/worktrees/<KEY>` on its own branch.
+/// A branch that already exists is checked out as it is, so its commits are never lost.
 pub fn ensure_task_worktree(
     project_root: &str,
     target_repo: Option<&str>,
@@ -121,7 +122,16 @@ pub fn ensure_task_worktree(
     let _ = run_git(&repo_dir, &["worktree", "prune"]);
 
     let wt_str = wt_dir.to_string_lossy().to_string();
-    let out = run_git(&repo_dir, &["worktree", "add", "-B", &branch_name, &wt_str, "HEAD"])?;
+    let branch_ref = format!("refs/heads/{branch_name}");
+    let git_ok = |args: &[&str]| run_git(&repo_dir, args).is_ok_and(|o| o.status.success());
+    let branch_exists = git_ok(&["show-ref", "--verify", "--quiet", &branch_ref]);
+    // A merged branch of ours starts over from HEAD instead of from the old base.
+    let start_over = branch_name.starts_with("eay/") && git_ok(&["merge-base", "--is-ancestor", &branch_ref, "HEAD"]);
+    let out = if branch_exists && !start_over {
+        run_git(&repo_dir, &["worktree", "add", &wt_str, &branch_name])?
+    } else {
+        run_git(&repo_dir, &["worktree", "add", "-B", &branch_name, &wt_str, "HEAD"])?
+    };
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(format!("git worktree add failed: {stderr}"));
@@ -381,5 +391,36 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("app.txt")).unwrap(), "v2\n");
         assert!(root.join("feature.rs").exists());
         assert!(!Path::new(&wt.worktree_path).exists());
+
+        // Another run of the merged ticket starts from the current HEAD, not from the old base.
+        fs::write(root.join("later.txt"), "later\n").unwrap();
+        assert!(run_git(root, &["add", "."]).unwrap().status.success());
+        assert!(run_git(root, &["commit", "-m", "later"]).unwrap().status.success());
+        let again = ensure_task_worktree(&root_str, None, "EAY-7", "Add parallel worktree", Some(&wt.branch_name)).unwrap();
+        assert!(Path::new(&again.worktree_path).join("later.txt").exists());
+    }
+
+    #[test]
+    fn an_existing_branch_keeps_its_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| assert!(run_git(root, args).unwrap().status.success(), "git {args:?}");
+        git(&["init", "-b", "main"]);
+        git(&["config", "user.email", "t@eay.dev"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["commit", "--allow-empty", "-m", "init"]);
+        git(&["switch", "-c", "feat/mine"]);
+        fs::write(root.join("mine.txt"), "work\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "my work"]);
+        let root_str = root.to_string_lossy().to_string();
+
+        // Git refuses a branch that is checked out in the project folder; the caller must hear about it.
+        assert!(ensure_task_worktree(&root_str, None, "EAY-1", "Mine", Some("feat/mine")).is_err());
+
+        git(&["switch", "main"]);
+        let wt = ensure_task_worktree(&root_str, None, "EAY-1", "Mine", Some("feat/mine")).unwrap();
+        assert!(Path::new(&wt.worktree_path).join("mine.txt").exists());
+        git(&["cat-file", "-e", "feat/mine:mine.txt"]);
     }
 }

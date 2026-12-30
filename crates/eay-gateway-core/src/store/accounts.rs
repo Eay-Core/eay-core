@@ -118,6 +118,10 @@ impl GatewayStore {
             .query_row("SELECT enabled FROM accounts WHERE provider = ?1 AND id = ?2", params![provider, account_id], |r| r.get(0))
             .map_err(|_| format!("Account '{}' for provider '{}' not found", account_id, provider))?;
         let next = enabled.unwrap_or(current == 0);
+        if next {
+            // Resuming means "try it again now".
+            self.clear_cooldown(account_id);
+        }
         conn.execute(
             "UPDATE accounts SET enabled = ?1 WHERE provider = ?2 AND id = ?3",
             params![if next { 1 } else { 0 }, provider, account_id],
@@ -128,7 +132,16 @@ impl GatewayStore {
 
     // ---- Cooldowns -------------------------------------------------
     pub fn cool_down(&self, key: &str, secs: u64) {
-        self.cooldowns.lock().insert(key.to_string(), now() + secs as f64);
+        self.cooldowns.lock().insert(key.to_string(), (now() + secs as f64, None));
+    }
+
+    /// Rests an account the provider refuses until its owner acts, and remembers why.
+    pub fn block(&self, key: &str, secs: u64, reason: &str) {
+        self.cooldowns.lock().insert(key.to_string(), (now() + secs as f64, Some(reason.to_string())));
+    }
+
+    pub fn blocked_reason(&self, key: &str) -> Option<String> {
+        self.cooldowns.lock().get(key).filter(|(t, _)| *t > now()).and_then(|(_, why)| why.clone())
     }
 
     pub fn clear_cooldown(&self, key: &str) {
@@ -136,6 +149,6 @@ impl GatewayStore {
     }
 
     pub fn cooling_until(&self, key: &str) -> Option<f64> {
-        self.cooldowns.lock().get(key).copied().filter(|t| *t > now())
+        self.cooldowns.lock().get(key).map(|(t, _)| *t).filter(|t| *t > now())
     }
 }

@@ -40,6 +40,7 @@ impl GatewayStore {
 
     pub fn save_provider_key(&self, provider_id: &str, raw_key: &str) -> Result<(), String> {
         let encrypted = self.cipher.encrypt(raw_key)?;
+        self.clear_cooldown(&format!("apikey:{provider_id}"));
         let conn = self.conn.lock();
         conn.execute(
             r#"
@@ -120,6 +121,7 @@ impl GatewayStore {
     // ---- Provider Connect / Disconnect -----------------------------
     pub fn connect_provider(&self, provider_id: &str, api_key: &str, base_url: Option<&str>) -> Result<(), String> {
         let encrypted = self.cipher.encrypt(api_key)?;
+        self.clear_cooldown(&format!("apikey:{provider_id}"));
         let conn = self.conn.lock();
         conn.execute(
             r#"
@@ -154,6 +156,9 @@ impl GatewayStore {
         let conn = self.conn.lock();
         let current: Option<i64> = conn.query_row("SELECT enabled FROM providers WHERE id = ?1", params![provider_id], |r| r.get(0)).ok();
         let next = enabled.unwrap_or_else(|| current.map(|v| v == 0).unwrap_or(false));
+        if next {
+            self.clear_cooldown(&format!("apikey:{provider_id}"));
+        }
         let val = if next { 1 } else { 0 };
         conn.execute(
             r#"

@@ -227,7 +227,7 @@ The two sides are different tasks, and maybe different models, so small differen
 | | |
 |---|---|
 | `GET /health` | `{"service":"eay-gateway","status":"ok","version":"0.1.0"}`; probe this before starting another gateway |
-| `GET /gateway/health` | `{"status":"ok","version":"…","admin_auth_required":false,"capabilities":{…}}`. `capabilities` lists shipped admin/IDE surfaces as booleans (`project_files`, `project_search`, `project_git`, `project_terminal`, `project_pty`, `cortex`, `tasks`, `workspace_sessions`, `events`, `mcp`, `agents`, `skills`). Older cores omit `capabilities` — treat that as unknown, not “all false”. |
+| `GET /gateway/health` | `{"status":"ok","version":"…","admin_auth_required":false,"capabilities":{…}}`. `capabilities` lists shipped admin/IDE surfaces as booleans (`project_files`, `project_search`, `project_git`, `project_terminal`, `project_pty`, `cortex`, `tasks`, `tasks_github_pull` (a `pull` sync never deletes tickets), `workspace_sessions`, `events`, `mcp`, `agents`, `skills`). Older cores omit `capabilities` — treat that as unknown, not “all false”. |
 
 ## Providers (API keys)
 
@@ -531,10 +531,10 @@ Project-scoped task management backed by SQLite with DAG cycle detection, human 
 | `DELETE /gateway/projects/:id/tasks/:task_id/dependencies/:blocker_id` | Remove a blocker dependency |
 | `POST /gateway/projects/:id/tasks/:task_id/comments` | `{"body":"…","author_kind":"human"|"agent","author_name":"…"}` — append a comment |
 | `POST /gateway/projects/:id/tasks/:task_id/run` | Launch a dedicated ticket execution subagent run (moves task to `in_progress`, transitions to `in_review` on completion) |
-| `POST /gateway/projects/:id/tasks/:task_id/approve` | Approve an `in_review` task → `done`; supports optional `commit`, `commit_message`, and `auto_run_next` (dispatches newly unblocked frontier tasks) |
+| `POST /gateway/projects/:id/tasks/:task_id/approve` | Approve an `in_review` task → `done`; supports optional `commit` and `commit_message`. With the project's Auto-run setting on, starts the next `ready` tasks that have an assignee (`auto_dispatched`) |
 | `POST /gateway/projects/:id/tasks/:task_id/request-changes` | `{"feedback":"…","rerun":true}` — record review feedback and return task to `in_progress` |
 | `POST /gateway/projects/:id/tasks/generate` | `{"prompt":"…","skill":"to-tickets","model":"auto"}` — generate structured draft tickets with dependency links |
-| `POST /gateway/projects/:id/tasks/sync-github` | Optional `{"target_repo":"owner/repo"}` — 2-way sync with GitHub Issues (pushes unlinked tickets, pulls new issues, reconciles closed/deleted `404`/`410` remote issues) |
+| `POST /gateway/projects/:id/tasks/sync-github` | Optional `{"direction":"both","repo":"owner/repo","target_repo":"subfolder"}`. `both` (default) pushes unlinked tickets, pulls new issues, closes tickets whose issue is closed and deletes tickets whose issue was deleted (`404`/`410`). `pull` only reads from GitHub and never deletes a ticket |
 | `POST /gateway/projects/:id/tasks/export-footprint` | Export deterministic `<KEY>-<slug>.md` files to `<project.root>/.eay/tasks/` and prune stale files |
 
 ## Skill Tools for Agents (`eay_skills`)

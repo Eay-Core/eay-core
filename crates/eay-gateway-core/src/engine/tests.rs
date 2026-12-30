@@ -1,7 +1,7 @@
 //! Engine-level unit tests: routing plans, sessions, delegation, policies, skills.
 
 use super::delegation::{delegate_report, message_text};
-use super::routing::{cooldown_for, filter_multimodal_targets};
+use super::routing::{blocked_reason, cooldown_for, filter_multimodal_targets};
 use super::*;
 use crate::providers::Target;
 use crate::store::UsageEntry;
@@ -491,6 +491,17 @@ mod plan_attempts {
     }
 
     #[test]
+    fn a_blocked_account_is_tried_last_until_it_is_resumed() {
+        let (e, _d, a, b) = two_accounts();
+        e.store.block(&b, 60, "disabled");
+        assert_eq!(plan(&e)[0].1, a);
+        assert_eq!(e.store.blocked_reason(&b).as_deref(), Some("disabled"));
+        e.store.set_account_enabled("codex", &b, Some(true)).unwrap();
+        assert_eq!(plan(&e)[0].1, b);
+        assert_eq!(e.store.blocked_reason(&b), None);
+    }
+
+    #[test]
     fn round_robin_starts_consecutive_requests_on_different_accounts() {
         let (e, _d, _a, _b) = two_accounts();
         e.store.set_setting("routing_strategy", "round_robin").unwrap();
@@ -548,6 +559,46 @@ mod cooldown_for {
     #[test]
     fn a_zero_default_disables_cooldown_without_a_hint() {
         assert_eq!(cooldown_for(429, None, "", 0), None);
+    }
+}
+
+mod blocked_reason {
+    use super::*;
+
+    #[test]
+    fn accounts_only_their_owner_can_fix_are_blocked() {
+        for (status, body, reason) in [
+            (400, r#"{"error":"not enough credits","errorCode":50110}"#, "not enough credits"),
+            (
+                402,
+                r#"{"error":{"code":"insufficient_credits","message":"Insufficient balance. Your balance is $0.00"}}"#,
+                "Insufficient balance. Your balance is $0.00",
+            ),
+            (
+                403,
+                r#"{"error":{"message":"This service has been disabled in this account for violation of Terms of Service."}}"#,
+                "This service has been disabled in this account for violation of Terms of Service.",
+            ),
+            (400, r#"{"message":"This version of Kiro is no longer supported."}"#, "This version of Kiro is no longer supported."),
+        ] {
+            assert_eq!(blocked_reason(status, body).as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn errors_about_one_model_or_request_do_not_block_the_account() {
+        for (status, body) in [
+            (404, r#"{"message":"This model is no longer supported"}"#),
+            (
+                404,
+                r#"{"message":"Model 'x' requires available credits. Your account balance is too low to use paid models","code":"insufficient_credits_for_paid_model"}"#,
+            ),
+            (402, r#"{"error":{"message":"This request requires more credits, or fewer max_tokens."}}"#),
+            (429, "rate limit"),
+            (500, "insufficient balance"),
+        ] {
+            assert_eq!(blocked_reason(status, body), None, "{body}");
+        }
     }
 }
 

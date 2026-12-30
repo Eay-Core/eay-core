@@ -48,6 +48,15 @@ pub struct RequestChangesPayload {
     feedback: String,
 }
 
+/// How many tickets Auto-run may keep running at once, or `None` when it is off. The settings are in the
+/// project's `metadata.tasks`; the names directly under `metadata` are the ones the first docs gave.
+fn auto_run_cap(metadata: &Value) -> Option<usize> {
+    let tasks = &metadata["tasks"];
+    let enabled = tasks["auto_run_frontier"].as_bool().or(metadata["auto_run_frontier"].as_bool()).unwrap_or(false);
+    let cap = tasks["max_concurrent_runs"].as_u64().or(metadata["max_concurrent_task_runs"].as_u64()).unwrap_or(2);
+    enabled.then(|| cap.clamp(1, 5) as usize)
+}
+
 /// `POST /gateway/projects/:id/tasks/:task_id/approve`
 pub async fn handle_approve_task(
     State(engine): State<GatewayEngine>,
@@ -133,20 +142,16 @@ pub async fn handle_approve_task(
 
     // Optional Auto-run Frontier dispatch if enabled on project metadata
     let mut auto_dispatched: Vec<String> = Vec::new();
-    if let Some(proj) = engine.store.get_project(&project_id) {
-        if proj.metadata["auto_run_frontier"].as_bool().unwrap_or(false) {
-            let cap = proj.metadata["max_concurrent_task_runs"].as_u64().unwrap_or(2).clamp(1, 5) as usize;
-            let active = engine.store.count_active_task_runs(&project_id);
-            let slots = cap.saturating_sub(active);
-            if slots > 0 {
-                if let Ok(frontier) = engine.store.list_frontier_tasks(&project_id) {
-                    for candidate in frontier.into_iter().filter(|t| t.assignee_kind != "none").take(slots) {
-                        let key = candidate.key.clone();
-                        if dispatch_task_run(engine.clone(), project_id.clone(), candidate, None, None, resolve_app(&headers, None)).is_ok()
-                        {
-                            auto_dispatched.push(key);
-                        }
-                    }
+    if let Some(cap) = engine.store.get_project(&project_id).and_then(|p| auto_run_cap(&p.metadata)) {
+        let slots = cap.saturating_sub(engine.store.count_active_task_runs(&project_id));
+        let frontier = engine.store.list_frontier_tasks(&project_id).unwrap_or_default();
+        for candidate in frontier.into_iter().filter(|t| t.assignee_kind != "none").take(slots) {
+            let (id, key) = (candidate.id.clone(), candidate.key.clone());
+            match dispatch_task_run(engine.clone(), project_id.clone(), candidate, None, None, resolve_app(&headers, None)) {
+                Ok(_) => auto_dispatched.push(key),
+                Err(err) => {
+                    let _ =
+                        engine.store.add_task_comment(&project_id, &id, "system", "gateway", &format!("Auto-run could not start: {err}"));
                 }
             }
         }

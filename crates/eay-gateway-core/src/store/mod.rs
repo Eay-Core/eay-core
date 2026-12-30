@@ -59,11 +59,14 @@ pub(super) fn query_rows<T, P: rusqlite::Params>(
     })
 }
 
+/// Until when a bucket rests, and why its provider refuses the account (`None` for a plain rate limit).
+pub(super) type Cooldown = (f64, Option<String>);
+
 #[derive(Clone)]
 pub struct GatewayStore {
     pub(super) conn: Arc<Mutex<Connection>>,
     /// In-memory "skip until" unix times, keyed by account id or "apikey:<provider>".
-    pub(super) cooldowns: Arc<Mutex<HashMap<String, f64>>>,
+    pub(super) cooldowns: Arc<Mutex<HashMap<String, Cooldown>>>,
     pub cipher: Cipher,
     pub directory: PathBuf,
 }

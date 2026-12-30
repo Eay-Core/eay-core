@@ -151,12 +151,42 @@ fn task_tools_and_footprint_export_work() {
     assert_eq!(running.active_run_id.as_deref(), Some("run_test_1"));
     assert_eq!(store.count_active_task_runs(&pid), 1);
 
-    store.finish_task_run(&pid, &t1.id, &run_row_id, "in_review", "All tests pass", 1200, 0.02, "in_review").expect("finish run");
+    // Two requests of this run and one of another: only the first two count.
+    for (run, input, output) in [("run_test_1", 1000, 100), ("run_test_1", 90, 10), ("run_other", 5000, 500)] {
+        store.record_usage(&crate::store::UsageEntry {
+            key_id: None,
+            key_name: None,
+            provider: Some("openai"),
+            account_id: None,
+            model: Some("gpt-4.1"),
+            input_tokens: input,
+            output_tokens: output,
+            cached_tokens: 0,
+            cache_write_tokens: (0, 0),
+            duration_ms: 1,
+            status: "success",
+            status_code: 200,
+            error: None,
+            streaming: false,
+            agent: None,
+            team: None,
+            project: None,
+            source: None,
+            app: None,
+            cortex: None,
+            run: Some(run),
+            saved_chars: 0,
+        });
+    }
+    store.finish_task_run(&pid, &t1.id, &run_row_id, "in_review", "All tests pass", "in_review").expect("finish run");
     let after = store.get_task_detail(&pid, &t1.id).expect("get").expect("some");
     assert_eq!(after.task.status, "in_review");
     assert!(after.task.active_run_id.is_none());
     assert_eq!(after.runs.len(), 1);
     assert_eq!(after.runs[0].outcome, "in_review");
+    assert_eq!(after.runs[0].tokens, 1200);
+    assert!((after.runs[0].cost_usd - crate::pricing::cost("gpt-4.1", 1090, 110, 0, (0, 0))).abs() < 1e-9);
+    assert!(after.runs[0].cost_usd > 0.0);
 
     // Export deterministic Markdown footprint
     let tmp = tempfile::tempdir().expect("tempdir");

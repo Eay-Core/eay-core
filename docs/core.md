@@ -131,7 +131,8 @@ recorded. `session_storage_id(key, sid)` returns the session key (`key:<id>:<sid
 - **Budgets:** a key is refused (429) once input+output tokens ≥ `max_tokens_budget` or its cost ≥ `max_cost_usd`.
 - **Cooldowns:** bucket = account id or `apikey:<provider>`. They start on a 429 or on "rate limit / quota /
   usage limit" text. The length is `Retry-After`, then `resets_in_seconds`, then `settings.cooldown_secs`,
-  capped at 6 h. Cooling targets are moved **last**, not skipped.
+  capped at 6 h. Cooling targets are moved **last**, not skipped. An account its provider refuses (no credits,
+  disabled, outdated client) rests 6 h, and `blocked_reason(key)` says why.
 - **Token refresh:** on an upstream 401 the engine forces one refresh and retries once.
 - **Tool policies:** agent, key and inherited policies all apply and the strictest wins (strictest mode and
   approval, intersected allow lists, all denies, smallest subagent budget).
@@ -163,7 +164,7 @@ let store = GatewayStore::new(dir)?;  // Clone-able; holds Arc<Mutex<Connection>
 | Area | Methods |
 |---|---|
 | Accounts | `list_accounts`, `save_account`, `update_or_save_account`, `record_account_error`, `remove_account`, `reorder_accounts`, `set_account_enabled` |
-| Cooldowns (memory) | `cool_down(key, secs)`, `clear_cooldown`, `cooling_until` |
+| Cooldowns (memory) | `cool_down(key, secs)`, `block(key, secs, reason)`, `clear_cooldown`, `cooling_until`, `blocked_reason` |
 | Providers | `list_providers`, `connect_provider`, `disconnect_provider`, `save_provider_key`, `get_provider_key`, `get_provider_record`, `set_provider_enabled`, `set_provider_verification`, `set/get_synced_models`, `display_models`, custom-model add/remove/set |
 | Combos | `list_combos`, `save_combo`, `delete_combo` |
 | Virtual keys | `create_virtual_key` (returns the plaintext secret **once**), `find_virtual_key(secret)`, `list_virtual_keys`, `toggle_virtual_key`, `delete_virtual_key`, `set_virtual_key_{limits,tool_policy,concurrency,skills}`, `key_total_cost`, `key_requests_since`, `touch_virtual_key` |

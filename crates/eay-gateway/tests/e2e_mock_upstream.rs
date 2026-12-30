@@ -279,6 +279,10 @@ async fn rate_limited() -> Response {
     (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": { "message": "rate limit exceeded" } }))).into_response()
 }
 
+async fn no_credits() -> Response {
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": "not enough credits", "errorCode": 50110 }))).into_response()
+}
+
 async fn models() -> Json<Value> {
     Json(json!({ "object": "list", "data": [{ "id": "mock-model", "object": "model" }] }))
 }
@@ -292,6 +296,8 @@ async fn start_upstream() -> (String, Seen) {
         .route("/ok/v1/embeddings", post(|| async { Json(json!({ "data": [] })) }))
         .route("/limited/v1/chat/completions", post(rate_limited))
         .route("/limited/v1/models", get(models))
+        .route("/broke/v1/chat/completions", post(no_credits))
+        .route("/broke/v1/models", get(models))
         .with_state(seen.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -369,6 +375,27 @@ async fn fails_over_from_a_rate_limited_provider() {
     let (st, body) = post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "auto", "messages": hello() }), &[]).await;
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["choices"][0]["message"]["content"], "pong");
+}
+
+#[tokio::test]
+async fn a_provider_without_credits_is_tried_once_and_says_why() {
+    let gw = gateway(false).await;
+    let base = start_upstream().await.0;
+    let connect = json!({ "api_key": "sk-test", "base_url": format!("{base}/broke/v1") });
+    let (st, body) = post_raw(&gw.app, "/gateway/providers/openai/connect", connect, &[]).await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let priority = json!({ "provider_priority": ["openai", "deepseek"] });
+    assert_eq!(post_raw(&gw.app, "/gateway/settings", priority, &[]).await.0, StatusCode::OK);
+
+    for _ in 0..3 {
+        let (st, body) = post_raw(&gw.app, "/v1/chat/completions", json!({ "model": "auto", "messages": hello() }), &[]).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+    }
+    let usage = get_json(&gw.app, "/gateway/usage").await.1;
+    let failed = usage.as_array().or(usage["usage"].as_array()).unwrap().iter().filter(|u| u["provider"] == "openai").count();
+    assert_eq!(failed, 1, "{usage}");
+    let providers = get_json(&gw.app, "/gateway/providers").await.1;
+    assert!(providers.to_string().contains(r#""blocked_reason":"not enough credits""#), "{providers}");
 }
 
 #[tokio::test]

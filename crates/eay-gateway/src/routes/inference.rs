@@ -500,6 +500,7 @@ pub fn gateway_capabilities() -> Value {
         "project_pty": true,
         "cortex": true,
         "tasks": true,
+        "tasks_github_pull": true,
         "workspace_sessions": true,
         "events": true,
         "mcp": true,
