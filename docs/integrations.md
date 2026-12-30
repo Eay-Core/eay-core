@@ -348,3 +348,37 @@ See [HTTP API](api.md) for cancel, limits and the live event stream.
 
 Use `eay-gateway-core` directly, without HTTP. See
 [Embedding the core in Rust](architecture.md#embedding-the-core-in-rust).
+
+## Telegram account
+
+Connect your own Telegram account to clean it up: leave groups and channels, delete old private chats
+and sort the rest into folders. In EAY Workspace this is **Gateway → Telegram Chats**; the
+[routes](api.md#telegram-account) do the same.
+
+1. Sign in at [my.telegram.org/apps](https://my.telegram.org/apps) and create an app. Any name works.
+2. Enter its API ID and API hash and your phone number, then the code Telegram sends you, and your
+   two-step password if you have one.
+
+What to know:
+
+- **The login gives full access to your account**, like any Telegram app you sign in to. It is stored
+  encrypted in the data folder. End it with **Sign out**, or in Telegram under Settings → Devices, where it
+  is called "EAY Workspace".
+- **Removing cannot be undone.** Private chats are deleted on your side only; the other person keeps
+  theirs. Groups and channels you own are never left. Saved Messages and Telegram's own notices are not
+  in the list.
+- **It takes time on purpose**: one chat every 1.5 seconds. When Telegram asks for a longer pause the
+  clean-up waits up to 15 minutes, and stops if Telegram wants more. It also stops when the gateway does;
+  chats already removed stay removed.
+- **Folders** show the chats that were added by name, not those a folder includes by a rule such as "all
+  groups". Telegram allows 100 chats in a folder, 200 with Premium.
+
+### With an agent
+
+Mention Telegram in a chat, for example "find the slot groups in my Telegram and leave them". The agent
+gets the `eay_telegram` tools: `telegram_list_chats`, `telegram_remove_chats`, `telegram_cleanup_status`,
+`telegram_edit_folder` and `telegram_delete_folder`.
+
+It sees names, types, dates and folders, so these go to the model you use. It never sees messages and
+cannot send any. Every change waits for your approval and shows the real chat names, also when the
+agent's approval mode is `auto`.

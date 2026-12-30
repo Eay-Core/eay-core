@@ -50,6 +50,12 @@ pub(super) fn wants_github_tools(user_text: &str, body: &Value) -> bool {
     KEYWORDS.iter().any(|kw| user_text.contains(kw))
 }
 
+/// Not "group" or "channel" alone: those are everyday words in code.
+pub(super) fn wants_telegram_tools(user_text: &str, body: &Value) -> bool {
+    const KEYWORDS: &[&str] = &["telegram", "grup", "group chat", "chat folder", "folder chat"];
+    messages_used_tool_prefix(body, "mcp__eay_telegram__") || KEYWORDS.iter().any(|kw| user_text.contains(kw))
+}
+
 pub(super) fn wants_task_tools(user_text: &str, body: &Value, source: Option<&str>) -> bool {
     if source.is_some_and(|s| s.contains("task")) || messages_used_tool_prefix(body, "mcp__eay_tasks__") {
         return true;

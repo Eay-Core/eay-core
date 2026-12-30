@@ -508,6 +508,7 @@ pub fn gateway_capabilities() -> Value {
         "skills": true,
         "battles": true,
         "tool_connect": true,
+        "telegram_account": true,
     })
 }
 

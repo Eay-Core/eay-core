@@ -12,6 +12,7 @@ pub mod runs;
 pub mod settings;
 pub mod skills;
 pub mod tasks;
+pub mod telegram_account;
 pub mod tools;
 
 use axum::{
@@ -421,6 +422,21 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         .route("/gateway/integrations/github/disconnect", delete(github::handle_github_disconnect))
         .route("/gateway/integrations/github/repos", get(github::handle_github_repos))
         .route("/gateway/integrations/github/clone", post(github::handle_github_clone))
+        // The user's own Telegram account
+        .route("/gateway/integrations/telegram-account", get(telegram_account::handle_status).delete(telegram_account::handle_disconnect))
+        .route(
+            "/gateway/integrations/telegram-account/login",
+            post(telegram_account::handle_login).delete(telegram_account::handle_cancel_login),
+        )
+        .route("/gateway/integrations/telegram-account/login/code", post(telegram_account::handle_code))
+        .route("/gateway/integrations/telegram-account/login/password", post(telegram_account::handle_password))
+        .route("/gateway/integrations/telegram-account/chats", get(telegram_account::handle_chats))
+        .route(
+            "/gateway/integrations/telegram-account/cleanup",
+            post(telegram_account::handle_remove).delete(telegram_account::handle_stop),
+        )
+        .route("/gateway/integrations/telegram-account/folders", post(telegram_account::handle_edit_folder))
+        .route("/gateway/integrations/telegram-account/folders/:id", delete(telegram_account::handle_delete_folder))
         // Coding tools on this machine (Claude Code, Codex CLI)
         .route("/gateway/integrations/tools", get(tools::handle_list_tools))
         .route("/gateway/integrations/tools/:id/connect", post(tools::handle_connect_tool))

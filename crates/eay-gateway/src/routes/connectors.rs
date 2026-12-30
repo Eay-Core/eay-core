@@ -103,6 +103,14 @@ pub async fn handle_list_mcp(State(engine): State<GatewayEngine>) -> Json<Value>
             eay_gateway_core::github::tools(),
         ),
         summarize_builtin_tools(
+            eay_gateway_core::telegram_account::SERVER,
+            "Telegram Account",
+            "List your chats, leave groups and channels, delete chats and manage folders. Every change asks you first.",
+            if eay_gateway_core::telegram_account::is_connected(&engine.store) { "active" } else { "requires_auth" },
+            true,
+            eay_gateway_core::telegram_account::tools(),
+        ),
+        summarize_builtin_tools(
             eay_gateway_core::store::TASKS_SERVER,
             "Project Tasks",
             "Create, update, and track project Kanban tasks and blockers.",
