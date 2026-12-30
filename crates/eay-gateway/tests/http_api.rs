@@ -197,6 +197,7 @@ mod health {
             "cortex",
             "tasks",
             "tasks_github_pull",
+            "telegram",
             "workspace_sessions",
             "events",
             "mcp",

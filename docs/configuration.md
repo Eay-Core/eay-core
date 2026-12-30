@@ -11,7 +11,8 @@
 | `--admin-read-token <T>` | `EAY_GATEWAY_ADMIN_READ_TOKEN` | off | Admin token that can only `GET` |
 | `--console-origin <O>` | `EAY_GATEWAY_CONSOLE_ORIGINS` | off | Browser origin(s), comma-separated, allowed to call the gateway (see below) |
 | | `EAY_GATEWAY_LOG` | `warn` | Log level on stderr: `off`, `error`, `warn`, `info`, `debug` or `trace` (see below) |
-| `--idle-exit <MIN>` | | off | Exit after MIN minutes with no HTTP requests |
+| | `EAY_TELEGRAM_API_BASE` | `https://api.telegram.org` | Bot API server for the [Telegram bot](integrations.md#telegram) |
+| `--idle-exit <MIN>` | | off | Exit after MIN minutes with no HTTP requests; never while a Telegram bot is connected |
 | `--wait` | | off | While another gateway uses the data folder, wait for it to stop, then start. Login items use this |
 | `-V`, `--version` | | | Print the version |
 | `service install\|uninstall\|status` | | | Start at login (see [Getting started](getting-started.md#start-at-login)) |

@@ -45,7 +45,7 @@ pub struct CreateTaskPrPayload {
 
 #[derive(Deserialize)]
 pub struct RequestChangesPayload {
-    feedback: String,
+    pub(crate) feedback: String,
 }
 
 /// How many tickets Auto-run may keep running at once, or `None` when it is off. The settings are in the

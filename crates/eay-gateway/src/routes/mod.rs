@@ -12,6 +12,7 @@ pub mod runs;
 pub mod settings;
 pub mod skills;
 pub mod tasks;
+pub mod telegram;
 pub mod telegram_account;
 pub mod tools;
 
@@ -437,6 +438,13 @@ pub fn gateway_router(engine: GatewayEngine) -> Router {
         )
         .route("/gateway/integrations/telegram-account/folders", post(telegram_account::handle_edit_folder))
         .route("/gateway/integrations/telegram-account/folders/:id", delete(telegram_account::handle_delete_folder))
+        // Telegram bot: chat, approvals and ticket results on a phone
+        .route(
+            "/gateway/integrations/telegram",
+            get(telegram::handle_status).patch(telegram::handle_update).delete(telegram::handle_disconnect),
+        )
+        .route("/gateway/integrations/telegram/connect", post(telegram::handle_connect))
+        .route("/gateway/integrations/telegram/pair", post(telegram::handle_pair))
         // Coding tools on this machine (Claude Code, Codex CLI)
         .route("/gateway/integrations/tools", get(tools::handle_list_tools))
         .route("/gateway/integrations/tools/:id/connect", post(tools::handle_connect_tool))

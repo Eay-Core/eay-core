@@ -227,7 +227,7 @@ The two sides are different tasks, and maybe different models, so small differen
 | | |
 |---|---|
 | `GET /health` | `{"service":"eay-gateway","status":"ok","version":"0.1.0"}`; probe this before starting another gateway |
-| `GET /gateway/health` | `{"status":"ok","version":"…","admin_auth_required":false,"capabilities":{…}}`. `capabilities` lists shipped admin/IDE surfaces as booleans (`project_files`, `project_search`, `project_git`, `project_terminal`, `project_pty`, `cortex`, `tasks`, `tasks_github_pull` (a `pull` sync never deletes tickets), `workspace_sessions`, `events`, `mcp`, `agents`, `skills`). Older cores omit `capabilities` — treat that as unknown, not “all false”. |
+| `GET /gateway/health` | `{"status":"ok","version":"…","admin_auth_required":false,"capabilities":{…}}`. `capabilities` lists shipped admin/IDE surfaces as booleans (`project_files`, `project_search`, `project_git`, `project_terminal`, `project_pty`, `cortex`, `tasks`, `tasks_github_pull` (a `pull` sync never deletes tickets), `workspace_sessions`, `events`, `mcp`, `agents`, `skills`, `telegram`). Older cores omit `capabilities` — treat that as unknown, not “all false”. |
 
 ## Providers (API keys)
 
@@ -532,6 +532,20 @@ message. Errors are `400` with a message for the user.
 | `POST /gateway/integrations/telegram-account/cleanup` | `{"chat_ids":["c123","u456"]}`: leave these groups and channels and delete these private chats, in the background. Follow `job` in the status: `{ running, total, removed, skipped, failed, waiting_until, stopped }`. `DELETE` stops it |
 | `POST /gateway/integrations/telegram-account/folders` | `{"name":"Work","add":["c123"],"remove":[]}`, or `id` for an existing folder. A new name makes a folder → the same body as `chats` |
 | `DELETE /gateway/integrations/telegram-account/folders/:id` | Delete a folder; its chats stay |
+
+## Telegram bot
+
+What it does is in [Integrations](integrations.md#telegram). The bot token is stored AES-256-GCM encrypted in `gateway.db` and never returned.
+
+| | |
+|---|---|
+| `GET /gateway/integrations/telegram` | `{ connected, bot_username, linked, linked_name, pairing, notify, error }`. `pairing`: a one-time link is waiting to be used. `error`: why the bot cannot read messages now, or `null` |
+| `POST /gateway/integrations/telegram/connect` | `{"token":"123456:ABC…"}` checks and stores the token → the status plus `pair_link`. Replaces the bot and account connected before. `400` when Telegram refuses the token, or when the bot has a webhook |
+| `POST /gateway/integrations/telegram/pair` | A new `pair_link`, for example to link another account. The old link stops working; the linked account stays until the new link is used |
+| `PATCH /gateway/integrations/telegram` | `{"notify":false}`: report only what was started from Telegram |
+| `DELETE /gateway/integrations/telegram` | Forget the bot |
+
+Whoever opens `pair_link` first controls the bot, so treat it like a password.
 
 ## Project Tasks & Tickets
 

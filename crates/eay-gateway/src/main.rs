@@ -211,10 +211,14 @@ async fn shutdown_signal(supervised: bool) {
 }
 
 /// Resolves once no request has arrived for `limit`. Work that is still going counts as a request.
-async fn idle_timeout(last_request: std::sync::Arc<std::sync::Mutex<std::time::Instant>>, limit: std::time::Duration, hub: ActivityHub) {
+async fn idle_timeout(
+    last_request: std::sync::Arc<std::sync::Mutex<std::time::Instant>>,
+    limit: std::time::Duration,
+    busy: impl Fn() -> bool,
+) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        if hub.is_busy() {
+        if busy() {
             if let Ok(mut t) = last_request.lock() {
                 *t = std::time::Instant::now();
             }
@@ -391,11 +395,13 @@ async fn serve(exe: Option<PathBuf>) -> bool {
             }
         });
     }
+    tokio::spawn(eay_gateway::telegram::run(engine.clone()));
     // Apps that start the gateway on demand pass --idle-exit, so it outlives any one app but
     // still goes away once nobody uses it.
     let last_request = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
     let touch = last_request.clone();
     let hub = engine.activity.clone();
+    let store = engine.store.clone();
     let working = hub.clone();
     let app = gateway_router(engine).route("/health", get(root_health)).layer(axum::middleware::from_fn(
         move |req: axum::extract::Request, next: axum::middleware::Next| {
@@ -443,7 +449,7 @@ async fn serve(exe: Option<PathBuf>) -> bool {
     let server = axum::serve(listener, service).with_graceful_shutdown(async move {
         let idle = async {
             match cfg.idle_exit {
-                Some(limit) => idle_timeout(last_request, limit, hub.clone()).await,
+                Some(limit) => idle_timeout(last_request, limit, || hub.is_busy() || eay_gateway::telegram::connected(&store)).await,
                 None => std::future::pending().await,
             }
         };
