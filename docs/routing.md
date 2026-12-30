@@ -71,6 +71,11 @@ account or key is benched:
 Benched accounts move to the end of the attempt list rather than being skipped, so they remain a
 last resort. Cooldowns are kept in memory and reset when the gateway restarts.
 
+When the provider refuses the **account itself** (no credits left, disabled for a terms violation, or a client
+version it no longer supports), the account rests for 6 hours whatever the **Cooldown** setting. `blocked_reason`
+in `GET /gateway/accounts` and `GET /gateway/providers` has the provider's message. After fixing it, pause and
+resume the account, or save the key again, to use it at once.
+
 Other failures (5xx, unknown model, network errors) move straight to the next attempt without
 a cooldown.
 

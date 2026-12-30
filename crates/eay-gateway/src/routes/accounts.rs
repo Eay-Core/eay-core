@@ -131,6 +131,7 @@ pub async fn handle_accounts_usage(State(engine): State<GatewayEngine>, Query(q)
                 "last_error": a.last_error,
                 "plan": plan,
                 "cooling_until": engine.store.cooling_until(&a.id),
+                "blocked_reason": engine.store.blocked_reason(&a.id),
                 "today_tokens": days_tokens.last().copied().unwrap_or(0),
                 "days": days_tokens,
                 "quotas": live.as_ref().map(|l| l.quotas.clone()).unwrap_or_default(),

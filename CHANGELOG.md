@@ -4,6 +4,18 @@ All notable changes to `eay-core` (formerly `eay-gateway`) are documented in thi
 
 ## [Unreleased]
 
+### Changed
+- **A sync with `"direction": "pull"` never deletes tickets.** Tickets whose GitHub issue was deleted are now only removed by the default direction, `both`.
+- `GatewayStore::finish_task_run` no longer takes tokens and cost; it reads them from the usage log. `find_task_by_github_issue` is gone.
+
+### Fixed
+- **Running a ticket could throw away commits**: when the ticket's branch already existed, the run reset it to the current commit. The run now continues that branch.
+- **A run could edit your own checkout**: when its isolated folder could not be made, the agent worked in the project folder without a warning. The run now stops and says why.
+- **GitHub sync left old tickets open**: it read only the newest 100 issues and pull requests, so tickets with an older issue never closed. It also marked cancelled tickets as done and sent a close request for every finished ticket each time; it no longer does.
+- **Auto-run never started**: the gateway looked for the setting in another place than where EAY Workspace saves it. If the switch is on in a project, approving a ticket now starts its next ready tickets that have an agent. When one cannot start, the ticket has a comment with the reason.
+- **Ticket runs always showed a cost of $0**: a run now has the tokens and cost of all its requests, also when it failed or was stopped.
+- **Accounts that can only fail were tried first on every request**: an account without credits, disabled by its provider, or refused for an outdated client now rests for 6 hours and is tried last. `blocked_reason` in `/gateway/accounts` and `/gateway/providers` says why.
+
 ## [0.22.0] - 2026-12-25
 
 ### Added

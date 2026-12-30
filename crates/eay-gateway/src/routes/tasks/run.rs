@@ -152,15 +152,23 @@ pub(super) fn dispatch_task_run(
     let mut worktree_root_override: Option<String> = None;
     let mut resolved_branch_name: Option<String> = None;
     if let Some(root) = engine.store.get_project(&project_id).and_then(|p| p.root) {
-        if let Ok(wt) = eay_gateway_core::workspace::ensure_task_worktree(
+        match eay_gateway_core::workspace::ensure_task_worktree(
             &root,
             task.target_repo.as_deref(),
             &task.key,
             &task.title,
             task.branch_name.as_deref(),
         ) {
-            worktree_root_override = Some(wt.worktree_path);
-            resolved_branch_name = Some(wt.branch_name);
+            Ok(wt) => {
+                worktree_root_override = Some(wt.worktree_path);
+                resolved_branch_name = Some(wt.branch_name);
+            }
+            // Without Git there is nothing to isolate. Any other failure stops here: the agent would
+            // otherwise edit the user's own checkout.
+            Err(err) if err.contains("not a Git repository") => {}
+            Err(err) => {
+                return Err(GatewayError::BadRequest(format!("Could not prepare an isolated folder for {}: {err}", task.key)));
+            }
         }
     }
 
@@ -264,7 +272,6 @@ pub(super) fn dispatch_task_run(
         match engine_bg.chat_completions_with_options(None, body, opts).await {
             Ok(ChatReply::Json(val)) => {
                 let summary = val["choices"][0]["message"]["content"].as_str().unwrap_or("Completed task run.").trim().to_string();
-                let tokens = val["usage"]["total_tokens"].as_i64().unwrap_or(0);
                 let _ = engine_bg.store.add_task_comment(&project_id_bg, &task_id, "agent", &model_bg, &summary);
                 upsert_task_workspace_session(
                     &engine_bg,
@@ -281,7 +288,7 @@ pub(super) fn dispatch_task_run(
                 );
                 let _ = engine_bg.activity.finish_run(&run_id_bg, Some(summary.clone()), None);
                 if let Ok(finished) =
-                    engine_bg.store.finish_task_run(&project_id_bg, &task_id, &task_run_id, "succeeded", &summary, tokens, 0.0, "in_review")
+                    engine_bg.store.finish_task_run(&project_id_bg, &task_id, &task_run_id, "succeeded", &summary, "in_review")
                 {
                     emit_task_event(
                         &engine_bg,
@@ -316,7 +323,7 @@ pub(super) fn dispatch_task_run(
                 );
                 let _ = engine_bg.activity.finish_run(&run_id_bg, Some(summary.to_string()), None);
                 if let Ok(finished) =
-                    engine_bg.store.finish_task_run(&project_id_bg, &task_id, &task_run_id, "succeeded", summary, 0, 0.0, "in_review")
+                    engine_bg.store.finish_task_run(&project_id_bg, &task_id, &task_run_id, "succeeded", summary, "in_review")
                 {
                     emit_task_event(
                         &engine_bg,
@@ -351,8 +358,7 @@ pub(super) fn dispatch_task_run(
                     false,
                 );
                 let _ = engine_bg.activity.finish_run(&run_id_bg, None, Some(msg.clone()));
-                if let Ok(finished) =
-                    engine_bg.store.finish_task_run(&project_id_bg, &task_id, &task_run_id, "failed", &msg, 0, 0.0, "in_progress")
+                if let Ok(finished) = engine_bg.store.finish_task_run(&project_id_bg, &task_id, &task_run_id, "failed", &msg, "in_progress")
                 {
                     emit_task_event(
                         &engine_bg,

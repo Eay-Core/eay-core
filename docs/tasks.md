@@ -39,8 +39,10 @@ Tickets can declare `blocked_by` relationships forming a Directed Acyclic Graph 
 ## Dedicated Execution & Human Review Gate
 
 1. **Run a ticket:** `POST /gateway/projects/:id/tasks/:task_id/run` launches a project-scoped subagent run pre-loaded with the ticket description, acceptance criteria, project instructions, and recent comments. While running, the ticket moves to `in_progress` and streams live progress over `GET /gateway/events` (`task_run_started`, `task_updated`).
+   In a Git repository the run works in its own worktree, `.eay/worktrees/<KEY>`, on the ticket's branch. A branch that already exists is continued, with its commits. If the worktree cannot be made (for example because that branch is checked out in the project folder), the run does not start.
+   A run that failed or was stopped leaves the ticket `in_progress`; run it again the same way. `runs` in the ticket detail has the tokens and estimated cost of every run, subagents included.
 2. **Review Gate:** When the agent finishes, the ticket transitions to `in_review` so a human can inspect the diff and run output before merging.
-3. **Approve:** `POST /gateway/projects/:id/tasks/:task_id/approve` marks the ticket `done`, optionally commits staged/working changes (`commit: true`, `commit_message`), and optionally dispatches newly unblocked frontier tickets (`auto_run_next: true`).
+3. **Approve:** `POST /gateway/projects/:id/tasks/:task_id/approve` marks the ticket `done`, optionally commits staged/working changes (`commit: true`, `commit_message`), and, with Auto-run on, starts the unblocked `ready` tickets that have an agent, team or model assigned. Auto-run is a project setting: `"metadata": {"tasks": {"auto_run_frontier": true, "max_concurrent_runs": 2}}` (1 to 5 runs at once).
 4. **Request Changes:** `POST /gateway/projects/:id/tasks/:task_id/request-changes` appends review feedback as a comment and moves the ticket back to `in_progress` (optionally re-running the agent immediately).
 
 ---
@@ -88,6 +90,7 @@ Write tools respect `read_only` and `manual_for_writes` tool policies.
 `POST /gateway/projects/:id/tasks/sync-github` synchronizes local tickets with GitHub Issues (requires GitHub connected via `/gateway/integrations/github/*`):
 
 - **Multi-repo auto-discovery:** Automatically detects `git remote origin` in the project root and nested sub-repositories (up to 2 levels deep). Pass `"target_repo": "owner/repo"` to scope sync to a specific repository in monorepo or multi-repo workspaces.
+- **Pull only:** `"direction": "pull"` reads from GitHub without writing to it and never deletes a ticket, so it is safe to run on a timer. A sync reads the newest 1,000 issues and pull requests; linked tickets with an older issue are checked one by one.
 - **Bidirectional sync:** Pushes unlinked local tickets as new GitHub Issues, pulls new remote Issues into local tickets, reconciles open/closed status transitions, and cleans up local tickets whose remote GitHub Issues were permanently deleted (`HTTP 404` / `410`).
 
 ---

@@ -1,4 +1,4 @@
-use super::routing::{cool_key, cooldown_for};
+use super::routing::{blocked_reason, cool_key, cooldown_for, BLOCKED_SECS};
 use super::*;
 use crate::providers::{find_provider_by_id, Provider, Target};
 use crate::store::{AccountRecord, GatewaySettings, UsageEntry, VirtualKeyRecord};
@@ -124,7 +124,10 @@ impl GatewayEngine {
             saved_chars: tags.saved_chars,
         });
         let mut msg = format!("{} HTTP {}: {}", target.public(), status, err_text.chars().take(300).collect::<String>());
-        if let Some(secs) = cooldown_for(status.as_u16(), retry_after, err_text, cooldown_secs) {
+        if let Some(reason) = blocked_reason(status.as_u16(), err_text) {
+            self.store.block(cool, BLOCKED_SECS, &reason);
+            msg.push_str(" (account blocked by the provider, tried last from now on)");
+        } else if let Some(secs) = cooldown_for(status.as_u16(), retry_after, err_text, cooldown_secs) {
             self.store.cool_down(cool, secs);
             msg.push_str(&format!(" (cooling {secs}s)"));
         }

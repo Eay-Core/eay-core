@@ -259,6 +259,23 @@ pub(super) fn cool_key(t: &Target, acc: Option<&AccountRecord>) -> String {
     acc.map(|a| a.id.clone()).unwrap_or_else(|| format!("apikey:{}", t.provider))
 }
 
+/// How long an account the provider refuses rests before the next try.
+pub(super) const BLOCKED_SECS: u64 = 6 * 3600;
+
+/// The provider's message when it refuses the account itself until its owner acts: no credits left,
+/// disabled, or an outdated client. Errors about one model or one request do not count.
+pub(super) fn blocked_reason(status: u16, body: &str) -> Option<String> {
+    let b = body.to_lowercase();
+    let blocked = (400..500).contains(&status)
+        && (["not enough credits", "insufficient balance", "violation of terms of service"].iter().any(|k| b.contains(k))
+            || (b.contains("this version of") && b.contains("no longer supported")));
+    blocked.then(|| {
+        let j: Value = serde_json::from_str(body).unwrap_or_default();
+        let msg = [&j["error"]["message"], &j["message"], &j["error"]].into_iter().find_map(Value::as_str).unwrap_or(body);
+        msg.chars().take(300).collect()
+    })
+}
+
 /// Seconds to bench a rate-limited / out-of-quota upstream, or None for other errors.
 /// `default` 0 disables cooldown unless the upstream names its own reset time.
 pub(super) fn cooldown_for(status: u16, retry_after: Option<u64>, body: &str, default: u64) -> Option<u64> {

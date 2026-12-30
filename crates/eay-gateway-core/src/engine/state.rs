@@ -25,6 +25,7 @@ pub fn get_oauth_accounts_state(store: &GatewayStore) -> Value {
                 "plan": plan,
                 "is_free": is_free,
                 "cooling_until": store.cooling_until(&a.id),
+                "blocked_reason": store.blocked_reason(&a.id),
             })
         })
         .collect();
@@ -65,7 +66,7 @@ pub fn build_gateway_providers(store: &GatewayStore) -> Vec<Value> {
             .map(|a| {
                 json!({
                     "id": a.id, "label": a.label, "enabled": a.enabled, "last_error": a.last_error,
-                    "cooling_until": store.cooling_until(&a.id),
+                    "cooling_until": store.cooling_until(&a.id), "blocked_reason": store.blocked_reason(&a.id),
                 })
             })
             .collect();
@@ -118,6 +119,7 @@ pub fn build_gateway_providers(store: &GatewayStore) -> Vec<Value> {
             "verified_at": verified_at,
             "latency_ms": latency_ms,
             "cooling": store.cooling_until(&format!("apikey:{}", p.id)).is_some(),
+            "blocked_reason": store.blocked_reason(&format!("apikey:{}", p.id)),
             "error": error,
         }));
     }

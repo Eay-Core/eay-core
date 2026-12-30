@@ -196,6 +196,7 @@ mod health {
             "project_pty",
             "cortex",
             "tasks",
+            "tasks_github_pull",
             "workspace_sessions",
             "events",
             "mcp",
@@ -850,5 +851,45 @@ mod project_tasks {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(exported["exported"], 1);
         assert!(dir.path().join(".eay").join("tasks").join("DEMO-1-ship-export-endpoint.md").exists());
+    }
+
+    /// EAY Workspace saves the Auto-run switch under `metadata.tasks`.
+    #[tokio::test]
+    async fn approving_a_ticket_auto_runs_the_next_one_with_an_agent() {
+        let (app, dir) = app();
+        let project = json!({ "name": "Demo App", "root": dir.path(), "metadata": { "tasks": { "auto_run_frontier": true, "max_concurrent_runs": 2 } } });
+        let (_, proj) = call(&app, "POST", "/gateway/projects", Some(project), None).await;
+        let base = format!("/gateway/projects/{}/tasks", proj["project"]["id"].as_str().unwrap());
+        let mut ids = Vec::new();
+        for task in [
+            json!({ "title": "Reviewed", "status": "in_review" }),
+            json!({ "title": "With agent", "status": "ready", "assignee_kind": "model", "assignee_id": "auto" }),
+            json!({ "title": "Without agent", "status": "ready" }),
+        ] {
+            let (st, created) = call(&app, "POST", &base, Some(task), None).await;
+            assert_eq!(st, StatusCode::OK, "{created}");
+            ids.push(created["task"]["id"].as_str().unwrap().to_string());
+        }
+        let (st, approved) = call(&app, "POST", &format!("{base}/{}/approve", ids[0]), Some(json!({})), None).await;
+        assert_eq!(st, StatusCode::OK, "{approved}");
+        assert_eq!(approved["auto_dispatched"], json!(["DEMO-2"]));
+    }
+
+    #[tokio::test]
+    async fn a_run_that_cannot_be_isolated_does_not_start() {
+        let (app, dir) = app();
+        // A repository without commits: Git cannot make a worktree of it.
+        let repo = dir.path().join("empty-repo");
+        std::fs::create_dir(&repo).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&repo).status().unwrap().success());
+        let (_, proj) = call(&app, "POST", "/gateway/projects", Some(json!({ "name": "Demo App", "root": repo })), None).await;
+        let base = format!("/gateway/projects/{}/tasks", proj["project"]["id"].as_str().unwrap());
+        let (_, created) = call(&app, "POST", &base, Some(json!({ "title": "Edit files", "status": "ready" })), None).await;
+        let task = format!("{base}/{}", created["task"]["id"].as_str().unwrap());
+        let (st, err) = call(&app, "POST", &format!("{task}/run"), Some(json!({})), None).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert!(err.to_string().contains("isolated folder"), "{err}");
+        let (_, detail) = call(&app, "GET", &task, None, None).await;
+        assert_eq!(detail["task"]["status"], "ready", "{detail}");
     }
 }
